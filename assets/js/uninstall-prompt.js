@@ -10,6 +10,17 @@
 
 	var cfg = window.LoyalSecUninstall || {};
 
+	// WordPress's translation functions (wp-i18n is a dependency of this script).
+	var i18n = window.wp && window.wp.i18n;
+	var __ = i18n ? i18n.__ : function ( text ) { return text; };
+
+	/** Escape translated text before it goes into the modal's HTML. */
+	function esc( text ) {
+		var div = document.createElement( 'div' );
+		div.textContent = String( text );
+		return div.innerHTML;
+	}
+
 	document.addEventListener( 'DOMContentLoaded', function () {
 		var row = document.querySelector( '[data-plugin="' + cfg.plugin + '"]' );
 		if ( ! row ) {
@@ -41,9 +52,9 @@
 			'<div style="background:#fff;border-radius:6px;padding:28px 32px;' +
 			'max-width:480px;width:90%;box-shadow:0 8px 32px rgba(0,0,0,.28)">' +
 
-			'<h2 style="margin-top:0;font-size:18px;color:#1d2327">Deactivate Loyal Security</h2>' +
+			'<h2 style="margin-top:0;font-size:18px;color:#1d2327">' + esc( __( 'Deactivate Loyal Security', 'loyal-security' ) ) + '</h2>' +
 			'<p style="color:#50575e;margin-bottom:16px">' +
-			'Before you deactivate, choose what should happen if you also uninstall the plugin.' +
+			esc( __( 'Before you deactivate, choose what should happen if you also uninstall the plugin.', 'loyal-security' ) ) +
 			'</p>' +
 
 			'<label style="display:flex;align-items:flex-start;gap:10px;padding:14px;' +
@@ -52,10 +63,9 @@
 			( cfg.deleteOnUninstall ? ' checked' : '' ) +
 			' style="margin-top:2px;width:16px;height:16px;flex-shrink:0">' +
 			'<span>' +
-			'<strong>Delete all data on uninstall</strong><br>' +
+			'<strong>' + esc( __( 'Delete all data on uninstall', 'loyal-security' ) ) + '</strong><br>' +
 			'<span style="font-size:13px;color:#646970">' +
-			'If you later delete the plugin, all settings, firewall rules, security logs, scan history, ' +
-			'and backups will be permanently erased. Leave unchecked to keep data for a possible re-install.' +
+			esc( __( 'If you later delete the plugin, all settings, firewall rules, security logs, scan history, and backups will be permanently erased. Leave unchecked to keep data for a possible re-install.', 'loyal-security' ) ) +
 			'</span>' +
 			'</span>' +
 			'</label>' +
@@ -63,11 +73,11 @@
 			'<div style="display:flex;justify-content:flex-end;gap:8px;margin-top:20px">' +
 			'<button id="loyalsec-del-cancel" type="button" ' +
 			'style="padding:6px 14px;border:1px solid #dcdcde;border-radius:3px;' +
-			'background:#fff;cursor:pointer;font-size:13px">Cancel</button>' +
+			'background:#fff;cursor:pointer;font-size:13px">' + esc( __( 'Cancel', 'loyal-security' ) ) + '</button>' +
 			'<button id="loyalsec-del-confirm" type="button" ' +
 			'style="padding:6px 16px;border:none;border-radius:3px;' +
 			'background:#2271b1;color:#fff;cursor:pointer;font-size:13px;font-weight:600">' +
-			'Save &amp; Deactivate</button>' +
+			esc( __( 'Save & Deactivate', 'loyal-security' ) ) + '</button>' +
 			'</div>' +
 
 			'</div>';
@@ -88,7 +98,7 @@
 			var deleteData = document.getElementById( 'loyalsec-del-chk' ).checked;
 			var btn = this;
 			btn.disabled = true;
-			btn.textContent = 'Saving…';
+			btn.textContent = __( 'Saving…', 'loyal-security' );
 
 			var body = new FormData();
 			body.append( 'action', 'loyalsec_set_delete_flag' );

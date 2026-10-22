@@ -11,6 +11,7 @@ import { Card, Button, Badge, InfoTip, Spinner, LoadError, FieldRow } from './ui
 import { settingHelp } from '../settings-help.js';
 import { useStore } from '../store.js';
 import { ProGate } from './ProGate.js';
+import { __, sprintf, interpolate } from '../i18n.js';
 
 function fieldLabel( mod, key, text ) {
 	return h( Fragment, null, text, h( InfoTip, { help: settingHelp( mod, key ), label: text } ) );
@@ -23,8 +24,8 @@ const CAPTCHA_PROVIDER_SETUP_URL = {
 	recaptcha_v3: 'https://www.google.com/recaptcha/admin/create',
 };
 const CAPTCHA_PROVIDER_LABEL = {
-	turnstile: 'Cloudflare Turnstile',
-	recaptcha_v3: 'Google reCAPTCHA',
+	turnstile: __( 'Cloudflare Turnstile', 'loyal-security' ),
+	recaptcha_v3: __( 'Google reCAPTCHA', 'loyal-security' ),
 };
 
 function CaptchaCard( { auth, patch, store } ) {
@@ -55,7 +56,7 @@ function CaptchaCard( { auth, patch, store } ) {
 		setBusy( true );
 		try {
 			await patch( 'auth', draft );
-			store.toast( 'CAPTCHA settings saved.', 'success' );
+			store.toast( __( 'CAPTCHA settings saved.', 'loyal-security' ), 'success' );
 		} catch ( e ) {
 			store.toast( e.message, 'error' );
 		} finally {
@@ -67,38 +68,42 @@ function CaptchaCard( { auth, patch, store } ) {
 	const connected = ! off && !! draft.captcha_site_key && !! draft.captcha_secret_key;
 
 	return h( Card,
-		{ title: '🤖 CAPTCHA', actions: h( Badge, { tone: off ? 'neutral' : ( connected ? 'success' : 'warning' ) }, off ? 'Off' : ( connected ? 'Connected' : 'Incomplete' ) ) },
-		h( 'p', { className: 'ts-hint' }, 'Challenge the login form with Cloudflare Turnstile or Google reCAPTCHA v3 to stop scripted brute-force and credential-stuffing tools.' ),
-		h( FieldRow, { label: fieldLabel( 'auth', 'captcha_provider', 'Provider' ), id: 'ts-int-captcha-provider' },
+		{ title: __( '🤖 CAPTCHA', 'loyal-security' ), actions: h( Badge, { tone: off ? 'neutral' : ( connected ? 'success' : 'warning' ) }, off ? __( 'Off', 'loyal-security' ) : ( connected ? __( 'Connected', 'loyal-security' ) : __( 'Incomplete', 'loyal-security' ) ) ) },
+		h( 'p', { className: 'ts-hint' }, __( 'Challenge the login form with Cloudflare Turnstile or Google reCAPTCHA v3 to stop scripted brute-force and credential-stuffing tools.', 'loyal-security' ) ),
+		h( FieldRow, { label: fieldLabel( 'auth', 'captcha_provider', __( 'Provider', 'loyal-security' ) ), id: 'ts-int-captcha-provider' },
 			h( 'select', {
 				id: 'ts-int-captcha-provider', value: draft.captcha_provider,
 				onChange: ( e ) => setDraft( ( d ) => ( { ...d, captcha_provider: e.target.value } ) ),
 			},
-				h( 'option', { value: 'none' }, 'None' ),
-				h( 'option', { value: 'turnstile' }, 'Cloudflare Turnstile' ),
-				h( 'option', { value: 'recaptcha_v3' }, 'Google reCAPTCHA v3' )
+				h( 'option', { value: 'none' }, __( 'None', 'loyal-security' ) ),
+				h( 'option', { value: 'turnstile' }, __( 'Cloudflare Turnstile', 'loyal-security' ) ),
+				h( 'option', { value: 'recaptcha_v3' }, __( 'Google reCAPTCHA v3', 'loyal-security' ) )
 			)
 		),
 		! off && h( 'p', { className: 'ts-hint', style: { marginTop: '-6px' } },
-			'Need a site key? ',
-			h( 'a', { href: CAPTCHA_PROVIDER_SETUP_URL[ draft.captcha_provider ], target: '_blank', rel: 'noopener' },
-				'Set up ' + CAPTCHA_PROVIDER_LABEL[ draft.captcha_provider ] + ' →'
+			interpolate(
+				sprintf(
+					/* translators: %s: CAPTCHA provider name, e.g. Cloudflare Turnstile. */
+					__( 'Need a site key? <a>Set up %s →</a>', 'loyal-security' ),
+					CAPTCHA_PROVIDER_LABEL[ draft.captcha_provider ]
+				),
+				{ a: h( 'a', { href: CAPTCHA_PROVIDER_SETUP_URL[ draft.captcha_provider ], target: '_blank', rel: 'noopener' } ) }
 			)
 		),
-		! off && h( FieldRow, { label: fieldLabel( 'auth', 'captcha_site_key', 'Site key' ), id: 'ts-int-captcha-site' },
+		! off && h( FieldRow, { label: fieldLabel( 'auth', 'captcha_site_key', __( 'Site key', 'loyal-security' ) ), id: 'ts-int-captcha-site' },
 			h( 'input', {
 				id: 'ts-int-captcha-site', type: 'text', value: draft.captcha_site_key,
 				onChange: ( e ) => setDraft( ( d ) => ( { ...d, captcha_site_key: e.target.value } ) ),
 			} )
 		),
-		! off && h( FieldRow, { label: fieldLabel( 'auth', 'captcha_secret_key', 'Secret key' ), id: 'ts-int-captcha-secret' },
+		! off && h( FieldRow, { label: fieldLabel( 'auth', 'captcha_secret_key', __( 'Secret key', 'loyal-security' ) ), id: 'ts-int-captcha-secret' },
 			h( 'input', {
 				id: 'ts-int-captcha-secret', type: 'password', autoComplete: 'new-password', placeholder: '••••••••••••••••',
 				value: draft.captcha_secret_key,
 				onChange: ( e ) => setDraft( ( d ) => ( { ...d, captcha_secret_key: e.target.value } ) ),
 			} )
 		),
-		'recaptcha_v3' === draft.captcha_provider && h( FieldRow, { label: fieldLabel( 'auth', 'captcha_min_score', 'Minimum score' ), id: 'ts-int-captcha-score' },
+		'recaptcha_v3' === draft.captcha_provider && h( FieldRow, { label: fieldLabel( 'auth', 'captcha_min_score', __( 'Minimum score', 'loyal-security' ) ), id: 'ts-int-captcha-score' },
 			h( 'input', {
 				id: 'ts-int-captcha-score', type: 'number', step: '0.1', min: '0', max: '1', value: draft.captcha_min_score,
 				onChange: ( e ) => setDraft( ( d ) => ( { ...d, captcha_min_score: Number( e.target.value ) } ) ),
@@ -108,31 +113,31 @@ function CaptchaCard( { auth, patch, store } ) {
 		// form is already protected (see Captcha::configured() server-side), so this is an
 		// opt-*out* per form, not something that needs enabling.
 		! off && h( 'div', { style: { marginTop: '4px' } },
-			h( 'p', { className: 'ts-hint', style: { marginBottom: '6px' } }, 'Protect these forms:' ),
+			h( 'p', { className: 'ts-hint', style: { marginBottom: '6px' } }, __( 'Protect these forms:', 'loyal-security' ) ),
 			h( 'label', { className: 'ts-checkbox-label', htmlFor: 'ts-int-captcha-login', style: { display: 'block', marginBottom: '6px' } },
 				h( 'input', {
 					id: 'ts-int-captcha-login', type: 'checkbox', checked: draft.captcha_protect_login,
 					onChange: ( e ) => setDraft( ( d ) => ( { ...d, captcha_protect_login: e.target.checked } ) ),
 				} ),
-				' Login'
+				' ', __( 'Login', 'loyal-security' )
 			),
 			h( 'label', { className: 'ts-checkbox-label', htmlFor: 'ts-int-captcha-register', style: { display: 'block', marginBottom: '6px' } },
 				h( 'input', {
 					id: 'ts-int-captcha-register', type: 'checkbox', checked: draft.captcha_protect_register,
 					onChange: ( e ) => setDraft( ( d ) => ( { ...d, captcha_protect_register: e.target.checked } ) ),
 				} ),
-				' Registration'
+				' ', __( 'Registration', 'loyal-security' )
 			),
 			h( 'label', { className: 'ts-checkbox-label', htmlFor: 'ts-int-captcha-lostpw' },
 				h( 'input', {
 					id: 'ts-int-captcha-lostpw', type: 'checkbox', checked: draft.captcha_protect_lostpassword,
 					onChange: ( e ) => setDraft( ( d ) => ( { ...d, captcha_protect_lostpassword: e.target.checked } ) ),
 				} ),
-				' Lost password'
+				' ', __( 'Lost password', 'loyal-security' )
 			)
 		),
 		h( 'div', { className: 'ts-actions-row', style: { marginTop: '12px' } },
-			h( Button, { variant: 'primary', disabled: busy, onClick: save }, busy ? 'Saving…' : 'Save changes' )
+			h( Button, { variant: 'primary', disabled: busy, onClick: save }, busy ? __( 'Saving…', 'loyal-security' ) : __( 'Save changes', 'loyal-security' ) )
 		)
 	);
 }
@@ -165,17 +170,17 @@ export function IntegrationsPanel() {
 	}
 
 	return h( Fragment, null,
-		h( 'p', { className: 'ts-hint' }, 'Third-party services this plugin can connect to.' ),
+		h( 'p', { className: 'ts-hint' }, __( 'Third-party services this plugin can connect to.', 'loyal-security' ) ),
 		h( CaptchaCard, { auth: settings.auth || {}, patch, store } ),
 		h( ProGate, {
 			feature: 'integrations.cloudflare',
-			title: 'Cloudflare edge sync',
-			bullets: [ 'Mirror your ban list to Cloudflare IP Access Rules', 'Attackers blocked at the edge, before they reach this server' ],
+			title: __( 'Cloudflare edge sync', 'loyal-security' ),
+			bullets: [ __( 'Mirror your ban list to Cloudflare IP Access Rules', 'loyal-security' ), __( 'Attackers blocked at the edge, before they reach this server', 'loyal-security' ) ],
 		} ),
 		h( ProGate, {
 			feature: 'notifications.webhook',
-			title: 'Webhook & incident-routing alerts',
-			bullets: [ 'Slack, Discord, Teams or any HTTPS webhook', 'PagerDuty and OpsGenie incident routing' ],
+			title: __( 'Webhook & incident-routing alerts', 'loyal-security' ),
+			bullets: [ __( 'Slack, Discord, Teams or any HTTPS webhook', 'loyal-security' ), __( 'PagerDuty and OpsGenie incident routing', 'loyal-security' ) ],
 		} )
 	);
 }

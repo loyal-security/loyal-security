@@ -18,7 +18,7 @@
 defined( 'ABSPATH' ) || exit;
 
 return array(
-	'version' => '2026.10.1',
+	'version' => '2026.10.4',
 	'rules'   => array(
 
 		/* ---------------------------- SQL Injection ---------------------------- */
@@ -45,7 +45,7 @@ return array(
 
 		/* ------------------------------- XSS ----------------------------------- */
 		array( 'id' => 'xss-script', 'category' => 'xss', 'score' => 12, 'regex' => '/<\s*scr[\s\S]{0,5}?ipt[\s\S]{0,80}?>/i', 'desc' => '<script> tag (handles newline-split evasion)' ),
-		array( 'id' => 'xss-event', 'category' => 'xss', 'score' => 7, 'regex' => '/\bon(?:error|load|click|dblclick|auxclick|contextmenu|mouse\w{2,5}|pointer\w{2,6}|touch\w{3,6}|key(?:down|up|press)|focus(?:in|out)?|blur|input|change|submit|reset|select|toggle|begin|end|repeat|animation\w{3,9}|transition\w{3,6}|scroll|wheel|drag\w{0,5}|drop|copy|cut|paste|play|pause|ended|resize|unload|beforeunload|hashchange|popstate|message|pageshow)\s*=/i', 'desc' => 'Inline event handler' ),
+		array( 'id' => 'xss-event', 'category' => 'xss', 'score' => 7, 'regex' => '/\bon(?:error|load|click|dblclick|auxclick|contextmenu|mouse\w{2,5}|pointer\w{2,6}|touch\w{3,6}|key(?:down|up|press)|focus(?:in|out)?|blur|input|change|submit|reset|select|toggle|begin|end|repeat|animation\w{3,9}|transition\w{3,6}|scroll|wheel|drag\w{0,5}|drop|copy|cut|paste|play|pause|ended|resize|unload|beforeunload|hashchange|popstate|message|pageshow|start|finish|cancel|show|waiting|seeked|seeking|canplay|playing|stalled|suspend|progress|loadstart|loadend|timeupdate|volumechange|ratechange|durationchange)\s*=/i', 'desc' => 'Inline event handler' ),
 		array( 'id' => 'xss-js-href', 'category' => 'xss', 'score' => 6, 'regex' => '/<[^>]{0,60}\b(?:href|src|action|formaction|xlink:href)\s*=\s*[\'"]?\s*(?:javascript|vbscript|data)\s*:/i', 'desc' => 'Script URL in a link or form attribute' ),
 		array( 'id' => 'xss-js-uri', 'category' => 'xss', 'score' => 8, 'regex' => '/javascript\s*:/i', 'desc' => 'javascript: URI' ),
 		array( 'id' => 'xss-tags', 'category' => 'xss', 'score' => 6, 'regex' => '/<\s*(iframe|svg|img|body|object|embed|video|audio|details|marquee)[\s\S]{0,40}?(on\w+|src|data)\s*=/i', 'desc' => 'Dangerous tag with handler/src' ),
@@ -149,5 +149,96 @@ return array(
 
 		/* ------------------------- Scanner / bad tools ------------------------- */
 		array( 'id' => 'scan-tools', 'category' => 'scanner', 'score' => 5, 'regex' => '/(sqlmap|nikto|acunetix|nessus|nmap|masscan|wpscan|fimap|havij|dirbuster|gobuster)/i', 'desc' => 'Known scanning tool signature' ),
+
+		/* =============== 1.5.4 targeted additions (pen-test gaps) =============== */
+
+		// SQL file write — INTO OUTFILE / INTO DUMPFILE never appears in ordinary text and is a
+		// direct data-exfiltration / webshell-drop primitive. Single-hit block.
+		array( 'id' => 'sqli-outfile', 'category' => 'sqli', 'score' => 12, 'regex' => '/\binto\s+(?:out|dump)file\b/i', 'desc' => 'SQLi INTO OUTFILE / DUMPFILE (file write)' ),
+		// Blind boolean SQLi via CASE expression, anchored to a breakout ('=(' or just '(') so
+		// plain English ("in case, when you call") does not match: requires = or ( then CASE WHEN
+		// then THEN within a short window.
+		array( 'id' => 'sqli-case', 'category' => 'sqli', 'score' => 12, 'regex' => '/[=(]\s*case\s+when\b[\s\S]{0,80}?\bthen\b/i', 'desc' => 'Blind SQLi CASE WHEN expression' ),
+		// Hex literal used in a comparison (e.g. OR 1=0x31). Low score on its own (a stray hex
+		// colour value would score only this and pass); crosses threshold only with another SQL
+		// rule (sqli-bool etc.), which is exactly the injection case.
+		array( 'id' => 'sqli-hex', 'category' => 'sqli', 'score' => 6, 'regex' => '/[=<>]\s*0x[0-9a-f]{2,}\b/i', 'desc' => 'Hex literal in comparison (SQLi obfuscation)' ),
+		// Column-count probing on a numeric parameter: "1 ORDER BY 50-- ". Requires a trailing
+		// SQL comment/terminator so a bare search for "order by 2" is not caught.
+		array( 'id' => 'sqli-orderby-num', 'category' => 'sqli', 'score' => 12, 'regex' => '/\d\s+order\s+by\s+\d+\s*(?:--|#|;|\/\*)/i', 'desc' => 'Numeric ORDER BY column probing with SQL comment' ),
+
+		// Command substitution $(...) wrapping a shell command. Unlike backticks (which appear in
+		// Markdown code in legitimate technical comments), $( ) is shell-only and effectively
+		// never occurs in human text. Single-hit block.
+		array( 'id' => 'cmdi-subshell', 'category' => 'rce', 'score' => 12,
+			'sources' => array( 'GET', 'POST', 'BODY', 'QUERY_STRING', 'URI' ),
+			'regex'   => '/\$\(\s*(?:cat|id|whoami|uname|ls|dir|wget|curl|nc|bash|sh|chmod|chown|rm|ping|nslookup|powershell|cmd)\b/i',
+			'desc'    => 'Shell command substitution $(...)' ),
+
+		// Server-Side Includes directive (<!--#exec/#include/...). Not a normal HTML comment.
+		array( 'id' => 'ssi-directive', 'category' => 'rce', 'score' => 12, 'regex' => '/<!--#\s*(?:exec|include|echo|config|fsize|flastmod|printenv|set)\b/i', 'desc' => 'Server-Side Includes directive injection' ),
+
+		// SSRF to an obfuscated loopback/numeric host: decimal IP (http://2130706433/),
+		// octal-dotted (http://0177.0.0.1/) or hex (http://0x7f000001/). A real hostname never
+		// takes these forms, so no same_host exemption is needed.
+		array( 'id' => 'ssrf-ip-obfusc', 'category' => 'proto', 'score' => 12,
+			'sources' => array( 'GET', 'POST', 'COOKIE', 'QUERY_STRING', 'BODY', 'URI' ),
+			'regex'   => '/(?:https?|ftps?):\/\/(?:0x[0-9a-f]+|0[0-7]+(?:\.\d{1,3}){1,3}|\d{8,12})(?=[:\/?#]|$)/i',
+			'desc'    => 'SSRF to obfuscated numeric IP (decimal / octal / hex loopback)' ),
+
+		// <style> block pulling a remote stylesheet via @import — CSS injection / data
+		// exfiltration from untrusted input. Trusted admins (unfiltered_html) are exempted by the
+		// firewall before the engine runs, so this only affects untrusted sources.
+		array( 'id' => 'xss-style-import', 'category' => 'xss', 'score' => 12, 'regex' => '/<style[^>]{0,40}>[\s\S]{0,60}?@import\b/i', 'desc' => 'CSS @import inside injected <style> block' ),
+		// Client-side template / prototype expression injection ({{constructor.constructor(...)}}).
+		// Narrow to the exploitation idiom (constructor.constructor or ['constructor']) so ordinary
+		// "{{ title }}" template text in technical content is not matched.
+		array( 'id' => 'xss-ssti-js', 'category' => 'xss', 'score' => 12, 'regex' => '/constructor\s*(?:\.\s*constructor|\[\s*[\'"]constructor[\'"]\s*\])/i', 'desc' => 'Client-side template expression injection (constructor.constructor)' ),
+
+		// A PHP stream wrapper aimed at a concrete target, which is the exploitation shape rather
+		// than the topic: phar://…/x.phar, zip://archive.zip, or php://filter/…resource=<file>.
+		// `lfi-wrapper` above keeps scoring 9 for a bare mention, so writing about "php://filter"
+		// or "phar:// deserialisation" in a comment or support ticket still gets through on its
+		// own — only a wrapper plus a payload path reaches the block threshold.
+		array( 'id' => 'lfi-wrapper-target', 'category' => 'lfi', 'score' => 12,
+			'regex' => '/(?:phar|zip|rar|ogg|glob|expect):\/\/[^\s"\'<>]{1,160}\.(?:phar|zip|rar|jpg|jpeg|png|gif|txt|log|phtml|php\d?)\b|php:\/\/filter\/[^\s"\'<>]{0,160}resource\s*=/i',
+			'desc'  => 'PHP stream wrapper with an exploitation target' ),
+
+		// UTF-7 encoded tag ("+ADw-script+AD4-"). PHP never decodes UTF-7 and current browsers
+		// ignore a utf-7 charset, so this is not exploitable here, but the sequence is meaningless
+		// in real content — matching it costs nothing and flags charset-confusion probing.
+		array( 'id' => 'xss-utf7', 'category' => 'xss', 'score' => 12,
+			'regex' => '/\+ADw-\s*\/?\s*(?:script|img|svg|iframe|body|object|embed|style)\b/i',
+			'desc'  => 'UTF-7 encoded HTML tag (charset confusion)' ),
+
+		// TWO shell commands chained by shell metacharacters (";id|whoami"). `rce-shell` above
+		// matches a single metacharacter + command and must stay at 10, because that is also the
+		// shape of an ordinary Markdown table header ("| id | title |") and of prose such as
+		// "deliver it; id 1234 is my order" — raising it would block real comments and order
+		// notes.
+		//
+		// Two further restrictions, both of which this suite's benign cases proved necessary:
+		//   - the command must be flush against the metacharacter (";id", not "; id"). A table
+		//     header and English prose always put a space after the separator, an injected
+		//     command payload almost never does. "; id|whoami" therefore scores 10 and is still
+		//     logged, rather than being blocked at the cost of real content.
+		//   - backticks are not accepted as a separator at all. A backtick next to a command is
+		//     a Markdown code span (`cat log | grep x`), which is why `cmdi-backtick` is a
+		//     documented non-goal; allowing it here made two code spans in one comment collide.
+		array( 'id' => 'cmdi-chain', 'category' => 'rce', 'score' => 12,
+			'sources' => array( 'GET', 'POST', 'COOKIE', 'BODY', 'QUERY_STRING', 'URI' ),
+			'regex'   => '/(?:[;&|]{1,2}|\$\()(?:cat|wget|curl|nc|bash|sh|chmod|chown|rm|ls|id|uname|whoami|pwd|ping|nslookup|powershell|cmd)\b[\s\S]{0,40}?(?:[;&|]{1,2}|\$\()(?:cat|wget|curl|nc|bash|sh|chmod|chown|rm|ls|id|uname|whoami|pwd|ping|nslookup|powershell|cmd)\b/i',
+			'desc'    => 'Chained shell commands (command injection)' ),
+
+		// A PHP open tag together with a command/eval function: the shape of a web shell being
+		// planted, not of writing about PHP. `rce-phpfuncs` keeps scoring 10 for the function
+		// name on its own, so "be careful with system() calls" still passes; it takes the opening
+		// tag as well to reach the threshold. `<?xml` is excluded by requiring "php" or "=".
+		// This is the same trade the firewall already makes for `xss-script`, which stops an
+		// untrusted visitor posting a raw <script> tag; trusted roles are exempt before the
+		// engine runs.
+		array( 'id' => 'php-tag-exec', 'category' => 'php', 'score' => 12,
+			'regex' => '/<\?(?:php\b|=)[\s\S]{0,80}?\b(?:system|exec|shell_exec|passthru|popen|proc_open|pcntl_exec|eval|assert)\s*\(/i',
+			'desc'  => 'PHP open tag with a command/eval function (web shell)' ),
 	),
 );

@@ -31,6 +31,9 @@ class RepairBackup {
 	 */
 	private const MAX = 20;
 
+	/** Total size budget for all repair snapshots (filter `loyalsec_repair_backups_max_bytes`; 0 = off). */
+	public const MAX_BYTES = 1073741824;
+
 	private function dir(): string {
 		$storage = BanStore::storage_dir();
 		if ( '' === $storage ) {
@@ -378,6 +381,24 @@ class RepairBackup {
 				$this->delete_storage( $stale );
 			}
 			$kept = array_slice( $kept, 0, self::MAX );
+		}
+
+		// Size budget: a few whole-plugin snapshots (WooCommerce is hundreds of MB) can add up to
+		// gigabytes within the count cap. Drop the oldest until under budget; the newest snapshot
+		// (the one that makes this operation reversible) is always kept.
+		$budget = (int) apply_filters( 'loyalsec_repair_backups_max_bytes', self::MAX_BYTES );
+		if ( $budget > 0 ) {
+			$total   = (int) array_sum( array_map( static fn( $r ) => (int) ( $r['bytes'] ?? 0 ), $kept ) );
+			$pending = array_map( static fn( $p ) => (string) ( $p['backup'] ?? '' ), $this->pending() );
+			for ( $i = count( $kept ) - 1; $i >= 1 && $total > $budget; $i-- ) {
+				if ( in_array( (string) ( $kept[ $i ]['id'] ?? '' ), $pending, true ) ) {
+					continue; // An auto-rollback may still need it.
+				}
+				$total -= (int) ( $kept[ $i ]['bytes'] ?? 0 );
+				$this->delete_storage( $kept[ $i ] );
+				unset( $kept[ $i ] );
+			}
+			$kept = array_values( $kept );
 		}
 
 		$this->store_manifest( $kept );

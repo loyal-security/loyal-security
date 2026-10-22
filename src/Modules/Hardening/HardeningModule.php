@@ -67,6 +67,14 @@ class HardeningModule extends AbstractModule {
 			// namespace would have been blocked, so an admin can review before enforcing.
 			'rest_learning_mode'       => true,
 			'block_author_enum'    => true,
+			// Author archives: 'allow' keeps WordPress's behaviour. 'home', 'page' and '404'
+			// take /author/<name>/ out of service; 'page' uses author_archive_target, which may
+			// be a page ID, a page slug or a site-relative path.
+			'author_archives'      => 'allow',
+			'author_archive_target' => '',
+			// Replace author names in bylines, feeds and the block editor's author blocks with
+			// the site name. Off by default: on a multi-author site the byline is wanted.
+			'hide_author_names'    => false,
 			'safe_browsing_api_key' => '',
 			// CSRF: log (and optionally block) admin AJAX requests from a foreign-origin Referer.
 			'csrf_referer_check'   => true,
@@ -83,6 +91,13 @@ class HardeningModule extends AbstractModule {
 			'add_xcto'               => true,
 			'add_referrer_policy'    => true,
 			'add_permissions_policy' => true,
+			// Off by default: each of these can break a working site, so the owner opts in.
+			// HSTS cannot be undone from the server once a browser has seen it, COOP severs
+			// window.opener for popup payment/OAuth flows, and CORP stops other sites embedding
+			// this site's media. See SecurityHeaders::emit() for the exact values.
+			'add_hsts'               => false,
+			'add_coop'               => false,
+			'add_corp'               => false,
 			// Outbound request guard (SSRF prevention).
 			'block_ssrf'            => true,
 			'ssrf_allowlist'        => array(),
@@ -123,8 +138,17 @@ class HardeningModule extends AbstractModule {
 			) )->register();
 		}
 
-		if ( $this->setting( 'block_author_enum', true ) ) {
-			( new DirectoryGuard( $this->logger() ) )->register();
+		$block_author_enum = (bool) $this->setting( 'block_author_enum', true );
+		$author_archives   = (string) $this->setting( 'author_archives', 'allow' );
+		$hide_author_names = (bool) $this->setting( 'hide_author_names', false );
+		if ( $block_author_enum || 'allow' !== $author_archives || $hide_author_names ) {
+			( new DirectoryGuard(
+				$this->logger(),
+				$block_author_enum,
+				$author_archives,
+				(string) $this->setting( 'author_archive_target', '' ),
+				$hide_author_names
+			) )->register();
 		}
 
 		if ( $this->setting( 'csrf_referer_check', true ) ) {
@@ -155,10 +179,12 @@ class HardeningModule extends AbstractModule {
 			'add_xcto'               => (bool) $this->setting( 'add_xcto', true ),
 			'add_referrer_policy'    => (bool) $this->setting( 'add_referrer_policy', true ),
 			'add_permissions_policy' => (bool) $this->setting( 'add_permissions_policy', true ),
+			'add_hsts'               => (bool) $this->setting( 'add_hsts', false ),
+			'add_coop'               => (bool) $this->setting( 'add_coop', false ),
+			'add_corp'               => (bool) $this->setting( 'add_corp', false ),
 		);
 
-		if ( $header_opts['add_xfo'] || $header_opts['add_xcto']
-			|| $header_opts['add_referrer_policy'] || $header_opts['add_permissions_policy'] ) {
+		if ( in_array( true, $header_opts, true ) ) {
 			( new SecurityHeaders( $header_opts ) )->register();
 		}
 
@@ -262,6 +288,8 @@ class HardeningModule extends AbstractModule {
 				'rest_learning_mode'  => (bool) $this->setting( 'rest_learning_mode', true ),
 				'rest_public_namespaces' => (array) $this->setting( 'rest_public_namespaces', array( 'wc/store', 'wc/blocks', 'contact-form-7', 'wp-site-health' ) ),
 				'block_author_enum'   => (bool) $this->setting( 'block_author_enum', true ),
+				'author_archives'     => 'allow' !== (string) $this->setting( 'author_archives', 'allow' ),
+				'hide_author_names'   => (bool) $this->setting( 'hide_author_names', false ),
 				'csrf_referer_check'  => (bool) $this->setting( 'csrf_referer_check', true ),
 				'csrf_block'          => (bool) $this->setting( 'csrf_block', false ),
 				'block_open_redirect' => (bool) $this->setting( 'block_open_redirect', true ),
@@ -272,11 +300,15 @@ class HardeningModule extends AbstractModule {
 				'add_xcto'               => (bool) $this->setting( 'add_xcto', true ),
 				'add_referrer_policy'    => (bool) $this->setting( 'add_referrer_policy', true ),
 				'add_permissions_policy' => (bool) $this->setting( 'add_permissions_policy', true ),
+				'add_hsts'               => (bool) $this->setting( 'add_hsts', false ),
+				'add_coop'               => (bool) $this->setting( 'add_coop', false ),
+				'add_corp'               => (bool) $this->setting( 'add_corp', false ),
 				'block_ssrf'             => (bool) $this->setting( 'block_ssrf', true ),
 				'normalize_login_errors' => (bool) $this->setting( 'normalize_login_errors', true ),
 				'validate_host_header'   => (bool) $this->setting( 'validate_host_header', true ),
 			),
 			'server_rules' => $server->is_applied(),
+			'htaccess_honoured' => ServerRules::htaccess_honoured(),
 			'config'       => $config->status(),
 			'nginx'        => $server->nginx_snippet(),
 		);
@@ -286,6 +318,13 @@ class HardeningModule extends AbstractModule {
 	 * @return array<string, mixed>
 	 */
 	public function apply_server_rules(): array {
+		if ( ! ServerRules::htaccess_honoured() ) {
+			// Writing .htaccess here would change nothing on this server yet look like a fix.
+			return array(
+				'ok'     => false,
+				'result' => array( 'error' => __( "This server ignores .htaccess files, so the rules can't be applied from here. Add the Nginx rules to your server configuration instead.", 'loyal-security' ) ),
+			);
+		}
 		$result = ( new ServerRules() )->apply();
 
 		if ( ! empty( $result['error'] ) ) {

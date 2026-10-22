@@ -8,6 +8,7 @@ import { h, useState } from '../el.js';
 import { api } from '../api.js';
 import { Button, Spinner } from './ui.js';
 import { useStore } from '../store.js';
+import { __, interpolate } from '../i18n.js';
 
 export function ConsentModal( { onResolved } ) {
 	const store = useStore();
@@ -30,7 +31,7 @@ export function ConsentModal( { onResolved } ) {
 			// FirewallPanel flow proceeded to a cloud submit the server then rejected for
 			// missing consent. Surface the error and keep the modal open so the user can retry.
 			setBusy( '' );
-			store.toast( ( e && e.message ) || 'Could not save your choice. Please try again.', 'error' );
+			store.toast( ( e && e.message ) || __( 'Could not save your choice. Please try again.', 'loyal-security' ), 'error' );
 			return;
 		}
 		setBusy( '' );
@@ -43,7 +44,7 @@ export function ConsentModal( { onResolved } ) {
 			try {
 				setSample( await api.get( '/telemetry/sample' ) );
 			} catch ( e ) {
-				setSample( { error: 'Unable to load sample.' } );
+				setSample( { error: __( 'Unable to load sample.', 'loyal-security' ) } );
 			}
 		}
 	};
@@ -57,34 +58,35 @@ export function ConsentModal( { onResolved } ) {
 				className: 'ts-pro-modal ts-consent-modal',
 				role: 'dialog',
 				'aria-modal': 'true',
-				'aria-label': 'Anonymous Security Data Sharing',
+				'aria-label': __( 'Anonymous Security Data Sharing', 'loyal-security' ),
 			},
-			h( 'h2', null, h( 'span', { 'aria-hidden': 'true' }, '🛡️ ' ), 'Help improve protection for everyone' ),
+			h( 'h2', null, h( 'span', { 'aria-hidden': 'true' }, '🛡️ ' ), __( 'Help improve protection for everyone', 'loyal-security' ) ),
 			h(
 				'p',
 				null,
-				'If an attack ever bypasses your firewall, Loyal Security can send an ',
-				h( 'strong', null, 'anonymous' ),
-				' report of the malicious request to our security network. We use it to build a new firewall rule and push it to every site — including yours.'
+				interpolate(
+					__( 'If an attack ever bypasses your firewall, Loyal Security can send an <strong>anonymous</strong> report of the malicious request to our security network. We use it to build a new firewall rule and push it to every site — including yours.', 'loyal-security' ),
+					{ strong: h( 'strong' ) }
+				)
 			),
 			h(
 				'ul',
 				{ className: 'ts-consent-list' },
-				h( 'li', null, '✅ Shares the ', h( 'strong', null, 'attacker’s' ), ' request data needed to write a rule.' ),
-				h( 'li', null, '🚫 Never your content, logins, passwords, cookies, or personal data.' ),
-				h( 'li', null, '🎭 Your site is identified only by a random ID — never your URL.' ),
-				h( 'li', null, '🔌 You can turn this off any time in Settings → Bypass Telemetry.' )
+				h( 'li', null, interpolate( __( '✅ Shares the <strong>attacker’s</strong> request data needed to write a rule.', 'loyal-security' ), { strong: h( 'strong' ) } ) ),
+				h( 'li', null, __( '🚫 Never your content, logins, passwords, cookies, or personal data.', 'loyal-security' ) ),
+				h( 'li', null, __( '🎭 Your site is identified only by a random ID — never your URL.', 'loyal-security' ) ),
+				h( 'li', null, __( '🔌 You can turn this off any time in Settings → Bypass Telemetry.', 'loyal-security' ) )
 			),
 			h(
 				'p',
 				{ className: 'ts-consent-transparency' },
 				h( 'a', { href: '#', onClick: ( e ) => { e.preventDefault(); loadSample(); } },
-					showSample ? 'Hide sample report' : 'View a sample report' )
+					showSample ? __( 'Hide sample report', 'loyal-security' ) : __( 'View a sample report', 'loyal-security' ) )
 			),
 			showSample && h(
 				'pre',
 				{ className: 'ts-consent-sample' },
-				sample ? JSON.stringify( sample, null, 2 ) : h( Spinner, { label: 'Loading sample' } )
+				sample ? JSON.stringify( sample, null, 2 ) : h( Spinner, { label: __( 'Loading sample', 'loyal-security' ) } )
 			),
 			h(
 				'div',
@@ -93,11 +95,11 @@ export function ConsentModal( { onResolved } ) {
 					variant: 'primary',
 					disabled: !! busy,
 					onClick: () => resolve( true ),
-				}, busy === 'accept' ? 'Saving…' : 'I agree — share anonymous reports' ),
+				}, busy === 'accept' ? __( 'Saving…', 'loyal-security' ) : __( 'I agree — share anonymous reports', 'loyal-security' ) ),
 				h( Button, {
 					disabled: !! busy,
 					onClick: () => resolve( false ),
-				}, busy === 'decline' ? 'Saving…' : 'No thanks' )
+				}, busy === 'decline' ? __( 'Saving…', 'loyal-security' ) : __( 'No thanks', 'loyal-security' ) )
 			)
 		)
 	);

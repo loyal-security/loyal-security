@@ -1,11 +1,12 @@
 /**
  * Reusable presentational components shared across panels.
  */
-import { h, cx, useState, useEffect, useRef } from '../el.js';
+import { h, cx, useState, useEffect, useRef, render, createRoot } from '../el.js';
 import { useStore } from '../store.js';
+import { __, sprintf } from '../i18n.js';
 
 export function Spinner( { label } ) {
-	return h( 'span', { className: 'ts-spinner', role: 'status', 'aria-label': label || 'Loading' } );
+	return h( 'span', { className: 'ts-spinner', role: 'status', 'aria-label': label || __( 'Loading', 'loyal-security' ) } );
 }
 
 /** Labeled form-field wrapper (label + control + optional hint) shared by any settings-style
@@ -64,7 +65,8 @@ export function Button( { children, onClick, variant = 'default', disabled, type
 }
 
 export function Badge( { children, tone = 'neutral' } ) {
-	return h( 'span', { className: cx( 'ts-badge', 'ts-badge--' + tone ) }, children );
+	// A bare number is a count: it gets a minimum width so a single digit renders as a circle.
+	return h( 'span', { className: cx( 'ts-badge', 'ts-badge--' + tone, 'number' === typeof children && 'ts-badge--count' ) }, children );
 }
 
 let toggleAutoId = 0;
@@ -108,8 +110,8 @@ export function LoadError( { message, onRetry } ) {
 	return h(
 		'div',
 		{ className: 'ts-notice ts-notice--danger', style: { display: 'flex', alignItems: 'center', gap: '8px', justifyContent: 'space-between' } },
-		h( 'span', null, '⚠️ ' + ( message || 'Something went wrong loading this data.' ) ),
-		onRetry && h( Button, { variant: 'ghost', onClick: onRetry }, 'Retry' )
+		h( 'span', null, '⚠️ ' + ( message || __( 'Something went wrong loading this data.', 'loyal-security' ) ) ),
+		onRetry && h( Button, { variant: 'ghost', onClick: onRetry }, __( 'Retry', 'loyal-security' ) )
 	);
 }
 
@@ -155,7 +157,7 @@ export function InfoTip( { help, label } ) {
 			{
 				type: 'button',
 				className: 'ts-infotip__btn',
-				'aria-label': label ? 'Explain: ' + label : 'What does this do?',
+				'aria-label': label ? sprintf( /* translators: %s: name of the setting being explained. */ __( 'Explain: %s', 'loyal-security' ), label ) : __( 'What does this do?', 'loyal-security' ),
 				'aria-expanded': open ? 'true' : 'false',
 				onClick: ( e ) => { e.preventDefault(); e.stopPropagation(); setOpen( ! open ); },
 			},
@@ -177,16 +179,16 @@ export function InfoTip( { help, label } ) {
 				help.on && h(
 					'span',
 					{ className: 'ts-infotip__row ts-infotip__row--on' },
-					h( 'span', { className: 'ts-infotip__tag' }, 'When enabled' ),
+					h( 'span', { className: 'ts-infotip__tag' }, __( 'When enabled', 'loyal-security' ) ),
 					h( 'span', null, help.on )
 				),
 				help.off && h(
 					'span',
 					{ className: 'ts-infotip__row ts-infotip__row--off' },
-					h( 'span', { className: 'ts-infotip__tag' }, 'Risk if off' ),
+					h( 'span', { className: 'ts-infotip__tag' }, __( 'Risk if off', 'loyal-security' ) ),
 					h( 'span', null, help.off )
 				),
-				h( 'button', { type: 'button', className: 'ts-infotip__close', 'aria-label': 'Close', onClick: () => setOpen( false ) }, '✕' )
+				h( 'button', { type: 'button', className: 'ts-infotip__close', 'aria-label': __( 'Close', 'loyal-security' ), onClick: () => setOpen( false ) }, '✕' )
 			)
 		)
 	);
@@ -201,7 +203,7 @@ export function InfoTip( { help, label } ) {
  * `danger` picks the confirm button's variant; `busy` disables both buttons and swaps the
  * confirm label for a spinner while the wrapped action is in flight.
  */
-export function ConfirmDialog( { open, title, message, consequence, confirmLabel = 'Confirm', cancelLabel = 'Cancel', danger = true, busy, onConfirm, onCancel } ) {
+export function ConfirmDialog( { open, title, message, consequence, confirmLabel = __( 'Confirm', 'loyal-security' ), cancelLabel = __( 'Cancel', 'loyal-security' ), danger = true, busy, onConfirm, onCancel } ) {
 	useEffect( () => {
 		if ( ! open ) return undefined;
 		const onKey = ( e ) => {
@@ -211,6 +213,13 @@ export function ConfirmDialog( { open, title, message, consequence, confirmLabel
 		return () => document.removeEventListener( 'keydown', onKey );
 	}, [ open, busy, onCancel ] );
 
+	const panelRef = useRef( null );
+	useEffect( () => {
+		if ( ! open || ! panelRef.current ) return;
+		const first = panelRef.current.querySelector( 'button' );
+		if ( first ) first.focus();
+	}, [ open ] );
+
 	if ( ! open ) return null;
 
 	return h(
@@ -219,7 +228,7 @@ export function ConfirmDialog( { open, title, message, consequence, confirmLabel
 		h( 'div', { className: 'ts-confirm__backdrop', onClick: () => ! busy && onCancel() } ),
 		h(
 			'div',
-			{ className: 'ts-confirm__panel', role: 'alertdialog', 'aria-modal': 'true', 'aria-label': title },
+			{ ref: panelRef, className: 'ts-confirm__panel', role: 'alertdialog', 'aria-modal': 'true', 'aria-label': title },
 			h( 'h3', { className: 'ts-confirm__title' }, title ),
 			message && h( 'p', { className: 'ts-confirm__message' }, message ),
 			consequence && h( 'p', { className: 'ts-confirm__consequence' }, consequence ),
@@ -235,6 +244,69 @@ export function ConfirmDialog( { open, title, message, consequence, confirmLabel
 			)
 		)
 	);
+}
+
+/**
+ * Promise-based replacement for window.confirm(): shows the in-page {@link ConfirmDialog} and
+ * resolves true on confirm, false on cancel, Escape or backdrop click. Use it as
+ * `if ( ! await confirmAction( message, { confirmLabel } ) ) return;` from an async handler.
+ * The dialog mounts in its own root inside #loyalsec-app (so the app's theme variables and
+ * styles apply) and is removed again when answered. Asking again while one is open answers the
+ * first with false.
+ *
+ * @param {string} message             What will happen.
+ * @param {Object} [opts]
+ * @param {string} [opts.title]        Heading (defaults to "Please confirm").
+ * @param {string} [opts.consequence]  Optional second line.
+ * @param {string} [opts.confirmLabel] Confirm button text (defaults to "Confirm").
+ * @param {boolean} [opts.danger]      Destructive button styling (default true).
+ * @return {Promise<boolean>}
+ */
+let confirmHost = null;
+let confirmRoot = null;
+let confirmSettle = null;
+
+export function confirmAction( message, opts = {} ) {
+	if ( confirmSettle ) confirmSettle( false );
+	return new Promise( ( resolve ) => {
+		const parent = document.getElementById( 'loyalsec-app' ) || document.body;
+		const previousFocus = document.activeElement;
+		confirmHost = document.createElement( 'div' );
+		parent.appendChild( confirmHost );
+		if ( createRoot ) {
+			confirmRoot = createRoot( confirmHost );
+		}
+		const finish = ( answer ) => {
+			if ( ! confirmSettle ) return;
+			confirmSettle = null;
+			if ( confirmRoot ) {
+				confirmRoot.unmount();
+				confirmRoot = null;
+			} else if ( window.wp && window.wp.element && window.wp.element.unmountComponentAtNode ) {
+				window.wp.element.unmountComponentAtNode( confirmHost );
+			}
+			if ( confirmHost && confirmHost.parentNode ) confirmHost.parentNode.removeChild( confirmHost );
+			confirmHost = null;
+			if ( previousFocus && previousFocus.focus ) previousFocus.focus();
+			resolve( answer );
+		};
+		confirmSettle = finish;
+		const dialog = h( ConfirmDialog, {
+			open: true,
+			title: opts.title || __( 'Please confirm', 'loyal-security' ),
+			message,
+			consequence: opts.consequence,
+			confirmLabel: opts.confirmLabel || __( 'Confirm', 'loyal-security' ),
+			danger: false !== opts.danger,
+			onConfirm: () => finish( true ),
+			onCancel: () => finish( false ),
+		} );
+		if ( confirmRoot ) {
+			confirmRoot.render( dialog );
+		} else {
+			render( dialog, confirmHost );
+		}
+	} );
 }
 
 /**
@@ -288,7 +360,7 @@ export function Modal( { open, onClose, title, icon, size = 'md', children } ) {
 				'header',
 				{ className: 'ts-modal__header' },
 				h( 'h3', { className: 'ts-modal__title' }, icon && h( 'span', { 'aria-hidden': 'true' }, icon + ' ' ), title ),
-				h( 'button', { type: 'button', className: 'ts-modal__close', 'aria-label': 'Close', onClick: onClose }, '×' )
+				h( 'button', { type: 'button', className: 'ts-modal__close', 'aria-label': __( 'Close', 'loyal-security' ), onClick: onClose }, '×' )
 			),
 			h( 'div', { className: 'ts-modal__body' }, children )
 		)

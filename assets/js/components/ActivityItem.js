@@ -9,6 +9,7 @@
 import { h, useState } from '../el.js';
 import { Badge, severityTone } from './ui.js';
 import { describeEvent, incidentDetails, attackMatches, relativeTime } from '../events.js';
+import { __, interpolate } from '../i18n.js';
 
 export function ActivityItem( { event: ev } ) {
 	const [ open, setOpen ] = useState( false );
@@ -39,7 +40,7 @@ export function ActivityItem( { event: ev } ) {
 				h(
 					'span',
 					{ className: 'ts-feed__meta' },
-					ev.ip ? h( 'span', null, 'IP ', h( 'code', null, ev.ip ) ) : null,
+					ev.ip ? h( 'span', null, interpolate( /* translators: <ip /> is replaced by the IP address. */ __( 'IP <ip />', 'loyal-security' ), { ip: h( 'code', null, ev.ip ) } ) ) : null,
 					h( 'span', { title: ev.created_at }, relativeTime( ev.created_at ) )
 				)
 			),
@@ -75,16 +76,16 @@ function IncidentReport( { event: ev } ) {
 			? h(
 					'div',
 					{ className: 'ts-incident__matches' },
-					h( 'h4', null, 'Why it was flagged' ),
+					h( 'h4', null, __( 'Why it was flagged', 'loyal-security' ) ),
 					h(
 						'table',
 						{ className: 'ts-table' },
 						h( 'thead', null, h( 'tr', null,
-							h( 'th', null, 'Rule' ),
-							h( 'th', null, 'Type' ),
-							h( 'th', null, 'Found in' ),
-							h( 'th', null, 'Score' ),
-							h( 'th', null, 'Detail' )
+							h( 'th', null, __( 'Rule', 'loyal-security' ) ),
+							h( 'th', null, __( 'Type', 'loyal-security' ) ),
+							h( 'th', null, __( 'Found in', 'loyal-security' ) ),
+							h( 'th', null, __( 'Score', 'loyal-security' ) ),
+							h( 'th', null, __( 'Detail', 'loyal-security' ) )
 						) ),
 						h(
 							'tbody',

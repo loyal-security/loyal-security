@@ -64,6 +64,27 @@ class TaintAnalyzer {
 		'unserialize'       => array( 'tainted-deserialize', 'backdoor', 24, 'unserialize() (PHP object injection)' ),
 	);
 
+	/**
+	 * The translated SINKS label (constants cannot call __()).
+	 *
+	 * @param string $label English label from SINKS.
+	 */
+	private static function sink_label( string $label ): string {
+		switch ( $label ) {
+			case 'Command exec':
+				return __( 'Command exec', 'loyal-security' );
+			case 'Outbound HTTP request (SSRF)':
+				return __( 'Outbound HTTP request (SSRF)', 'loyal-security' );
+			case 'File read (LFI)':
+				return __( 'File read (LFI)', 'loyal-security' );
+			case 'File open (LFI)':
+				return __( 'File open (LFI)', 'loyal-security' );
+			case 'unserialize() (PHP object injection)':
+				return __( 'unserialize() (PHP object injection)', 'loyal-security' );
+		}
+		return $label; // eval() and assert() are function names.
+	}
+
 	/** $wpdb methods that run raw SQL — flagged unless the argument is a direct ->prepare() call. */
 	private const WPDB_SQL_METHODS = array( 'query', 'get_results', 'get_var', 'get_col', 'get_row' );
 
@@ -81,12 +102,65 @@ class TaintAnalyzer {
 			return array();
 		}
 
-		$tainted = $this->find_tainted_vars( $tokens );
+		$scope_of = $this->function_scopes( $tokens );
+		$tainted  = $this->find_tainted_vars( $tokens, $scope_of );
 		if ( empty( $tainted ) ) {
 			return array();
 		}
 
-		return $this->find_sinks( $path, $tokens, $tainted );
+		return $this->find_sinks( $path, $tokens, $tainted, $scope_of );
+	}
+
+	/**
+	 * Which function body each token sits in: 0 for top-level code, otherwise a number that is
+	 * unique to that function, method or closure. A variable is only "tainted" inside the function
+	 * that assigned it, so `$id` read from the request in one method doesn't taint an unrelated
+	 * `$id` parameter in another.
+	 *
+	 * @param array<int, mixed> $tokens
+	 * @return int[] Token index => scope id.
+	 */
+	private function function_scopes( array $tokens ): array {
+		$scope_of  = array();
+		$stack     = array( 0 );
+		$next_id   = 0;
+		$brace     = 0;
+		$fn_braces = array();
+		$pending   = false;
+		$parens    = 0;
+
+		foreach ( $tokens as $i => $tok ) {
+			if ( is_array( $tok ) ) {
+				if ( T_FUNCTION === $tok[0] ) {
+					$pending = true;
+					$parens  = 0;
+				} elseif ( T_CURLY_OPEN === $tok[0] || T_DOLLAR_OPEN_CURLY_BRACES === $tok[0] ) {
+					++$brace;
+				}
+			} elseif ( '(' === $tok ) {
+				++$parens;
+			} elseif ( ')' === $tok ) {
+				--$parens;
+			} elseif ( ';' === $tok && $pending && $parens <= 0 ) {
+				$pending = false; // Abstract or interface method: no body.
+			} elseif ( '{' === $tok ) {
+				++$brace;
+				if ( $pending && $parens <= 0 ) {
+					$pending            = false;
+					$fn_braces[ $brace ] = true;
+					$stack[]            = ++$next_id;
+				}
+			} elseif ( '}' === $tok ) {
+				if ( isset( $fn_braces[ $brace ] ) ) {
+					unset( $fn_braces[ $brace ] );
+					array_pop( $stack );
+				}
+				--$brace;
+			}
+			$scope_of[ $i ] = end( $stack );
+		}
+
+		return $scope_of;
 	}
 
 	/**
@@ -94,14 +168,15 @@ class TaintAnalyzer {
 	 * cleared by a recognised sanitizer/cast.
 	 *
 	 * @param array<int, mixed> $tokens
-	 * @return array<string, array{line:int, param:string}> Variable name (with '$') => the
+	 * @param int[] $scope_of Token index => function scope id (see {@see function_scopes()}).
+	 * @return array<int, array<string, array{line:int, param:string}>> Scope id => variable name (with '$') => the
 	 *         assignment's line number and, when resolvable, the literal request-param key it
 	 *         was read from (e.g. 'cmd' for `$r->get_param('cmd')` or `$_GET['cmd']`) — used to
 	 *         draft a virtual-patch suggestion later (see PatchSuggester).
 	 */
-	private function find_tainted_vars( array $tokens ): array {
-		$tainted = array();
-		$count   = count( $tokens );
+	private function find_tainted_vars( array $tokens, array $scope_of ): array {
+		$by_scope = array();
+		$count    = count( $tokens );
 
 		for ( $i = 0; $i < $count; $i++ ) {
 			$tok = $tokens[ $i ];
@@ -116,17 +191,18 @@ class TaintAnalyzer {
 			$end = $this->expression_end( $tokens, $next + 1 );
 			$rhs = array_slice( $tokens, $next + 1, $end - $next - 1 );
 
+			$scope = $scope_of[ $i ] ?? 0;
 			if ( $this->looks_sanitized( $rhs ) ) {
-				unset( $tainted[ $tok[1] ] );
+				unset( $by_scope[ $scope ][ $tok[1] ] );
 			} elseif ( $this->looks_tainted( $rhs ) ) {
-				$tainted[ $tok[1] ] = array(
+				$by_scope[ $scope ][ $tok[1] ] = array(
 					'line'  => (int) ( $tok[2] ?? 0 ),
 					'param' => $this->extract_param_key( $rhs ),
 				);
 			}
 		}
 
-		return $tainted;
+		return array_filter( $by_scope );
 	}
 
 	/**
@@ -218,11 +294,12 @@ class TaintAnalyzer {
 	 * Pass 2: find sink calls (plain functions, `eval`, and raw `$wpdb` query methods) whose
 	 * argument list contains one of the tainted variables from pass 1.
 	 *
-	 * @param array<int, mixed>                          $tokens
-	 * @param array<string, array{line:int, param:string}> $tainted
+	 * @param array<int, mixed>                                        $tokens
+	 * @param array<int, array<string, array{line:int, param:string}>> $tainted_by_scope Scope id => tainted variables.
+	 * @param int[]                                                    $scope_of         Token index => scope id.
 	 * @return Finding[]
 	 */
-	private function find_sinks( string $path, array $tokens, array $tainted ): array {
+	private function find_sinks( string $path, array $tokens, array $tainted_by_scope, array $scope_of ): array {
 		$findings = array();
 		$count    = count( $tokens );
 
@@ -233,6 +310,10 @@ class TaintAnalyzer {
 			}
 			$is_sink_token = T_EVAL === $tok[0] || T_STRING === $tok[0];
 			if ( ! $is_sink_token ) {
+				continue;
+			}
+			$tainted = $tainted_by_scope[ $scope_of[ $i ] ?? 0 ] ?? array();
+			if ( empty( $tainted ) ) {
 				continue;
 			}
 
@@ -259,7 +340,8 @@ class TaintAnalyzer {
 						'injection',
 						26,
 						$line,
-						sprintf( '$wpdb->%s() built from unsanitized $%s (traced to request input, line %d) without ->prepare()', $tok[1], $arg, $src['line'] ),
+						/* translators: 1: $wpdb method name, e.g. query, 2: variable name, 3: line number. */
+						sprintf( __( '$wpdb->%1$s() built from unsanitized $%2$s (traced to request input, line %3$d) without ->prepare()', 'loyal-security' ), $tok[1], $arg, $src['line'] ),
 						null,
 						$src['param']
 					);
@@ -286,7 +368,8 @@ class TaintAnalyzer {
 				$category,
 				$score,
 				$line,
-				sprintf( '%s — %s(%s) traced to unsanitized request input (line %d)', $label, $tok[1], '$' . $arg, $src['line'] ),
+				/* translators: 1: kind of dangerous call, e.g. Command exec, 2: function name, 3: variable name, 4: line number. */
+				sprintf( __( '%1$s — %2$s(%3$s) traced to unsanitized request input (line %4$d)', 'loyal-security' ), self::sink_label( $label ), $tok[1], '$' . $arg, $src['line'] ),
 				null,
 				$src['param']
 			);
@@ -396,7 +479,8 @@ class TaintAnalyzer {
 			return false;
 		}
 		$b = $this->next_significant( $tokens, $a );
-		if ( null === $b || '->' !== $tokens[ $b ] ) {
+		// `->` is a T_OBJECT_OPERATOR token (an array), never the plain string '->'.
+		if ( null === $b || ! is_array( $tokens[ $b ] ) || T_OBJECT_OPERATOR !== $tokens[ $b ][0] ) {
 			return false;
 		}
 		$c = $this->next_significant( $tokens, $b );

@@ -2,9 +2,16 @@
  * Two-factor setup + session management panel.
  */
 import { h, useState, useEffect, useRef, Fragment } from '../el.js';
-import { api } from '../api.js';
-import { Card, Button, Badge, Spinner, EmptyState, Toggle, Modal } from './ui.js';
+import { api, saveFile } from '../api.js';
+import { Card, Button, Badge, Spinner, EmptyState, Toggle, Modal, confirmAction } from './ui.js';
 import { useStore } from '../store.js';
+import { __, _n, sprintf, interpolate } from '../i18n.js';
+
+/** A role's translated display name (WordPress's own, passed in by Core\\Assets); the slug otherwise. */
+function roleName( slug ) {
+	const names = ( window.LoyalSecurity && window.LoyalSecurity.roles ) || {};
+	return names[ slug ] || String( slug ).charAt( 0 ).toUpperCase() + String( slug ).slice( 1 );
+}
 
 /**
  * Renders a QR code SVG into a container div using the globally loaded qrcode-generator.
@@ -23,7 +30,7 @@ function QrCode( { uri } ) {
 			// silent — manual key is still shown
 		}
 	}, [ uri ] );
-	return h( 'div', { ref, className: 'ts-qrcode', 'aria-label': 'QR code for authenticator app setup' } );
+	return h( 'div', { ref, className: 'ts-qrcode', 'aria-label': __( 'QR code for authenticator app setup', 'loyal-security' ) } );
 }
 
 /**
@@ -46,7 +53,7 @@ function TrustedDevices() {
 		setBusy( hash );
 		try {
 			await api.del( '/auth/trusted-devices/' + encodeURIComponent( hash ) );
-			store.toast( 'Device revoked.', 'success' );
+			store.toast( __( 'Device revoked.', 'loyal-security' ), 'success' );
 			await load();
 		} catch ( e ) {
 			store.toast( e.message, 'error' );
@@ -57,14 +64,14 @@ function TrustedDevices() {
 
 	const revokeAll = async () => {
 		if ( ! devices || ! devices.length ) return;
-		if ( ! window.confirm( 'Revoke trust for every device? Each will require 2FA again on the next sign-in.' ) ) return;
+		if ( ! await confirmAction( __( 'Revoke trust for every device? Each will require 2FA again on the next sign-in.', 'loyal-security' ) ) ) return;
 		setBusy( 'all' );
 		try {
 			// Revoke one-by-one (no bulk endpoint).
 			for ( const d of devices ) {
 				await api.del( '/auth/trusted-devices/' + encodeURIComponent( d.token_hash ) );
 			}
-			store.toast( 'All devices revoked.', 'success' );
+			store.toast( __( 'All devices revoked.', 'loyal-security' ), 'success' );
 			await load();
 		} catch ( e ) {
 			store.toast( e.message, 'error' );
@@ -75,25 +82,25 @@ function TrustedDevices() {
 	};
 
 	return h( Card, {
-		title: 'Trusted Devices',
+		title: __( 'Trusted Devices', 'loyal-security' ),
 		actions: devices && devices.length
-			? h( Button, { variant: 'danger', disabled: !! busy, onClick: revokeAll }, busy === 'all' ? 'Revoking…' : 'Revoke all' )
+			? h( Button, { variant: 'danger', disabled: !! busy, onClick: revokeAll }, busy === 'all' ? __( 'Revoking…', 'loyal-security' ) : __( 'Revoke all', 'loyal-security' ) )
 			: null,
 	},
 		devices === null
 			? h( 'div', { className: 'ts-loading' }, h( Spinner, null ) )
 			: devices.length === 0
-				? h( EmptyState, { icon: '📵', title: 'No trusted devices', hint: 'Devices you choose to trust after 2FA verification will appear here.' } )
+				? h( EmptyState, { icon: '📵', title: __( 'No trusted devices', 'loyal-security' ), hint: __( 'Devices you choose to trust after 2FA verification will appear here.', 'loyal-security' ) } )
 				: h( 'table', { className: 'ts-table' },
 						h( 'thead', null, h( 'tr', null,
-							h( 'th', null, 'Device' ), h( 'th', null, 'Trusted' ), h( 'th', null, 'Expires' ), h( 'th', null, '' )
+							h( 'th', null, __( 'Device', 'loyal-security' ) ), h( 'th', null, __( 'Trusted', 'loyal-security' ) ), h( 'th', null, __( 'Expires', 'loyal-security' ) ), h( 'th', null, '' )
 						) ),
 						h( 'tbody', null, devices.map( ( d ) =>
 							h( 'tr', { key: d.token_hash },
-								h( 'td', { className: 'ts-uri', title: d.user_agent }, d.user_agent || 'Unknown device' ),
+								h( 'td', { className: 'ts-uri', title: d.user_agent }, d.user_agent || __( 'Unknown device', 'loyal-security' ) ),
 								h( 'td', null, fmtDate( d.issued_at ) ),
 								h( 'td', null, fmtDate( d.expires_at ) ),
-								h( 'td', null, h( Button, { variant: 'ghost', disabled: !! busy, onClick: () => revoke( d.token_hash ) }, busy === d.token_hash ? 'Revoking…' : 'Revoke' ) )
+								h( 'td', null, h( Button, { variant: 'ghost', disabled: !! busy, onClick: () => revoke( d.token_hash ) }, busy === d.token_hash ? __( 'Revoking…', 'loyal-security' ) : __( 'Revoke', 'loyal-security' ) ) )
 							)
 						) )
 				  )
@@ -125,7 +132,7 @@ function AllTrustedDevicesCard() {
 		setBusy( key );
 		try {
 			await api.del( '/auth/trusted-devices-admin/' + userId + '/' + encodeURIComponent( hash ) );
-			store.toast( 'Device revoked.', 'success' );
+			store.toast( __( 'Device revoked.', 'loyal-security' ), 'success' );
 			await load();
 		} catch ( e ) {
 			store.toast( e.message, 'error' );
@@ -145,40 +152,40 @@ function AllTrustedDevicesCard() {
 		return d.login.toLowerCase().includes( q ) || d.display_name.toLowerCase().includes( q );
 	} );
 
-	return h( Card, { title: 'All Trusted Devices', actions: h( Badge, { tone: 'neutral' }, ( devices || [] ).length + ' total' ) },
-		h( 'p', { className: 'ts-muted' }, 'Every device any user on this site has chosen to trust after 2FA verification. Revoke one immediately if it\'s lost, stolen, or otherwise compromised.' ),
+	return h( Card, { title: __( 'All Trusted Devices', 'loyal-security' ), actions: h( Badge, { tone: 'neutral' }, sprintf( /* translators: %s: number of devices. */ __( '%s total', 'loyal-security' ), ( devices || [] ).length ) ) },
+		h( 'p', { className: 'ts-muted' }, __( 'Every device any user on this site has chosen to trust after 2FA verification. Revoke one immediately if it\'s lost, stolen, or otherwise compromised.', 'loyal-security' ) ),
 		devices === null
 			? h( 'div', { className: 'ts-loading' }, h( Spinner, null ) )
 			: h( Fragment, null,
 				h( 'div', { className: 'ts-actions-row', style: { marginBottom: '10px', gap: '8px' } },
 					h( 'input', {
-						type: 'text', placeholder: 'Search username or name…',
+						type: 'text', placeholder: __( 'Search username or name…', 'loyal-security' ),
 						value: query, onChange: ( e ) => setQuery( e.target.value ),
 						style: { flex: '1 1 200px' },
 					} ),
 					allRoles.length > 1 && h( 'select', {
 						value: roleFilter, onChange: ( e ) => setRoleFilter( e.target.value ),
 					},
-						h( 'option', { value: '' }, 'All roles' ),
-						allRoles.map( ( r ) => h( 'option', { key: r, value: r }, r.charAt( 0 ).toUpperCase() + r.slice( 1 ) ) )
+						h( 'option', { value: '' }, __( 'All roles', 'loyal-security' ) ),
+						allRoles.map( ( r ) => h( 'option', { key: r, value: r }, roleName( r ) ) )
 					)
 				),
 				filtered.length === 0
-					? h( EmptyState, { icon: '📵', title: 'No matching devices', hint: devices.length ? 'Try a different search or role filter.' : 'No user on this site has a trusted device yet.' } )
+					? h( EmptyState, { icon: '📵', title: __( 'No matching devices', 'loyal-security' ), hint: devices.length ? __( 'Try a different search or role filter.', 'loyal-security' ) : __( 'No user on this site has a trusted device yet.', 'loyal-security' ) } )
 					: h( 'table', { className: 'ts-table', style: { width: '100%' } },
 						h( 'thead', null, h( 'tr', null,
-							h( 'th', null, 'User' ), h( 'th', null, 'Roles' ), h( 'th', null, 'Device' ), h( 'th', null, 'Trusted' ), h( 'th', null, 'Expires' ), h( 'th', null, '' )
+							h( 'th', null, __( 'User', 'loyal-security' ) ), h( 'th', null, __( 'Roles', 'loyal-security' ) ), h( 'th', null, __( 'Device', 'loyal-security' ) ), h( 'th', null, __( 'Trusted', 'loyal-security' ) ), h( 'th', null, __( 'Expires', 'loyal-security' ) ), h( 'th', null, '' )
 						) ),
 						h( 'tbody', null, filtered.map( ( d ) => h( 'tr', { key: d.user_id + ':' + d.token_hash },
 							h( 'td', null, d.display_name, h( 'br', null ), h( 'span', { className: 'ts-muted' }, '@' + d.login ) ),
-							h( 'td', null, d.roles.join( ', ' ) ),
-							h( 'td', { className: 'ts-uri', title: d.user_agent }, d.user_agent || 'Unknown device' ),
+							h( 'td', null, d.roles.map( roleName ).join( ', ' ) ),
+							h( 'td', { className: 'ts-uri', title: d.user_agent }, d.user_agent || __( 'Unknown device', 'loyal-security' ) ),
 							h( 'td', null, fmtDate( d.issued_at ) ),
 							h( 'td', null, fmtDate( d.expires_at ) ),
 							h( 'td', null, h( Button, {
 								variant: 'danger', disabled: busy === ( d.user_id + ':' + d.token_hash ),
 								onClick: () => revoke( d.user_id, d.token_hash ),
-							}, busy === ( d.user_id + ':' + d.token_hash ) ? 'Revoking…' : 'Revoke' ) )
+							}, busy === ( d.user_id + ':' + d.token_hash ) ? __( 'Revoking…', 'loyal-security' ) : __( 'Revoke', 'loyal-security' ) ) )
 						) ) )
 					)
 			)
@@ -226,7 +233,7 @@ function ForceTwoFactorCard() {
 		setBusy( true );
 		try {
 			await api.post( '/settings/auth', next );
-			store.toast( 'Saved.', 'success' );
+			store.toast( __( 'Saved.', 'loyal-security' ), 'success' );
 		} catch ( e ) {
 			store.toast( e.message, 'error' );
 		} finally {
@@ -256,15 +263,15 @@ function ForceTwoFactorCard() {
 	}
 
 	return h( Card, {
-		title: 'Enforce Two-Factor Authentication',
-		actions: h( Badge, { tone: enabled ? 'success' : 'neutral' }, enabled ? 'Enforced' : 'Not enforced' ),
+		title: __( 'Enforce Two-Factor Authentication', 'loyal-security' ),
+		actions: h( Badge, { tone: enabled ? 'success' : 'neutral' }, enabled ? __( 'Enforced', 'loyal-security' ) : __( 'Not enforced', 'loyal-security' ) ),
 	},
-		h( 'p', null, 'Requires the selected roles to enroll 2FA before they can do anything else — the single most effective login defence. This is separate from your own enrollment above: it applies to every account with a matching role, not just yours.' ),
+		h( 'p', null, __( 'Requires the selected roles to enroll 2FA before they can do anything else — the single most effective login defence. This is separate from your own enrollment above: it applies to every account with a matching role, not just yours.', 'loyal-security' ) ),
 		h( Toggle, {
 			checked: enabled,
 			disabled: busy,
 			onChange: toggle,
-			label: enabled ? 'Enforced for the roles below' : 'Not enforced',
+			label: enabled ? __( 'Enforced for the roles below', 'loyal-security' ) : __( 'Not enforced', 'loyal-security' ),
 		} ),
 		enabled && h( 'div', { className: 'ts-actions-row', style: { flexWrap: 'wrap', marginTop: '10px' } },
 			FORCE_2FA_ROLE_OPTIONS.map( ( role ) => h( 'label', { key: role, style: { display: 'flex', alignItems: 'center', gap: '6px', marginRight: '14px' } },
@@ -274,21 +281,21 @@ function ForceTwoFactorCard() {
 					disabled: busy,
 					onChange: ( e ) => toggleRole( role, e.target.checked ),
 				} ),
-				role.charAt( 0 ).toUpperCase() + role.slice( 1 )
+				roleName( role )
 			) )
 		),
 		enabled && h( 'div', { style: { marginTop: '16px', paddingTop: '14px', borderTop: '1px solid var(--ts-border)' } },
-			h( 'label', { htmlFor: 'ts-2fa-grace-days', style: { display: 'block', fontWeight: 600, marginBottom: '4px' } }, 'Grace period' ),
+			h( 'label', { htmlFor: 'ts-2fa-grace-days', style: { display: 'block', fontWeight: 600, marginBottom: '4px' } }, __( 'Grace period', 'loyal-security' ) ),
 			h( 'p', { className: 'ts-muted', style: { marginTop: 0, marginBottom: '8px' } },
-				'A newly-enforced user gets this many days, with dismissible reminders, before being redirected and blocked. Doesn’t affect deadlines already given out — see the roll-out list below to extend anyone individually.' ),
+				__( 'A newly-enforced user gets this many days, with dismissible reminders, before being redirected and blocked. Doesn’t affect deadlines already given out — see the roll-out list below to extend anyone individually.', 'loyal-security' ) ),
 			h( 'div', { style: { display: 'flex', alignItems: 'center', gap: '8px' } },
 				h( 'input', {
 					id: 'ts-2fa-grace-days', type: 'number', min: 0, max: 90, style: { width: '80px' },
 					value: graceDays, disabled: busy,
 					onChange: ( e ) => setGraceDays( e.target.value ),
 				} ),
-				h( 'span', null, 'days' ),
-				h( Button, { variant: 'ghost', disabled: busy, onClick: saveGraceDays }, 'Save' )
+				h( 'span', null, __( 'days', 'loyal-security' ) ),
+				h( Button, { variant: 'ghost', disabled: busy, onClick: saveGraceDays }, __( 'Save', 'loyal-security' ) )
 			)
 		)
 	);
@@ -315,7 +322,7 @@ function GracePeriodRolloutCard() {
 		setBusyId( userId );
 		try {
 			await api.post( '/auth/2fa-grace/extend', { user_id: userId, days: 7 } );
-			store.toast( 'Extended by 7 days.', 'success' );
+			store.toast( __( 'Extended by 7 days.', 'loyal-security' ), 'success' );
 			load();
 		} catch ( e ) {
 			store.toast( e.message, 'error' );
@@ -325,11 +332,11 @@ function GracePeriodRolloutCard() {
 	};
 
 	const enforceNow = async ( userId, name ) => {
-		if ( ! window.confirm( 'End ' + name + '’s grace period now? Their next admin page load will redirect them to enroll.' ) ) return;
+		if ( ! await confirmAction( sprintf( /* translators: %s: user's display name. */ __( 'End %s’s grace period now? Their next admin page load will redirect them to enroll.', 'loyal-security' ), name ) ) ) return;
 		setBusyId( userId );
 		try {
 			await api.post( '/auth/2fa-grace/enforce', { user_id: userId } );
-			store.toast( 'Enforced immediately.', 'success' );
+			store.toast( __( 'Enforced immediately.', 'loyal-security' ), 'success' );
 			load();
 		} catch ( e ) {
 			store.toast( e.message, 'error' );
@@ -342,30 +349,30 @@ function GracePeriodRolloutCard() {
 		return h( 'div', { className: 'ts-loading' }, h( Spinner, null ) );
 	}
 
-	return h( Card, { title: 'Roll-out status', actions: h( Badge, { tone: rows.length ? 'warning' : 'success' }, rows.length + ' pending' ) },
+	return h( Card, { title: __( 'Roll-out status', 'loyal-security' ), actions: h( Badge, { tone: rows.length ? 'warning' : 'success' }, sprintf( /* translators: %s: number of users. */ __( '%s pending', 'loyal-security' ), rows.length ) ) },
 		rows.length === 0
-			? h( EmptyState, { icon: '✅', title: 'Everyone is enrolled', hint: 'No user in an enforced role is still waiting on 2FA.' } )
+			? h( EmptyState, { icon: '✅', title: __( 'Everyone is enrolled', 'loyal-security' ), hint: __( 'No user in an enforced role is still waiting on 2FA.', 'loyal-security' ) } )
 			: h( 'table', { className: 'ts-table', style: { width: '100%' } },
 				h( 'thead', null, h( 'tr', null,
-					h( 'th', null, 'User' ), h( 'th', null, 'Roles' ), h( 'th', null, 'Status' ), h( 'th', { colSpan: 2 }, 'Actions' )
+					h( 'th', null, __( 'User', 'loyal-security' ) ), h( 'th', null, __( 'Roles', 'loyal-security' ) ), h( 'th', null, __( 'Status', 'loyal-security' ) ), h( 'th', { colSpan: 2 }, __( 'Actions', 'loyal-security' ) )
 				) ),
 				h( 'tbody', null, rows.map( ( r ) => h( 'tr', { key: r.id },
 					h( 'td', null, r.name, h( 'br', null ), h( 'span', { className: 'ts-muted' }, '@' + r.login ) ),
-					h( 'td', null, r.roles.join( ', ' ) ),
+					h( 'td', null, r.roles.map( roleName ).join( ', ' ) ),
 					h( 'td', null, r.enforced
-						? h( Badge, { tone: 'danger' }, 'Enforced now' )
-						: h( Badge, { tone: 'warning' }, r.remaining_days + ' day' + ( 1 === r.remaining_days ? '' : 's' ) + ' left' )
+						? h( Badge, { tone: 'danger' }, __( 'Enforced now', 'loyal-security' ) )
+						: h( Badge, { tone: 'warning' }, sprintf( /* translators: %s: number of days. */ _n( '%s day left', '%s days left', r.remaining_days, 'loyal-security' ), r.remaining_days ) )
 					),
 					h( 'td', null, h( Button, {
 						variant: 'default', disabled: busyId === r.id,
 						onClick: () => extend( r.id ),
-					}, busyId === r.id ? 'Extending…' : '+7 days' ) ),
+					}, busyId === r.id ? __( 'Extending…', 'loyal-security' ) : __( '+7 days', 'loyal-security' ) ) ),
 					h( 'td', null, r.enforced
 						? null
 						: h( Button, {
 							variant: 'danger', disabled: busyId === r.id,
 							onClick: () => enforceNow( r.id, r.name ),
-						}, busyId === r.id ? 'Enforcing…' : 'Enforce now' )
+						}, busyId === r.id ? __( 'Enforcing…', 'loyal-security' ) : __( 'Enforce now', 'loyal-security' ) )
 					)
 				) ) )
 			)
@@ -384,16 +391,87 @@ function LoginUrlCard() {
 	const [ busy, setBusy ] = useState( '' );
 	const [ error, setError ] = useState( '' );
 	const [ result, setResult ] = useState( null );
+	// Nginx pre-save step: the generated rules for `rulesFor`, which variant is shown, and
+	// whether the admin has copied or downloaded that exact text (Save stays off until then).
+	const [ rules, setRules ] = useState( null );
+	const [ rulesFor, setRulesFor ] = useState( '' );
+	const [ variant, setVariant ] = useState( '' );
+	const [ exported, setExported ] = useState( false );
+	const [ failedNginx, setFailedNginx ] = useState( false );
 
-	const load = () => api.get( '/auth/login-url' ).then( ( d ) => { setStatus( d ); setSlug( d.slug || '' ); } ).catch( ( e ) => store.toast( e.message, 'error' ) );
+	const load = () => api.get( '/auth/login-url' ).then( ( d ) => {
+		setStatus( d );
+		setSlug( d.slug || '' );
+		setVariant( ( v ) => v || d.nginx_variant || 'proxy' );
+	} ).catch( ( e ) => store.toast( e.message, 'error' ) );
 	useEffect( () => { load(); }, [] );
+
+	const isNginx = !! status && 'nginx' === status.server;
+	const rulesText = rules && rules[ variant ] ? rules[ variant ] : '';
+	const fileName = ( status && status.nginx_filename ) || 'loyal-security-login-nginx.conf';
+	const recoveryLine = ( status && status.recovery ) || "define( 'LOYALSEC_DISABLE_LOGIN_URL', true );";
+
+	const resetRules = () => { setRules( null ); setRulesFor( '' ); setExported( false ); };
+
+	const showRules = async () => {
+		const value = slug.trim().toLowerCase();
+		const problem = validate( value );
+		if ( problem ) { setError( problem ); return; }
+		setError( '' );
+		setBusy( 'rules' );
+		try {
+			const d = await api.get( '/auth/login-url', { slug: value } );
+			setRules( d.nginx_rules || null );
+			setRulesFor( d.proposed || value );
+			setExported( false );
+		} catch ( e ) {
+			setError( e.message );
+		} finally {
+			setBusy( '' );
+		}
+	};
+
+	const copyRules = async () => {
+		let ok = false;
+		try {
+			if ( navigator.clipboard && window.isSecureContext ) {
+				await navigator.clipboard.writeText( rulesText );
+				ok = true;
+			}
+		} catch ( e ) {
+			ok = false;
+		}
+		if ( ! ok ) {
+			// Plain-http admin or a blocked Clipboard API: select-and-copy fallback.
+			const ta = document.createElement( 'textarea' );
+			ta.value = rulesText;
+			ta.setAttribute( 'readonly', '' );
+			ta.style.position = 'fixed';
+			ta.style.opacity = '0';
+			document.body.appendChild( ta );
+			ta.select();
+			try { ok = document.execCommand( 'copy' ); } catch ( e ) { ok = false; }
+			ta.remove();
+		}
+		if ( ok ) {
+			setExported( true );
+			store.toast( __( 'Copied.', 'loyal-security' ), 'success' );
+		} else {
+			store.toast( __( 'Could not copy automatically. Use Download instead.', 'loyal-security' ), 'error' );
+		}
+	};
+
+	const downloadRules = () => {
+		saveFile( fileName, rulesText, 'text/plain' );
+		setExported( true );
+	};
 
 	const validate = ( value ) => {
 		if ( value.length < 3 || value.length > 64 || ! /^[a-z0-9-]+$/.test( value ) ) {
-			return 'Use 3–64 letters, numbers, or hyphens.';
+			return __( 'Use 3–64 letters, numbers, or hyphens.', 'loyal-security' );
 		}
 		if ( RESERVED_SLUGS.includes( value ) ) {
-			return 'That slug is reserved — choose another.';
+			return __( 'That slug is reserved — choose another.', 'loyal-security' );
 		}
 		return '';
 	};
@@ -402,18 +480,26 @@ function LoginUrlCard() {
 		const value = slug.trim().toLowerCase();
 		const problem = validate( value );
 		if ( problem ) { setError( problem ); return; }
+		// Nginx: the rules for this exact slug must have been shown and copied/downloaded.
+		if ( isNginx && ( rulesFor !== value || ! exported ) ) {
+			setError( __( 'Copy or download the Nginx rules for this address first.', 'loyal-security' ) );
+			return;
+		}
 		setError( '' );
+		setFailedNginx( false );
 		setBusy( 'enable' );
 		try {
-			const res = await api.post( '/auth/login-url', { enabled: true, slug: value } );
+			const res = await api.post( '/auth/login-url', { enabled: true, slug: value, nginx_variant: isNginx ? variant : undefined } );
 			setResult( res );
-			store.toast( 'Custom login URL verified and active.', 'success' );
+			resetRules();
+			store.toast( __( 'Custom login URL verified and active.', 'loyal-security' ), 'success' );
 			load();
 		} catch ( e ) {
-			// A failed self-test (e.g. no mod_rewrite — most commonly an Nginx host) still
-			// carries the manual Nginx snippet in the error's data — show it instead of leaving
-			// the admin with only a bare error and no way to finish enabling the feature.
-			setResult( e.data && e.data.nginx_snippet ? { nginx_snippet: e.data.nginx_snippet } : null );
+			// A failed self-test (e.g. no mod_rewrite) still carries the manual Nginx snippet
+			// in the error's data — show it instead of leaving the admin with only a bare
+			// error. On Nginx the rules are already on screen, so say what state the site is in.
+			setResult( ! isNginx && e.data && e.data.nginx_snippet ? { nginx_snippet: e.data.nginx_snippet } : null );
+			setFailedNginx( isNginx );
 			store.toast( e.message, 'error' );
 		} finally {
 			setBusy( '' );
@@ -421,12 +507,12 @@ function LoginUrlCard() {
 	};
 
 	const disable = async () => {
-		if ( ! window.confirm( 'Disable the custom login URL and restore /wp-login.php?' ) ) return;
+		if ( ! await confirmAction( __( 'Disable the custom login URL and restore /wp-login.php?', 'loyal-security' ), { confirmLabel: __( 'Disable', 'loyal-security' ) } ) ) return;
 		setBusy( 'disable' );
 		try {
 			await api.post( '/auth/login-url', { enabled: false } );
 			setResult( null );
-			store.toast( 'Custom login URL disabled.', 'success' );
+			store.toast( __( 'Custom login URL disabled.', 'loyal-security' ), 'success' );
 			load();
 		} catch ( e ) {
 			store.toast( e.message, 'error' );
@@ -440,34 +526,100 @@ function LoginUrlCard() {
 	}
 
 	return h( Card, {
-		title: 'Custom Login URL',
-		actions: h( Badge, { tone: status.enabled ? 'success' : 'neutral' }, status.enabled ? 'Enabled' : 'Disabled' ),
+		title: __( 'Custom Login URL', 'loyal-security' ),
+		actions: h( Badge, { tone: status.enabled ? 'success' : 'neutral' }, status.enabled ? __( 'Enabled', 'loyal-security' ) : __( 'Disabled', 'loyal-security' ) ),
 	},
-		h( 'p', null, 'Moves the login form off the well-known /wp-login.php path so automated brute-force bots can\'t find it. Logout links and emailed password-reset links keep working on the original path.' ),
+		h( 'p', null, __( 'Moves the login form off the well-known /wp-login.php path so automated brute-force bots can\'t find it. Logout links and emailed password-reset links keep working on the original path.', 'loyal-security' ) ),
 
-		status.enabled && h( 'p', null, 'Current login URL: ', h( 'code', null, status.url ), ' ',
-			h( Button, { variant: 'ghost', onClick: () => { navigator.clipboard && navigator.clipboard.writeText( status.url ); store.toast( 'Copied.', 'success' ); } }, 'Copy' )
+		status.enabled && h( 'p', null, __( 'Current login URL:', 'loyal-security' ), ' ', h( 'code', null, status.url ), ' ',
+			h( Button, { variant: 'ghost', onClick: () => { navigator.clipboard && navigator.clipboard.writeText( status.url ); store.toast( __( 'Copied.', 'loyal-security' ), 'success' ); } }, __( 'Copy', 'loyal-security' ) )
+		),
+
+		! status.enabled && isNginx && h( 'p', { className: 'ts-notice ts-notice--warn' },
+			__( 'This site runs on Nginx, which ignores .htaccess. The new address only works after you add a rule to the Nginx configuration and reload Nginx. Without that rule the new address returns 404 while /wp-login.php is blocked, which locks you out. So: show the rules, copy or download them, add them to the server and reload Nginx, then click Enable. Loyal Security tests the new address before switching on and changes nothing if the test fails.', 'loyal-security' )
 		),
 
 		! status.enabled && h( 'div', { className: 'ts-actions-row' },
 			h( 'input', {
 				id: 'ts-login-slug', name: 'login_slug',
-				type: 'text', placeholder: 'e.g. my-secret-login', value: slug,
-				onChange: ( e ) => { setSlug( e.target.value ); setError( '' ); },
+				type: 'text', placeholder: __( 'e.g. my-secret-login', 'loyal-security' ), value: slug,
+				'aria-label': __( 'Login URL slug', 'loyal-security' ),
+				onChange: ( e ) => { setSlug( e.target.value ); setError( '' ); if ( rules ) resetRules(); },
 			} ),
-			h( Button, { variant: 'primary', disabled: busy === 'enable', onClick: enable }, busy === 'enable' ? 'Verifying…' : 'Enable' )
+			isNginx && ! rules && h( Button, { variant: 'primary', disabled: busy === 'rules', onClick: showRules }, busy === 'rules' ? __( 'Loading…', 'loyal-security' ) : __( 'Show Nginx rules', 'loyal-security' ) ),
+			( ! isNginx || rules ) && h( Button, { variant: 'primary', disabled: busy === 'enable' || ( isNginx && ! exported ), onClick: enable }, busy === 'enable' ? __( 'Verifying…', 'loyal-security' ) : __( 'Enable', 'loyal-security' ) )
 		),
-		error && h( 'p', { className: 'ts-notice ts-notice--danger' }, error ),
+		error && h( 'p', { className: 'ts-notice ts-notice--danger', role: 'alert' }, error ),
 
-		result && result.nginx_snippet && h( 'details', { className: 'ts-details', open: ! status.enabled },
-			h( 'summary', null, 'Running Nginx? Add this manually' ),
+		! status.enabled && isNginx && rules && h( 'div', { className: 'ts-login-nginx' },
+			h( 'p', null, h( 'label', { htmlFor: 'ts-login-nginx-variant' }, __( 'How does this server run PHP?', 'loyal-security' ) ), ' ',
+				h( 'select', {
+					id: 'ts-login-nginx-variant', name: 'login_nginx_variant', value: variant,
+					onChange: ( e ) => { setVariant( e.target.value ); setExported( false ); },
+				},
+					h( 'option', { value: 'proxy' }, __( 'Reverse proxy to an internal server (CloudPanel and similar)', 'loyal-security' ) ),
+					h( 'option', { value: 'fastcgi' }, __( 'Directly to PHP-FPM (fastcgi_pass)', 'loyal-security' ) )
+				)
+			),
+			'fastcgi' === variant && h( 'p', { className: 'ts-notice ts-notice--warn' },
+				__( 'Replace YOUR_PHP_FPM_UPSTREAM with the fastcgi_pass value from your existing PHP location before reloading Nginx.', 'loyal-security' )
+			),
+			h( 'p', { className: 'ts-muted' },
+				__( 'CloudPanel: paste the block into the site\'s Vhost in the panel. Edits to the file under /etc/nginx are overwritten the next time the panel saves the vhost.', 'loyal-security' )
+			),
+			h( 'pre', { tabIndex: 0, 'aria-label': __( 'Nginx rules', 'loyal-security' ) }, rulesText ),
+			h( 'div', { className: 'ts-actions-row' },
+				h( Button, { onClick: copyRules }, __( 'Copy rules', 'loyal-security' ) ),
+				h( Button, { onClick: downloadRules }, sprintf( /* translators: %s: file name */ __( 'Download %s', 'loyal-security' ), fileName ) )
+			),
+			h( 'p', { className: 'ts-muted', 'aria-live': 'polite' }, exported
+				? __( 'Done. Add the rules to the server, reload Nginx, then click Enable.', 'loyal-security' )
+				: __( 'Copy or download the rules to continue. Enable stays off until you do.', 'loyal-security' )
+			)
+		),
+
+		failedNginx && ! status.enabled && h( 'p', { className: 'ts-notice ts-notice--danger', role: 'alert' },
+			__( 'Not enabled: the new address did not pass the test, so nothing was changed, no email was sent and /wp-login.php still works. Check the rule is in place and Nginx was reloaded, then try again.', 'loyal-security' )
+		),
+
+		! isNginx && result && result.nginx_snippet && ! result.enabled && h( 'details', { className: 'ts-details', open: ! status.enabled },
+			h( 'summary', null, __( 'Running Nginx? Add this manually', 'loyal-security' ) ),
 			h( 'pre', null, result.nginx_snippet )
 		),
 
-		status.enabled && h( Button, { variant: 'danger', disabled: !! busy, onClick: disable }, busy === 'disable' ? 'Disabling…' : 'Disable' ),
+		// Right after a successful save: the same guidance as the email (mail may not be set up).
+		status.enabled && result && result.enabled && h( 'div', { className: 'ts-notice ts-notice--success', role: 'status' },
+			h( 'p', null, h( 'strong', null, __( 'Open the new address in a private (incognito) window first.', 'loyal-security' ) ), ' ',
+				__( 'A browser can keep following an old redirect or a saved bookmark to /wp-login.php.', 'loyal-security' )
+			),
+			h( 'p', null, result.mailed
+				? __( 'A confirmation email with these instructions was sent to the site admin address.', 'loyal-security' )
+				: __( 'The confirmation email could not be sent, so keep a note of the instructions on this screen.', 'loyal-security' )
+			)
+		),
 
-		h( 'p', { className: 'ts-muted' }, 'Recovery: if you ever get locked out, add ',
-			h( 'code', null, "define('LOYALSEC_DISABLE_LOGIN_URL', true);" ), ' to wp-config.php to instantly restore /wp-login.php — no database access needed.' )
+		status.enabled && isNginx && h( 'p', { className: 'ts-muted' }, sprintf(
+			/* translators: %s: the custom login path, e.g. /my-login */
+			__( 'What can break it: the new address is served by a rule in the Nginx configuration. If that rule is lost (a control-panel save, a server move, a restored config), %s returns 404 while /wp-login.php stays blocked. On CloudPanel, keep the rule in the site\'s vhost in the panel; edits to the file under /etc/nginx are overwritten by the next panel save.', 'loyal-security' ),
+			'/' + status.slug
+		) ),
+		status.enabled && isNginx && h( 'p', { className: 'ts-muted' }, sprintf(
+			/* translators: 1: header name, 2: header name as PHP sees it */
+			__( 'If the new address returns 404, check that: the rule is in the vhost; Nginx was reloaded (nginx -t && systemctl reload nginx, or save the vhost in the panel); the header is named %1$s (FastCGI: %2$s) exactly.', 'loyal-security' ),
+			'X-LoyalSec-Original-Uri', 'HTTP_X_LOYALSEC_ORIGINAL_URI'
+		) ),
+		status.enabled && isNginx && status.nginx_rules && h( 'details', { className: 'ts-details' },
+			h( 'summary', null, __( 'Nginx rules for this address', 'loyal-security' ) ),
+			h( 'pre', { tabIndex: 0 }, status.nginx_rules[ ( result && result.nginx_variant ) || variant ] || status.nginx_rules.proxy )
+		),
+
+		status.enabled && h( Button, { variant: 'danger', disabled: !! busy, onClick: disable }, busy === 'disable' ? __( 'Disabling…', 'loyal-security' ) : __( 'Disable', 'loyal-security' ) ),
+
+		h( 'p', { className: 'ts-muted' }, interpolate(
+			/* translators: <code /> is a line of PHP to add to wp-config.php; <stop /> is the wp-config.php line it goes above. */
+			__( 'Recovery: if you ever get locked out, add <code /> to wp-config.php, above the line <stop />, using SFTP, SSH or your host\'s file manager. /wp-login.php then works again at once, with no database access needed. Remove the line to turn the custom login URL back on.', 'loyal-security' ),
+			{ code: h( 'code', null, recoveryLine ), stop: h( 'code', null, "/* That's all, stop editing! */" ) }
+		) )
 	);
 }
 
@@ -528,7 +680,7 @@ function PasskeysCard() {
 
 	const addPasskey = async () => {
 		if ( ! window.PublicKeyCredential || ! navigator.credentials || ! navigator.credentials.create ) {
-			store.toast( 'This browser does not support passkeys.', 'error' );
+			store.toast( __( 'This browser does not support passkeys.', 'loyal-security' ), 'error' );
 			return;
 		}
 		setBusy( 'add' );
@@ -540,22 +692,22 @@ function PasskeysCard() {
 			decodePasskeyOptions( options.publicKey );
 
 			const cred = await navigator.credentials.create( options );
-			if ( ! cred ) throw new Error( 'No passkey was created.' );
+			if ( ! cred ) throw new Error( __( 'No passkey was created.', 'loyal-security' ) );
 
-			const label = window.prompt( 'Name this passkey (e.g. "Work laptop"):', '' ) || '';
+			const label = window.prompt( __( 'Name this passkey (e.g. "Work laptop"):', 'loyal-security' ), '' ) || '';
 
 			await api.post( '/auth/passkey/register', {
 				clientDataJSON: bufferToB64url( cred.response.clientDataJSON ),
 				attestationObject: bufferToB64url( cred.response.attestationObject ),
 				label,
 			} );
-			store.toast( 'Passkey added.', 'success' );
+			store.toast( __( 'Passkey added.', 'loyal-security' ), 'success' );
 			load();
 		} catch ( e ) {
 			if ( e && 'NotAllowedError' === e.name ) {
-				store.toast( 'Passkey setup was cancelled.', 'error' );
+				store.toast( __( 'Passkey setup was cancelled.', 'loyal-security' ), 'error' );
 			} else {
-				store.toast( e.message || 'Could not add passkey.', 'error' );
+				store.toast( e.message || __( 'Could not add passkey.', 'loyal-security' ), 'error' );
 			}
 		} finally {
 			setBusy( '' );
@@ -563,11 +715,11 @@ function PasskeysCard() {
 	};
 
 	const remove = async ( id ) => {
-		if ( ! window.confirm( 'Remove this passkey? It will no longer be able to sign in.' ) ) return;
+		if ( ! await confirmAction( __( 'Remove this passkey? It will no longer be able to sign in.', 'loyal-security' ) ) ) return;
 		setBusy( id );
 		try {
 			await api.del( '/auth/passkey/' + encodeURIComponent( id ) );
-			store.toast( 'Passkey removed.', 'success' );
+			store.toast( __( 'Passkey removed.', 'loyal-security' ), 'success' );
 			load();
 		} catch ( e ) {
 			store.toast( e.message, 'error' );
@@ -577,24 +729,24 @@ function PasskeysCard() {
 	};
 
 	return h( Card, {
-		title: 'Passkeys',
-		actions: h( Button, { variant: 'primary', disabled: !! busy, onClick: addPasskey }, busy === 'add' ? 'Waiting for device…' : '+ Add a passkey' ),
+		title: __( 'Passkeys', 'loyal-security' ),
+		actions: h( Button, { variant: 'primary', disabled: !! busy, onClick: addPasskey }, busy === 'add' ? __( 'Waiting for device…', 'loyal-security' ) : __( '+ Add a passkey', 'loyal-security' ) ),
 	},
-		h( 'p', null, 'Sign in with your device’s fingerprint, face, screen lock, or a security key — no password, no code to type. A passkey is a complete sign-in method on its own, shown as a button on the login page.' ),
+		h( 'p', null, __( 'Sign in with your device’s fingerprint, face, screen lock, or a security key — no password, no code to type. A passkey is a complete sign-in method on its own, shown as a button on the login page.', 'loyal-security' ) ),
 		passkeys === null
 			? h( 'div', { className: 'ts-loading' }, h( Spinner, null ) )
 			: passkeys.length === 0
-				? h( EmptyState, { icon: '🔑', title: 'No passkeys yet', hint: 'Add one from this device to enable passwordless sign-in.' } )
+				? h( EmptyState, { icon: '🔑', title: __( 'No passkeys yet', 'loyal-security' ), hint: __( 'Add one from this device to enable passwordless sign-in.', 'loyal-security' ) } )
 				: h( 'table', { className: 'ts-table' },
 					h( 'thead', null, h( 'tr', null,
-						h( 'th', null, 'Passkey' ), h( 'th', null, 'Added' ), h( 'th', null, 'Last used' ), h( 'th', null, '' )
+						h( 'th', null, __( 'Passkey', 'loyal-security' ) ), h( 'th', null, __( 'Added', 'loyal-security' ) ), h( 'th', null, __( 'Last used', 'loyal-security' ) ), h( 'th', null, '' )
 					) ),
 					h( 'tbody', null, passkeys.map( ( p ) =>
 						h( 'tr', { key: p.id },
-							h( 'td', null, p.label || 'Passkey' ),
+							h( 'td', null, p.label || __( 'Passkey', 'loyal-security' ) ),
 							h( 'td', null, fmtDate( p.created_at ) ),
-							h( 'td', null, p.last_used_at ? fmtDate( p.last_used_at ) : 'Never' ),
-							h( 'td', null, h( Button, { variant: 'ghost', disabled: !! busy, onClick: () => remove( p.id ) }, busy === p.id ? 'Removing…' : 'Remove' ) )
+							h( 'td', null, p.last_used_at ? fmtDate( p.last_used_at ) : __( 'Never', 'loyal-security' ) ),
+							h( 'td', null, h( Button, { variant: 'ghost', disabled: !! busy, onClick: () => remove( p.id ) }, busy === p.id ? __( 'Removing…', 'loyal-security' ) : __( 'Remove', 'loyal-security' ) ) )
 						)
 					) )
 				  )
@@ -652,7 +804,7 @@ export function TwoFactorSetup() {
 			setBackup( res.backup_codes || [] );
 			setEnroll( null );
 			setCode( '' );
-			store.toast( 'Two-factor enabled!', 'success' );
+			store.toast( __( 'Two-factor enabled!', 'loyal-security' ), 'success' );
 			load();
 		} catch ( e ) {
 			store.toast( e.message, 'error' );
@@ -662,10 +814,10 @@ export function TwoFactorSetup() {
 	};
 
 	const disable = async () => {
-		if ( ! window.confirm( 'Disable two-factor authentication for your account?' ) ) return;
+		if ( ! await confirmAction( __( 'Disable two-factor authentication for your account?', 'loyal-security' ) ) ) return;
 		try {
 			await api.post( '/auth/2fa/disable', {} );
-			store.toast( 'Two-factor disabled.', 'success' );
+			store.toast( __( 'Two-factor disabled.', 'loyal-security' ), 'success' );
 			setBackup( null );
 			setEnroll( null );
 			load();
@@ -676,7 +828,7 @@ export function TwoFactorSetup() {
 
 	// Reset a pending enrollment and generate a fresh secret (e.g. user switched apps).
 	const resetEnroll = async () => {
-		if ( ! window.confirm( 'Generate a new setup key? Your authenticator will need to be re-scanned.' ) ) return;
+		if ( ! await confirmAction( __( 'Generate a new setup key? Your authenticator will need to be re-scanned.', 'loyal-security' ), { danger: false } ) ) return;
 		try {
 			await api.post( '/auth/2fa/disable', {} );
 			setEnroll( await api.post( '/auth/2fa/begin', {} ) );
@@ -687,13 +839,13 @@ export function TwoFactorSetup() {
 	};
 
 	const logoutOthers = async () => {
-		try { await api.post( '/auth/sessions/destroy-mine', {} ); store.toast( 'Other sessions ended.', 'success' ); }
+		try { await api.post( '/auth/sessions/destroy-mine', {} ); store.toast( __( 'Other sessions ended.', 'loyal-security' ), 'success' ); }
 		catch ( e ) { store.toast( e.message, 'error' ); }
 	};
 
 	const logoutEveryone = async () => {
-		if ( ! window.confirm( 'Force-logout EVERY user on this site? They will need to log in again.' ) ) return;
-		try { const r = await api.post( '/auth/sessions/destroy-all', {} ); store.toast( `${ r.users_logged_out } user(s) logged out.`, 'success' ); }
+		if ( ! await confirmAction( __( 'Force-logout EVERY user on this site? They will need to log in again.', 'loyal-security' ) ) ) return;
+		try { const r = await api.post( '/auth/sessions/destroy-all', {} ); store.toast( sprintf( /* translators: %s: number of users. */ _n( '%s user logged out.', '%s users logged out.', r.users_logged_out, 'loyal-security' ), r.users_logged_out ), 'success' ); }
 		catch ( e ) { store.toast( e.message, 'error' ); }
 	};
 
@@ -707,11 +859,11 @@ export function TwoFactorSetup() {
 		h(
 			Card,
 			{
-				title: '🔐 Site-Wide 2FA & Login Policy',
-				actions: h( Button, { variant: 'primary', onClick: () => setAuthPolicyModalOpen( true ) }, 'Manage policy' ),
+				title: __( '🔐 Site-Wide 2FA & Login Policy', 'loyal-security' ),
+				actions: h( Button, { variant: 'primary', onClick: () => setAuthPolicyModalOpen( true ) }, __( 'Manage policy', 'loyal-security' ) ),
 			},
 			h( 'p', { className: 'ts-muted', style: { marginTop: 0, marginBottom: 0 } },
-				'Require 2FA enrollment for specific roles, set the grace period, and hide the login form behind a custom URL.'
+				__( 'Require 2FA enrollment for specific roles, set the grace period, and hide the login form behind a custom URL.', 'loyal-security' )
 			)
 		),
 
@@ -720,7 +872,7 @@ export function TwoFactorSetup() {
 		h( Modal, {
 			open: authPolicyModalOpen,
 			onClose: () => setAuthPolicyModalOpen( false ),
-			title: 'Site-Wide 2FA & Login Policy',
+			title: __( 'Site-Wide 2FA & Login Policy', 'loyal-security' ),
 			icon: '🔐',
 			size: 'lg',
 		},
@@ -731,47 +883,47 @@ export function TwoFactorSetup() {
 		h(
 			Card,
 			{
-				title: 'Two-Factor Authentication (TOTP)',
-				actions: h( Badge, { tone: status.enabled ? 'success' : 'neutral' }, status.enabled ? 'Enabled' : 'Disabled' ),
+				title: __( 'Two-Factor Authentication (TOTP)', 'loyal-security' ),
+				actions: h( Badge, { tone: status.enabled ? 'success' : 'neutral' }, status.enabled ? __( 'Enabled', 'loyal-security' ) : __( 'Disabled', 'loyal-security' ) ),
 			},
 			status.enabled && ! backup && h( Fragment, null,
-				h( 'p', null, `Two-factor is active. ${ status.backup_left } backup code(s) remaining.` ),
-				h( 'p', { className: 'ts-muted' }, 'You can opt to trust a device for 30 days after successful 2FA verification. Manage trusted devices below.' ),
-				h( Button, { variant: 'danger', onClick: disable }, 'Disable 2FA' )
+				h( 'p', null, sprintf( /* translators: %s: number of backup codes. */ _n( 'Two-factor is active. %s backup code remaining.', 'Two-factor is active. %s backup codes remaining.', status.backup_left, 'loyal-security' ), status.backup_left ) ),
+				h( 'p', { className: 'ts-muted' }, __( 'You can opt to trust a device for 30 days after successful 2FA verification. Manage trusted devices below.', 'loyal-security' ) ),
+				h( Button, { variant: 'danger', onClick: disable }, __( 'Disable 2FA', 'loyal-security' ) )
 			),
 
 			! status.enabled && ! enroll && ! backup && h( Fragment, null,
-				h( 'p', null, 'Protect your account with a time-based one-time password from an authenticator app (Google Authenticator, Authy, 1Password, etc.).' ),
-				h( 'p', { className: 'ts-muted' }, 'You can opt to trust a device for 30 days after successful 2FA verification. Manage trusted devices below.' ),
-				h( Button, { variant: 'primary', disabled: busy === 'begin', onClick: begin }, busy === 'begin' ? 'Preparing…' : 'Set up 2FA' )
+				h( 'p', null, __( 'Protect your account with a time-based one-time password from an authenticator app (Google Authenticator, Authy, 1Password, etc.).', 'loyal-security' ) ),
+				h( 'p', { className: 'ts-muted' }, __( 'You can opt to trust a device for 30 days after successful 2FA verification. Manage trusted devices below.', 'loyal-security' ) ),
+				h( Button, { variant: 'primary', disabled: busy === 'begin', onClick: begin }, busy === 'begin' ? __( 'Preparing…', 'loyal-security' ) : __( 'Set up 2FA', 'loyal-security' ) )
 			),
 
 			enroll && h( Fragment, null,
 				h( 'ol', { className: 'ts-enroll' },
-					h( 'li', null, 'In your authenticator app choose "Add account" then scan the QR code below, or choose "Enter a setup key" to type it manually.' ),
-					h( 'li', null, 'Enter your account name and this key:',
+					h( 'li', null, __( 'In your authenticator app choose "Add account" then scan the QR code below, or choose "Enter a setup key" to type it manually.', 'loyal-security' ) ),
+					h( 'li', null, __( 'Enter your account name and this key:', 'loyal-security' ),
 						h( 'div', { className: 'ts-key' }, enroll.manual_key )
 					),
-					h( 'li', null, 'Scan this QR code with your authenticator app:',
+					h( 'li', null, __( 'Scan this QR code with your authenticator app:', 'loyal-security' ),
 						h( QrCode, { uri: enroll.otpauth } ),
 						h( 'details', { className: 'ts-otpauth-details' },
-							h( 'summary', null, "Can't scan? Copy the URI instead" ),
+							h( 'summary', null, __( 'Can\'t scan? Copy the URI instead', 'loyal-security' ) ),
 							h( 'input', { id: 'ts-2fa-otpauth', name: 'otpauth_uri', type: 'text', readOnly: true, value: enroll.otpauth, onClick: ( e ) => e.target.select(), className: 'ts-otpauth' } )
 						)
 					),
-					h( 'li', null, 'Enter the 6-digit code it generates to confirm:' )
+					h( 'li', null, __( 'Enter the 6-digit code it generates to confirm:', 'loyal-security' ) )
 				),
 				h( 'div', { className: 'ts-actions-row' },
 					h( 'input', { id: 'ts-2fa-code', name: 'totp_code', type: 'text', value: code, placeholder: '123456', inputmode: 'numeric', onChange: ( e ) => setCode( e.target.value ), className: 'ts-codeinput' } ),
-					h( Button, { variant: 'primary', disabled: busy === 'confirm', onClick: confirm }, busy === 'confirm' ? 'Verifying…' : 'Confirm & enable' ),
-					h( Button, { variant: 'secondary', onClick: resetEnroll }, 'Use a different app' )
+					h( Button, { variant: 'primary', disabled: busy === 'confirm', onClick: confirm }, busy === 'confirm' ? __( 'Verifying…', 'loyal-security' ) : __( 'Confirm & enable', 'loyal-security' ) ),
+					h( Button, { variant: 'secondary', onClick: resetEnroll }, __( 'Use a different app', 'loyal-security' ) )
 				)
 			),
 
 			backup && h( Fragment, null,
-				h( 'p', { className: 'ts-warn' }, '⚠️ Save these one-time backup codes now — they are shown only once. Each works once if you lose your authenticator.' ),
+				h( 'p', { className: 'ts-warn' }, __( '⚠️ Save these one-time backup codes now — they are shown only once. Each works once if you lose your authenticator.', 'loyal-security' ) ),
 				h( 'div', { className: 'ts-backup' }, backup.map( ( c, i ) => h( 'code', { key: i }, c ) ) ),
-				h( Button, { variant: 'primary', onClick: () => setBackup( null ) }, 'I have saved them' )
+				h( Button, { variant: 'primary', onClick: () => setBackup( null ) }, __( 'I have saved them', 'loyal-security' ) )
 			)
 		),
 
@@ -782,11 +934,11 @@ export function TwoFactorSetup() {
 
 		h(
 			Card,
-			{ title: 'Session management' },
-			h( 'p', null, 'End sessions if you suspect account compromise.' ),
+			{ title: __( 'Session management', 'loyal-security' ) },
+			h( 'p', null, __( 'End sessions if you suspect account compromise.', 'loyal-security' ) ),
 			h( 'div', { className: 'ts-actions-row' },
-				h( Button, { onClick: logoutOthers }, 'Log out my other sessions' ),
-				h( Button, { variant: 'danger', onClick: logoutEveryone }, 'Force-logout everyone' )
+				h( Button, { onClick: logoutOthers }, __( 'Log out my other sessions', 'loyal-security' ) ),
+				h( Button, { variant: 'danger', onClick: logoutEveryone }, __( 'Force-logout everyone', 'loyal-security' ) )
 			)
 		)
 	);

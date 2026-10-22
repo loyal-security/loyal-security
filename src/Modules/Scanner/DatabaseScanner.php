@@ -30,6 +30,26 @@ class DatabaseScanner {
 	/** Upper bound on candidate rows read per source, to keep one scan step bounded. */
 	private const MAX_ROWS = 20000;
 
+	/**
+	 * The translated description of a PATTERNS entry (constants cannot call __()).
+	 *
+	 * @param string $rule     Pattern rule id.
+	 * @param string $fallback English description from PATTERNS.
+	 */
+	private static function pattern_label( string $rule, string $fallback ): string {
+		switch ( $rule ) {
+			case 'db-script':
+				return __( 'Injected script in content', 'loyal-security' );
+			case 'db-base64':
+				return __( 'Encoded payload in content', 'loyal-security' );
+			case 'db-spamlinks':
+				return __( 'SEO spam link injection', 'loyal-security' );
+			case 'db-hidden':
+				return __( 'Hidden injected element', 'loyal-security' );
+		}
+		return $fallback;
+	}
+
 	/** Patterns indicating injected content. */
 	private const PATTERNS = array(
 		array( 'rule' => 'db-script', 'score' => 20, 'regex' => '/<script[\s>][\s\S]{0,200}?(document\.|eval\(|fromCharCode|\.src\s*=)/i', 'desc' => 'Injected script in content' ),
@@ -163,7 +183,7 @@ class DatabaseScanner {
 		$findings = array();
 		foreach ( self::PATTERNS as $p ) {
 			if ( 1 === @preg_match( $p['regex'], $content ) ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- a failed match on odd bytes is just "no match".
-				$findings[] = new Finding( $location, $p['rule'], 'injection', (int) $p['score'], 0, $p['desc'] );
+				$findings[] = new Finding( $location, $p['rule'], 'injection', (int) $p['score'], 0, self::pattern_label( $p['rule'], $p['desc'] ) );
 			}
 		}
 		$findings = array_merge( $findings, $this->check_external_sources( $location, $content ) );
@@ -196,8 +216,10 @@ class DatabaseScanner {
 				}
 				$seen[ $tag . $host ] = true;
 				$findings[]           = 'script' === $tag
-					? new Finding( $location, 'db-external-script', 'injection', 20, 0, sprintf( 'Script loaded from an outside host: %s', $host ) )
-					: new Finding( $location, 'db-external-iframe', 'injection', 12, 0, sprintf( 'Frame loaded from an outside host: %s', $host ) );
+					/* translators: %s: host name. */
+					? new Finding( $location, 'db-external-script', 'injection', 20, 0, sprintf( __( 'Script loaded from an outside host: %s', 'loyal-security' ), $host ) )
+					/* translators: %s: host name. */
+					: new Finding( $location, 'db-external-iframe', 'injection', 12, 0, sprintf( __( 'Frame loaded from an outside host: %s', 'loyal-security' ), $host ) );
 			}
 		}
 		return $findings;
@@ -518,7 +540,8 @@ class DatabaseScanner {
 				'injection',
 				30,
 				0,
-				sprintf( 'The site address "%1$s" now points to %2$s (it was %3$s). If you did not move the site, it has been hijacked.', $name, $host, $known[ $name ] )
+				/* translators: 1: option name (siteurl or home), 2: new host, 3: previous host. */
+				sprintf( __( 'The site address "%1$s" now points to %2$s (it was %3$s). If you did not move the site, it has been hijacked.', 'loyal-security' ), $name, $host, $known[ $name ] )
 			);
 		}
 		return $findings;
@@ -595,12 +618,11 @@ class DatabaseScanner {
 					'suspicious',
 					$score,
 					0,
-					sprintf(
-						'Administrator "%s" (registered %s)%s',
-						$user->user_login,
-						$user->user_registered,
-						$very_recent ? ' — created within the last hour' : ' — unusual admin login name'
-					)
+					$very_recent
+						/* translators: 1: username, 2: registration date. */
+						? sprintf( __( 'Administrator "%1$s" (registered %2$s) — created within the last hour', 'loyal-security' ), $user->user_login, $user->user_registered )
+						/* translators: 1: username, 2: registration date. */
+						: sprintf( __( 'Administrator "%1$s" (registered %2$s) — unusual admin login name', 'loyal-security' ), $user->user_login, $user->user_registered )
 				);
 			}
 		}

@@ -48,7 +48,10 @@ class ServerRules {
 		$lines[] = 'Options -Indexes';
 		$lines[] = '';
 		$lines[] = '# Block access to sensitive files';
-		$lines[] = '<FilesMatch "(^\.|wp-config\.php|wp-config-sample\.php|readme\.html|license\.txt|\.(sql|bak|old|swp|orig|log|ini|sh|zip)$)">';
+		// readme.txt / changelog.* are matched as well as readme.html: every plugin and theme
+		// ships a readme.txt stating its exact version, which is what bots fingerprint a site
+		// with before picking an exploit. Nothing fetches those files over HTTP.
+		$lines[] = '<FilesMatch "(^\.|wp-config\.php|wp-config-sample\.php|readme\.html|readme\.txt|changelog\.(txt|md)|license\.txt|\.(sql|bak|old|swp|orig|log|ini|sh|zip)$)">';
 		$lines[] = '  <IfModule mod_authz_core.c>';
 		$lines[] = '    Require all denied';
 		$lines[] = '  </IfModule>';
@@ -69,6 +72,16 @@ class ServerRules {
 		$lines[] = '  </IfModule>';
 		$lines[] = '</FilesMatch>';
 		$lines[] = '';
+		// <FilesMatch> only ever sees the file name, so "^\." above covers .env and .htaccess
+		// but not a request *inside* a dot directory such as /.git/config. That needs a
+		// path-based rule, which in .htaccess means mod_alias. Kept inside <IfModule> and
+		// backed by the apply() health check, which reverts everything if the site 5xxs
+		// (a host with AllowOverride set below FileInfo rejects RedirectMatch).
+		$lines[] = '# Block dot directories (.git, .svn), keeping ACME challenges reachable';
+		$lines[] = '<IfModule mod_alias.c>';
+		$lines[] = '  RedirectMatch 403 "(?i)/\.(?!well-known)"';
+		$lines[] = '</IfModule>';
+		$lines[] = '';
 		$lines[] = '# Block author enumeration via redirect is handled in PHP';
 		$lines[] = self::MARK_END;
 		return implode( "\n", $lines ) . "\n";
@@ -76,11 +89,25 @@ class ServerRules {
 
 	/**
 	 * Build the "no PHP execution here" .htaccess block for uploads/wp-includes.
+	 *
+	 * @param bool $allow_core_files Keep the two core files in wp-includes/ that are legitimately
+	 *                               fetched over HTTP reachable. Never pass true for uploads/,
+	 *                               where no PHP file is ever meant to run.
 	 */
-	public function no_php_block(): string {
+	public function no_php_block( bool $allow_core_files = false ): string {
 		$lines   = array();
 		$lines[] = self::MARK_BEGIN;
-		$lines[] = '<FilesMatch "\.(?i:php|phtml|php3|php4|php5|php7|phar|pht)$">';
+		if ( $allow_core_files ) {
+			// ms-files.php serves uploaded files on legacy subdirectory multisite, and
+			// js/tinymce/wp-tinymce.php was the gzipped TinyMCE loader before WordPress 5.x.
+			// A blanket deny here breaks image serving and the classic editor on those installs,
+			// so both are excluded. php_flag engine off is omitted in this mode as well:
+			// .htaccess cannot scope it to a single file, so under mod_php it would switch PHP
+			// off for the two exceptions too and they would be served as plain text.
+			$lines[] = '<FilesMatch "^(?!ms-files\.php$|wp-tinymce\.php$).*\.(?i:php|phtml|php3|php4|php5|php7|phar|pht)$">';
+		} else {
+			$lines[] = '<FilesMatch "\.(?i:php|phtml|php3|php4|php5|php7|phar|pht)$">';
+		}
 		$lines[] = '  <IfModule mod_authz_core.c>';
 		$lines[] = '    Require all denied';
 		$lines[] = '  </IfModule>';
@@ -88,17 +115,19 @@ class ServerRules {
 		$lines[] = '    Deny from all';
 		$lines[] = '  </IfModule>';
 		$lines[] = '</FilesMatch>';
-		// php_flag is mod_php only — silently ignored on FastCGI/FPM but causes HTTP 500
-		// on some Apache+FPM setups. Wrap so it only fires when mod_php is active.
-		$lines[] = '<IfModule mod_php.c>';
-		$lines[] = '  php_flag engine off';
-		$lines[] = '</IfModule>';
-		$lines[] = '<IfModule mod_php7.c>';
-		$lines[] = '  php_flag engine off';
-		$lines[] = '</IfModule>';
-		$lines[] = '<IfModule mod_php8.c>';
-		$lines[] = '  php_flag engine off';
-		$lines[] = '</IfModule>';
+		if ( ! $allow_core_files ) {
+			// php_flag is mod_php only — silently ignored on FastCGI/FPM but causes HTTP 500
+			// on some Apache+FPM setups. Wrap so it only fires when mod_php is active.
+			$lines[] = '<IfModule mod_php.c>';
+			$lines[] = '  php_flag engine off';
+			$lines[] = '</IfModule>';
+			$lines[] = '<IfModule mod_php7.c>';
+			$lines[] = '  php_flag engine off';
+			$lines[] = '</IfModule>';
+			$lines[] = '<IfModule mod_php8.c>';
+			$lines[] = '  php_flag engine off';
+			$lines[] = '</IfModule>';
+		}
 		$lines[] = self::MARK_END;
 		return implode( "\n", $lines ) . "\n";
 	}
@@ -121,7 +150,7 @@ class ServerRules {
 		}
 
 		// wp-includes/.
-		$results['wp-includes'] = $this->write_block( \LoyalSecurity\Support\Paths::includes() . '/.htaccess', $this->no_php_block(), false );
+		$results['wp-includes'] = $this->write_block( \LoyalSecurity\Support\Paths::includes() . '/.htaccess', $this->no_php_block( true ), false );
 
 		// A malformed root block on a host with an unusual AllowOverride/mod_rewrite config can
 		// 500 the entire site — the same class of risk LoginUrlInstaller::verify() already
@@ -191,12 +220,40 @@ class ServerRules {
 	 * Detect whether the root rules are currently applied.
 	 */
 	public function is_applied(): bool {
+		// A marker in .htaccess proves nothing on a server that ignores .htaccess (Nginx etc.):
+		// the files are still exposed there, so never report "applied" on those servers.
+		return self::htaccess_honoured() && $this->markers_present();
+	}
+
+	/**
+	 * Whether our marker block is in the root .htaccess, regardless of whether the web server
+	 * reads that file. Use {@see is_applied()} for "are the files actually protected".
+	 */
+	public function markers_present(): bool {
 		$file = \LoyalSecurity\Support\Paths::root() . '.htaccess';
 		if ( ! is_file( $file ) ) {
 			return false;
 		}
 		$raw = file_get_contents( $file ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen -- see class docblock note.
 		return false !== $raw && \LoyalSecurity\Support\Markers::present( $raw, self::MARKERS );
+	}
+
+	/**
+	 * Whether the web server reads .htaccess files. False for the Nginx family (Nginx,
+	 * OpenResty, Angie, Tengine), Caddy and IIS; Apache, LiteSpeed and unknown servers are
+	 * assumed to. Delegates to the shared {@see \LoyalSecurity\Support\ServerInfo}.
+	 *
+	 * @param string|null $software Override for SERVER_SOFTWARE (tests); null reads the request.
+	 */
+	public static function htaccess_honoured( ?string $software = null ): bool {
+		return \LoyalSecurity\Support\ServerInfo::htaccess_honoured( $software );
+	}
+
+	/**
+	 * One-line summary of what "Apply all server rules" covers.
+	 */
+	public static function coverage(): string {
+		return __( 'Applies the whole rule set at once: no directory listing; blocks wp-config.php, readme.html, license.txt, the readme.txt and changelog files that disclose each plugin and theme version, and .sql/.bak/.old/.log/.zip files; blocks dot files and dot directories such as .env, .user.ini and .git (ACME challenges stay reachable, so certificate renewal keeps working); blocks the installer scripts (install.php, setup-config.php); and stops PHP running in uploads/ and wp-includes/, apart from the two core files WordPress itself may request there (ms-files.php, wp-tinymce.php).', 'loyal-security' );
 	}
 
 	/**
@@ -211,12 +268,46 @@ class ServerRules {
 		$includes = preg_quote( $path( includes_url() ), '#' );
 		$uploaded = preg_quote( $path( (string) ( $uploads['baseurl'] ?? content_url( 'uploads' ) ) ), '#' );
 
-		return '# Loyal Security — add to your server block' . "\n"
-			. 'location ~* /(?:\.|wp-config\.php|readme\.html|license\.txt|.*\.(?:sql|bak|old|swp|orig|log|ini|sh|zip))$ { deny all; }' . "\n"
+		// Note on ordering: Nginx tries regex locations in the order they appear and uses the
+		// first that matches, so this block has to sit ABOVE any wider regex location in the
+		// server block (a wp-admin/ proxy rule, a static-asset rule) or the denies below it
+		// never run. That is stated next to the snippet in the UI.
+		return '# Loyal Security — add to your server block, above any other "location ~" rules' . "\n"
+			. self::nginx_storage_rule() . "\n"
+			// Dot files and dot directories (.env, .user.ini, .git/config). The previous
+			// version folded "\." into the alternation below, where a trailing $ meant it only
+			// ever matched a URI ending in a bare dot — i.e. it matched nothing real. ACME
+			// challenges stay reachable so certificate renewal keeps working.
+			. 'location ~* /\.(?!well-known) { deny all; }' . "\n"
+			// readme.txt and changelog.* are included because every plugin and theme ships a
+			// readme.txt stating its exact version, which is how bots fingerprint a site before
+			// choosing an exploit. Nothing fetches those files over HTTP.
+			. 'location ~* /(?:wp-config\.php|readme\.html|readme\.txt|changelog\.(?:txt|md)|license\.txt|.*\.(?:sql|bak|old|swp|orig|log|ini|sh|zip))$ { deny all; }' . "\n"
 			. 'location ~* ^' . $admin . '(install|setup-config)\.php$ { deny all; }' . "\n"
 			. 'location ~* ^' . $uploaded . '.*\.(?:php|phtml|php[3457]|phar|pht)$ { deny all; }' . "\n"
-			. 'location ~* ^' . $includes . '.*\.php$ { deny all; }' . "\n"
+			// ms-files.php (legacy multisite uploads) and wp-tinymce.php (pre-5.x TinyMCE
+			// loader) are the only PHP files under wp-includes/ that are meant to be requested.
+			. 'location ~* ^' . $includes . '(?!js/tinymce/wp-tinymce\.php|ms-files\.php).*\.php$ { deny all; }' . "\n"
 			. 'autoindex off;' . "\n";
+	}
+
+	/**
+	 * Nginx rule closing the plugin's storage folder (Nginx ignores its .htaccess). `^~` makes
+	 * this prefix match win over regex locations such as the PHP handler. Nothing in the folder
+	 * is meant to be fetched over HTTP: the firewall bundle runs as auto_prepend_file.
+	 */
+	public static function nginx_storage_rule(): string {
+		$path = \LoyalSecurity\Support\Storage::root_url_path();
+		if ( '' === $path ) {
+			$path = trailingslashit( (string) wp_parse_url( content_url( 'uploads' ), PHP_URL_PATH ) ) . \LoyalSecurity\Support\Storage::FOLDER . '/';
+		}
+		// Nginx matches the decoded URI, so decode, and quote a path with characters that
+		// would otherwise end the directive (spaces, braces, semicolons).
+		$path = rawurldecode( $path );
+		if ( preg_match( '#[^A-Za-z0-9/._~-]#', $path ) ) {
+			$path = '"' . addcslashes( $path, '"\\' ) . '"';
+		}
+		return 'location ^~ ' . $path . ' { deny all; }';
 	}
 
 	/**

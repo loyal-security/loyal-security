@@ -15,7 +15,7 @@ added or altered. The conversion is documented in the CountryTable class
 DB-IP provides this data "as is", without warranty; the Lite edition has reduced coverage and
 accuracy compared with DB-IP's commercial databases.
 
-Attribution in this plugin: every Loyal Security admin screen links to DB-IP, notification emails
+Attribution in this plugin: the admin screens that show a country (audit log, Live Traffic and Pro's Threat Hunting) link to DB-IP, notification emails
 that include a country carry the same link, and the readme credits it. The page shown to a visitor
 blocked by a country rule can show the link too (Firewall setting "geo_credit_on_block_page"; off by
 default because WordPress.org does not allow credit links on the public site without the site

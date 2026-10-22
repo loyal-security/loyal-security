@@ -38,6 +38,9 @@ class BackupModule extends AbstractModule {
 			'include_db'      => true,
 			'include_uploads' => true,
 			'max_backups'     => 5,
+			// Total disk space all backups may use, in MB; the oldest go first (the newest is
+			// always kept). 0 = no size limit, only the count above.
+			'max_storage_mb'  => 2048,
 			// Automatic backup cadence: 'none' | 'weekly' | 'daily' — free on every tier.
 			'schedule'        => 'none',
 		);
@@ -58,6 +61,11 @@ class BackupModule extends AbstractModule {
 		// Provision the protected storage directory early so its denies exist before any
 		// archive is written.
 		( new BackupStore() )->dir();
+
+		// On `init`, after the storage migration (priority 0): during boot the backup folder
+		// can not be read reliably yet, and a wrong "no backups" answer here would settle the
+		// 2,048 MB default on a site whose backups it would then prune.
+		add_action( 'init', array( $this, 'settle_budget_default' ), 20 );
 
 		// Reconcile the automatic-backup cron with the stored cadence once per load (covers
 		// installs whose setting predates this feature, and a Pro→Free downgrade that must drop
@@ -124,8 +132,13 @@ class BackupModule extends AbstractModule {
 	 * @param bool|null $include_uploads Null means "use module default".
 	 */
 	public function run_backup_job( string $job_id, string $scope, ?bool $include_uploads ): void {
+		$refuse = $this->space_check();
+		if ( '' !== $refuse ) {
+			\LoyalSecurity\Support\JobStore::fail( $job_id, $refuse );
+			return;
+		}
 		try {
-			\LoyalSecurity\Support\JobStore::progress( $job_id, 5, 'Getting ready…' );
+			\LoyalSecurity\Support\JobStore::progress( $job_id, 5, __( 'Getting ready…', 'loyal-security' ) );
 			$uploads = null === $include_uploads ? (bool) $this->setting( 'include_uploads', true ) : $include_uploads;
 			$engine  = new BackupEngine( new BackupStore() );
 			$res     = $engine->create(
@@ -147,11 +160,12 @@ class BackupModule extends AbstractModule {
 				$this->enforce_retention();
 				\LoyalSecurity\Support\JobStore::complete(
 					$job_id,
-					'Backup complete' . ( $size ? ' — ' . $size : '' ),
+					/* translators: %s: backup size, e.g. 12 MB. */
+					$size ? sprintf( __( 'Backup complete — %s', 'loyal-security' ), $size ) : __( 'Backup complete', 'loyal-security' ),
 					$m
 				);
 			} else {
-				\LoyalSecurity\Support\JobStore::fail( $job_id, $res['message'] ?? 'Backup failed.' );
+				\LoyalSecurity\Support\JobStore::fail( $job_id, $res['message'] ?? __( 'Backup failed.', 'loyal-security' ) );
 			}
 		} catch ( \Throwable $e ) {
 			\LoyalSecurity\Support\JobStore::fail( $job_id, $e->getMessage() );
@@ -164,6 +178,10 @@ class BackupModule extends AbstractModule {
 	 * @return array<string,mixed>
 	 */
 	public function create( ?string $scope = null, ?bool $include_uploads = null ): array {
+		$refuse = $this->space_check();
+		if ( '' !== $refuse ) {
+			return array( 'ok' => false, 'message' => $refuse );
+		}
 		$scope    = $scope ?: ( $this->setting( 'include_db', true ) ? 'full' : 'files' );
 		$uploads  = null === $include_uploads ? (bool) $this->setting( 'include_uploads', true ) : $include_uploads;
 		$res      = ( new BackupEngine() )->create( $scope, $uploads );
@@ -214,8 +232,187 @@ class BackupModule extends AbstractModule {
 		return new RecoveryAuth();
 	}
 
+	/** Smallest free space a backup asks for when there is nothing better to go on. */
+	public const MIN_FREE_BYTES = 52428800;
+
+	/** Set while an upgraded site with existing backups has had the size limit left off. */
+	public const BUDGET_NOTICE_OPTION = 'loyalsec_backup_budget_notice';
+
+	/** Set once the size-limit default has been settled for this site. */
+	private const BUDGET_CHECKED_OPTION = 'loyalsec_backup_budget_checked';
+
+	/**
+	 * The size limit (`max_storage_mb`) is new in 1.5.4. On a site that already used backups and
+	 * never chose a limit, applying the 2,048 MB default would delete backups the owner did not
+	 * ask to delete, so the limit is stored as 0 (off) there and a notice suggests one.
+	 *
+	 * The decision rests on durable facts, not on which hook ran first: backups in the private
+	 * folder OR still in the legacy root, any "backup created" event in the audit log, or files
+	 * the 1.5.3 layout left in the root. It is NOT made (and nothing is marked settled) until the
+	 * storage migration has finished, because before that the backups may not be where we look;
+	 * {@see self::budget_settled()} keeps the size limit from pruning in the meantime.
+	 *
+	 * A site that never made a backup has nothing a limit could delete, so it keeps the default.
+	 */
+	public function settle_budget_default(): void {
+		if ( $this->budget_settled() ) {
+			return;
+		}
+		if ( \LoyalSecurity\Support\Storage::LAYOUT !== (int) get_option( \LoyalSecurity\Support\Storage::LAYOUT_OPTION, 0 ) ) {
+			return; // Storage migration not finished: look again on a later request.
+		}
+		$stored = $this->settings()->all();
+		if ( ! isset( $stored['backup']['max_storage_mb'] ) && $this->had_backups_before() ) {
+			$this->settings()->set( 'backup', 'max_storage_mb', 0 );
+			update_option( self::BUDGET_NOTICE_OPTION, 1, false );
+		}
+		update_option( self::BUDGET_CHECKED_OPTION, 1, true );
+	}
+
+	/**
+	 * Whether the size-limit default has been settled (the limit may then be enforced).
+	 */
+	public function budget_settled(): bool {
+		return (bool) get_option( self::BUDGET_CHECKED_OPTION );
+	}
+
+	/**
+	 * Whether this site made backups before the size limit existed, judged from facts that
+	 * survive a hook-order change: backups in the private folder, backups still in the legacy
+	 * root, a logged backup event, or any backup folder at all.
+	 */
+	private function had_backups_before(): bool {
+		if ( ( new BackupStore() )->all() ) {
+			return true;
+		}
+		$root = \LoyalSecurity\Support\Storage::root();
+		if ( '' !== $root ) {
+			if ( glob( $root . '/backups/*', GLOB_ONLYDIR ) ) {
+				return true;
+			}
+			foreach ( (array) glob( $root . '/data-*/backups/*', GLOB_ONLYDIR ) as $unused ) {
+				return true; // A data folder left by a lost key option.
+			}
+		}
+		global $wpdb;
+		if ( isset( $wpdb ) && is_object( $wpdb ) && ! empty( $wpdb->prefix ) && method_exists( $wpdb, 'get_var' ) ) {
+			$quiet = $wpdb->suppress_errors( true );
+			$found = $wpdb->get_var( // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- one indexed existence check, once per site.
+				$wpdb->prepare( 'SELECT id FROM %i WHERE event_type = %s LIMIT 1', $wpdb->prefix . 'loyalsec_events', EventCatalog::BACKUP_CREATED )
+			);
+			$wpdb->suppress_errors( $quiet );
+			if ( null !== $found && false !== $found ) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/**
+	 * Total size of all backups, in bytes.
+	 */
+	public static function total_bytes(): int {
+		$total = 0;
+		foreach ( ( new BackupStore() )->all() as $m ) {
+			$total += (int) ( $m['zip_bytes'] ?? 0 ) + (int) ( $m['db_bytes'] ?? 0 );
+		}
+		return $total;
+	}
+
+	/**
+	 * Why a new backup must not start for lack of disk space, or '' when it may. Asks for the
+	 * largest existing backup plus 50%; with no backup yet, the database size plus 50%; never
+	 * less than 50 MB (filter `loyalsec_backup_min_free_bytes`). Skipped where the host does not
+	 * report free space.
+	 */
+	public function space_check(): string {
+		$store = new BackupStore();
+		$dir   = $store->dir();
+		if ( '' === $dir || ! function_exists( 'disk_free_space' ) ) {
+			return '';
+		}
+		$free = @disk_free_space( $dir ); // phpcs:ignore WordPress.PHP.NoSilencedErrors -- disabled on some hosts; false means unknown.
+		if ( false === $free ) {
+			return '';
+		}
+		$largest = 0;
+		foreach ( $store->all() as $m ) {
+			$largest = max( $largest, (int) ( $m['zip_bytes'] ?? 0 ) + (int) ( $m['db_bytes'] ?? 0 ) );
+		}
+		if ( 0 === $largest ) {
+			$largest = $this->database_bytes();
+		}
+		$need = (int) apply_filters( 'loyalsec_backup_min_free_bytes', max( self::MIN_FREE_BYTES, (int) ( $largest * 1.5 ) ), $largest );
+		if ( (float) $free >= $need ) {
+			return '';
+		}
+		return sprintf(
+			/* translators: 1: free disk space, 2: space needed, e.g. 1.2 GB. */
+			__( 'Not enough free disk space for a backup: %1$s free, about %2$s needed. Delete old backups or free up space on the server, then try again.', 'loyal-security' ),
+			size_format( (float) $free, 1 ),
+			size_format( $need, 1 )
+		);
+	}
+
+	/**
+	 * Approximate size of this site's database tables (0 where the database cannot say).
+	 */
+	private function database_bytes(): int {
+		global $wpdb;
+		$quiet = $wpdb->suppress_errors( true );
+		$bytes = $wpdb->get_var( // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- one read before a backup.
+			$wpdb->prepare(
+				'SELECT SUM( data_length + index_length ) FROM information_schema.TABLES WHERE table_schema = %s AND table_name LIKE %s',
+				(string) $wpdb->dbname,
+				$wpdb->esc_like( $wpdb->prefix ) . '%'
+			)
+		);
+		$wpdb->suppress_errors( $quiet );
+		return is_numeric( $bytes ) ? (int) $bytes : 0;
+	}
+
+	/**
+	 * Keep backups within the count and size limits, and remove backup folders a killed run
+	 * left half-written (no manifest.json at all, over a day old, and not the newest folder).
+	 */
 	public function enforce_retention(): void {
-		( new BackupStore() )->prune( $this->retention_cap() );
+		$this->settle_budget_default();
+		$store = new BackupStore();
+		$store->prune( $this->retention_cap() );
+
+		$budget = max( 0, (int) $this->setting( 'max_storage_mb', 2048 ) ) * MB_IN_BYTES;
+		// Never prune by size on a request where the default has not been settled yet.
+		if ( $budget > 0 && $this->budget_settled() ) {
+			$all   = $store->all(); // Newest first.
+			$total = 0;
+			foreach ( $all as $m ) {
+				$total += (int) ( $m['zip_bytes'] ?? 0 ) + (int) ( $m['db_bytes'] ?? 0 );
+			}
+			for ( $i = count( $all ) - 1; $i >= 1 && $total > $budget; $i-- ) {
+				$total -= (int) ( $all[ $i ]['zip_bytes'] ?? 0 ) + (int) ( $all[ $i ]['db_bytes'] ?? 0 );
+				$store->delete( (string) ( $all[ $i ]['id'] ?? '' ) );
+			}
+		}
+
+		$root = $store->dir();
+		if ( '' !== $root ) {
+			$dirs = array();
+			foreach ( (array) glob( $root . '/*', GLOB_ONLYDIR ) as $dir ) {
+				$dirs[ (string) $dir ] = (int) @filemtime( (string) $dir ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
+			}
+			arsort( $dirs );
+			array_shift( $dirs ); // The newest folder is never touched.
+			foreach ( $dirs as $dir => $mtime ) {
+				$id = basename( $dir );
+				// A manifest that exists but cannot be read is NOT a half-written backup: keep it.
+				if ( is_file( $store->backup_dir( $id ) . '/manifest.json' ) || ( time() - $mtime ) <= DAY_IN_SECONDS ) {
+					continue;
+				}
+				if ( $store->delete( $id ) ) {
+					$this->logger()->log( EventCatalog::BACKUP_INCOMPLETE_REMOVED, array( 'id' => $id ) );
+				}
+			}
+		}
 
 		/**
 		 * Fires after backup retention has been enforced (extension point for add-ons that keep

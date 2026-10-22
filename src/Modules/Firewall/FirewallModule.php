@@ -33,6 +33,15 @@ class FirewallModule extends AbstractModule {
 	 */
 	public const PREPEND_EVENTS_FIRE_HOOK = true;
 
+	/** Most pre-WordPress events imported into the audit table per run (once a minute). */
+	public const RECONCILE_BATCH = 1000;
+
+	/** Seconds one reconcile run may spend importing a backlog. */
+	public const RECONCILE_BUDGET = 5.0;
+
+	/** Recurring WP-Cron event that imports pre-WordPress events (every 5 minutes). */
+	public const RECONCILE_CRON = 'loyalsec_cron_reconcile_waf';
+
 	private ?BanStore $bans = null;
 	private ?IpResolver $ip = null;
 
@@ -207,7 +216,9 @@ class FirewallModule extends AbstractModule {
 		add_action( 'loyalsec_feed_dataset_updated', array( $this, 'maybe_resync_waf_config' ), 10, 2 );
 
 		// Drain pre-WordPress WAF events into the audit table (throttled).
-		add_action( 'init', array( $this, 'reconcile_prepend_log' ), 99 );
+		// The import runs after the response (shutdown) or on WP-Cron, not while a page is built.
+		add_action( 'init', array( $this, 'queue_reconcile' ), 99 );
+		add_action( self::RECONCILE_CRON, array( $this, 'reconcile_prepend_log' ) );
 
 		// Mark this site's requests to itself (WP-Cron, Site Health, loopback checks) so the
 		// firewall can tell them from visitors even when they leave and come back through a
@@ -1291,11 +1302,55 @@ class FirewallModule extends AbstractModule {
 		if ( ! $dir || ! is_dir( $dir ) ) {
 			return;
 		}
-		$events = ( new WafLogger( $dir ) )->drain();
-		if ( ! $events ) {
-			return;
+		// Summaries of throttle windows that closed after a flood stopped (see EventThrottle).
+		$this->logger()->flush_throttle();
+
+		$waf_log = new WafLogger( $dir );
+		$dropped = $waf_log->take_dropped();
+		if ( $dropped > 0 ) {
+			// Written without this request's IP and URL: they belong to whoever loaded the page.
+			$this->logger()->write_summary(
+				array(
+					'type'    => EventCatalog::AUDIT_EVENTS_DROPPED,
+					'ip'      => '',
+					'ts'      => gmdate( 'Y-m-d H:i:s' ),
+					'context' => array( 'dropped' => $dropped, 'max_bytes' => WafLogger::MAX_BYTES ),
+				)
+			);
 		}
 
+		// Batches of RECONCILE_BATCH until the file is empty or RECONCILE_BUDGET seconds are
+		// spent; anything left stays in the file, in order, for the next run.
+		$deadline = microtime( true ) + self::RECONCILE_BUDGET;
+		do {
+			$events = $waf_log->drain( self::RECONCILE_BATCH );
+			$this->import_prepend_events( $events );
+		} while ( count( $events ) >= self::RECONCILE_BATCH && microtime( true ) < $deadline );
+	}
+
+	/**
+	 * Reconcile on WP-Cron and after the response of other requests ({@see queue_reconcile()}),
+	 * never in the middle of building a visitor's page.
+	 */
+	public function queue_reconcile(): void {
+		if ( ! wp_next_scheduled( self::RECONCILE_CRON ) ) {
+			wp_schedule_event( time() + MINUTE_IN_SECONDS, 'loyalsec_5min', self::RECONCILE_CRON );
+		}
+		if ( wp_doing_cron() ) {
+			$this->reconcile_prepend_log();
+			return;
+		}
+		if ( ! get_transient( 'loyalsec_waf_reconcile_lock' ) ) {
+			add_action( 'shutdown', array( $this, 'reconcile_prepend_log' ) );
+		}
+	}
+
+	/**
+	 * Insert pre-WordPress events into the audit table and fire the usual hook for each.
+	 *
+	 * @param array<int, array<string, mixed>> $events Drained events.
+	 */
+	private function import_prepend_events( array $events ): void {
 		global $wpdb;
 		$table = $wpdb->prefix . 'loyalsec_events';
 		foreach ( $events as $ev ) {
@@ -1326,6 +1381,10 @@ class FirewallModule extends AbstractModule {
 
 	public function gc(): void {
 		( new RateLimiter() )->gc();
+		$dir = BanStore::storage_dir();
+		if ( '' !== $dir ) {
+			( new \LoyalSecurity\Waf\FileStore( $dir ) )->gc_bot_verdicts( DAY_IN_SECONDS * max( 1, (int) $this->setting( 'bot_verify_ttl_days', 30 ) ) );
+		}
 	}
 
 	/* --------------------------- WAF config writer -------------------------- */
@@ -1346,7 +1405,10 @@ class FirewallModule extends AbstractModule {
 		$src_dir              = wp_normalize_path( $kernel_dir . 'src' );
 		$signatures_file      = wp_normalize_path( $kernel_dir . 'data/waf-signatures.php' );
 		$virtual_patches_file = wp_normalize_path( $kernel_dir . 'data/virtual-patches.php' );
+		// The randomly named private data folder (see Support\Storage); the prepend never
+		// works it out itself, it only reads it from here.
 		$storage_dir          = wp_normalize_path( BanStore::storage_dir() );
+		$feed_dir             = wp_normalize_path( ( new \LoyalSecurity\Modules\ThreatIntel\FeedStore() )->feed_dir() );
 
 		// Every local rule, enabled or not — see merged_virtual_patch_rules()'s docblock for
 		// why the prepend needs the full id list (not just the enabled subset) to correctly
@@ -1359,6 +1421,7 @@ class FirewallModule extends AbstractModule {
 			'src_dir'              => $src_dir,
 			'signatures_file'      => $signatures_file,
 			'storage_dir'          => $storage_dir,
+			'feed_dir'             => $feed_dir,
 			'threshold'            => (int) $s->get( 'firewall', 'threshold', 12 ),
 			'block_status'         => (int) $s->get( 'firewall', 'block_status', 403 ),
 			'disabled_rules'       => (array) $s->get( 'firewall', 'disabled_rules', array() ),

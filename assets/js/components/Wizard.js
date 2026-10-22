@@ -5,6 +5,7 @@ import { h, useState, useEffect, Fragment } from '../el.js';
 import { api } from '../api.js';
 import { Card, Button, Badge, Spinner } from './ui.js';
 import { useStore } from '../store.js';
+import { __, interpolate } from '../i18n.js';
 
 export function Wizard() {
 	const store = useStore();
@@ -31,7 +32,7 @@ export function Wizard() {
 				window.LoyalSecurity.telemetry.needs_consent = false;
 				window.LoyalSecurity.telemetry.consent_given = accepted;
 			}
-			store.toast( accepted ? 'Thanks — anonymous sharing enabled.' : 'Sharing left off.', 'success' );
+			store.toast( accepted ? __( 'Thanks — anonymous sharing enabled.', 'loyal-security' ) : __( 'Sharing left off.', 'loyal-security' ), 'success' );
 			await loadTelemetry();
 		} catch ( e ) {
 			store.toast( e.message, 'error' );
@@ -53,14 +54,17 @@ export function Wizard() {
 		}
 	};
 
-	const addIp = () => run( 'whitelist-ip', '/wizard/whitelist-ip', { ip: ipInput.trim() }, 'IP added to whitelist.' );
+	const addIp = () => run( 'whitelist-ip', '/wizard/whitelist-ip', { ip: ipInput.trim() }, __( 'IP added to whitelist.', 'loyal-security' ) );
 
 	if ( ! status ) {
-		return h( 'div', { className: 'ts-loading' }, h( Spinner, null ), h( 'span', null, 'Detecting server…' ) );
+		return h( 'div', { className: 'ts-loading' }, h( Spinner, null ), h( 'span', null, __( 'Detecting server…', 'loyal-security' ) ) );
 	}
 
 	const srv = status.server || {};
 	const optimized = status.mode === 'optimized';
+	// Only .htaccess and .user.ini can be written automatically; on any other server the
+	// Deploy button could only fail, so it is replaced by the manual instructions.
+	const canDeploy = srv.strategy === 'htaccess' || srv.strategy === 'user_ini';
 
 	const whitelist = status.ip_whitelist || [];
 	const ipAlreadySaved = whitelist.includes( ipInput.trim() );
@@ -70,19 +74,19 @@ export function Wizard() {
 		null,
 		h(
 			Card,
-			{ title: 'Step 1 — Environment', actions: h( Badge, { tone: optimized ? 'success' : 'info' }, optimized ? 'Optimized' : 'Standard' ) },
-			row( 'Web server', srv.server || 'unknown' ),
-			row( 'PHP SAPI', srv.sapi || '—' ),
-			row( 'Recommended deploy', srv.strategy === 'htaccess' ? '.htaccess (php_value)' : srv.strategy === 'user_ini' ? srv.user_ini_name : 'Manual' ),
-			row( 'Prepend script', status.prepend_exists ? '✅ present' : '❌ missing' ),
-			row( 'WAF config', status.config_exists ? '✅ generated' : '⚠️ not yet generated' )
+			{ title: __( 'Step 1 — Environment', 'loyal-security' ), actions: h( Badge, { tone: optimized ? 'success' : 'info' }, optimized ? __( 'Optimized', 'loyal-security' ) : __( 'Standard', 'loyal-security' ) ) },
+			row( __( 'Web server', 'loyal-security' ), srv.server && 'unknown' !== srv.server ? srv.server : __( 'unknown', 'loyal-security' ) ),
+			row( __( 'PHP SAPI', 'loyal-security' ), srv.sapi || '—' ),
+			row( __( 'Recommended deploy', 'loyal-security' ), srv.playground ? __( 'Not available (WordPress Playground)', 'loyal-security' ) : srv.strategy === 'htaccess' ? '.htaccess (php_value)' : srv.strategy === 'user_ini' ? srv.user_ini_name : __( 'Manual', 'loyal-security' ) ),
+			row( __( 'Prepend script', 'loyal-security' ), status.prepend_exists ? __( '✅ present', 'loyal-security' ) : __( '❌ missing', 'loyal-security' ) ),
+			row( __( 'WAF config', 'loyal-security' ), status.config_exists ? __( '✅ generated', 'loyal-security' ) : __( '⚠️ not yet generated', 'loyal-security' ) )
 		),
 
 		h(
 			Card,
-			{ title: 'Step 2 — Whitelist your IP' },
-			h( 'p', null, 'Add your IP to the firewall whitelist so you can never accidentally lock yourself out. The IP below was detected from your current request.' ),
-			status.my_ip_is_proxy && h( 'p', { className: 'ts-notice ts-notice--warn' }, 'Your request reached this site through a proxy or CDN, and only its address is visible, so it is not offered here: allowing it would let every visitor through. Add the proxy under Firewall → Trusted proxies (Cloudflare is recognised automatically while “Trust Cloudflare” is on), then reload this page.' ),
+			{ title: __( 'Step 2 — Whitelist your IP', 'loyal-security' ) },
+			h( 'p', null, __( 'Add your IP to the firewall whitelist so you can never accidentally lock yourself out. The IP below was detected from your current request.', 'loyal-security' ) ),
+			status.my_ip_is_proxy && h( 'p', { className: 'ts-notice ts-notice--warn' }, __( 'Your request reached this site through a proxy or CDN, and only its address is visible, so it is not offered here: allowing it would let every visitor through. Add the proxy under Firewall → Trusted proxies (Cloudflare is recognised automatically while “Trust Cloudflare” is on), then reload this page.', 'loyal-security' ) ),
 			h( 'div', { className: 'ts-actions-row', style: { alignItems: 'center', gap: '8px' } },
 				h( 'input', {
 					id: 'ts-wizard-whitelist-ip',
@@ -91,58 +95,65 @@ export function Wizard() {
 					className: 'regular-text',
 					value: ipInput,
 					onChange: ( e ) => setIpInput( e.target.value ),
-					placeholder: 'e.g. 203.0.113.42',
+					placeholder: __( 'e.g. 203.0.113.42', 'loyal-security' ),
 					style: { fontFamily: 'monospace' },
 				} ),
 				h( Button, {
 					variant: 'primary',
 					disabled: !! busy || ! ipInput.trim() || ipAlreadySaved,
 					onClick: addIp,
-				}, busy === 'whitelist-ip' ? 'Saving…' : ipAlreadySaved ? 'Already whitelisted ✅' : 'Add to whitelist' )
+				}, busy === 'whitelist-ip' ? __( 'Saving…', 'loyal-security' ) : ipAlreadySaved ? __( 'Already whitelisted ✅', 'loyal-security' ) : __( 'Add to whitelist', 'loyal-security' ) )
 			),
-			whitelist.length > 0 && h( 'p', { className: 'ts-hint' }, 'Whitelisted IPs: ',
-				h( 'code', null, whitelist.join( ', ' ) )
+			whitelist.length > 0 && h( 'p', { className: 'ts-hint' },
+				interpolate( /* translators: <ips /> is the list of whitelisted IP addresses. */ __( 'Whitelisted IPs: <ips />', 'loyal-security' ), { ips: h( 'code', null, whitelist.join( ', ' ) ) } )
 			)
 		),
 
 		h(
 			Card,
-			{ title: 'Step 3 — Optimized Mode', actions: h( Badge, { tone: optimized ? 'success' : 'info' }, 'Current: ' + ( optimized ? 'Optimized' : 'Standard' ) ) },
-			h( 'p', null, 'Optimized Mode runs the firewall before WordPress loads via PHP\'s auto_prepend_file. Deployment is backed up and self-tested automatically; if the test fails it rolls back to Standard Mode.' ),
+			{ title: __( 'Step 3 — Optimized Mode', 'loyal-security' ), actions: h( Badge, { tone: optimized ? 'success' : 'info' }, optimized ? __( 'Current: Optimized', 'loyal-security' ) : __( 'Current: Standard', 'loyal-security' ) ) },
+			h( 'p', null, __( 'Optimized Mode runs the firewall before WordPress loads via PHP\'s auto_prepend_file. Deployment is backed up and self-tested automatically; if the test fails it rolls back to Standard Mode.', 'loyal-security' ) ),
 			h( 'div', { className: 'ts-actions-row' },
 				optimized
-					? h( Button, { variant: 'primary', disabled: !! busy, onClick: () => run( 'rollback', '/wizard/rollback', null, 'Reverted to Standard Mode.' ) }, busy === 'rollback' ? 'Reverting…' : 'Deploy Standard Mode' )
-					: h( Button, { variant: 'primary', disabled: !! busy, onClick: () => run( 'deploy', '/wizard/deploy', null, 'Deployment attempted.' ) }, busy === 'deploy' ? 'Deploying…' : 'Deploy Optimized Mode' ),
-				h( Button, { disabled: !! busy, onClick: () => run( 'verify', '/wizard/verify', null, 'Verified.' ) }, busy === 'verify' ? 'Verifying…' : 'Verify' )
+					? h( Button, { variant: 'primary', disabled: !! busy, onClick: () => run( 'rollback', '/wizard/rollback', null, __( 'Reverted to Standard Mode.', 'loyal-security' ) ) }, busy === 'rollback' ? __( 'Reverting…', 'loyal-security' ) : __( 'Deploy Standard Mode', 'loyal-security' ) )
+					: canDeploy && h( Button, { variant: 'primary', disabled: !! busy, onClick: () => run( 'deploy', '/wizard/deploy', null, __( 'Deployment attempted.', 'loyal-security' ) ) }, busy === 'deploy' ? __( 'Deploying…', 'loyal-security' ) : __( 'Deploy Optimized Mode', 'loyal-security' ) ),
+				h( Button, { disabled: !! busy, onClick: () => run( 'verify', '/wizard/verify', null, __( 'Verified.', 'loyal-security' ) ) }, busy === 'verify' ? __( 'Verifying…', 'loyal-security' ) : __( 'Verify', 'loyal-security' ) )
 			),
-			srv.strategy === 'manual' && h( 'p', { className: 'ts-hint' }, 'Automatic deployment is unavailable on this server. Add ', h( 'code', null, `auto_prepend_file = "${ srv.prepend_path }"` ), ' to your PHP configuration manually.' )
+			! optimized && srv.playground && h( 'p', { className: 'ts-hint' }, __( 'Optimized Mode is not available in WordPress Playground, because Playground has no server configuration to change. Loyal Security runs in Standard Mode here, which still inspects every request once WordPress starts. On a real server you can deploy Optimized Mode from this page.', 'loyal-security' ) ),
+			! optimized && ! srv.playground && ! canDeploy && h( 'p', { className: 'ts-hint' },
+				interpolate(
+					/* translators: <directive /> is the auto_prepend_file line to add. */
+					__( 'Automatic deployment is unavailable on this server. Add <directive /> to your PHP configuration manually.', 'loyal-security' ),
+					{ directive: h( 'code', null, `auto_prepend_file = "${ srv.prepend_path }"` ) }
+				)
+			)
 		),
 
 		h(
 			Card,
 			{
-				title: 'Step 4 — Anonymous data sharing (optional)',
-				actions: tele && h( Badge, { tone: tele.consent_given ? 'success' : 'info' }, tele.consent_given ? 'Enabled' : 'Off' ),
+				title: __( 'Step 4 — Anonymous data sharing (optional)', 'loyal-security' ),
+				actions: tele && h( Badge, { tone: tele.consent_given ? 'success' : 'info' }, tele.consent_given ? __( 'Enabled', 'loyal-security' ) : __( 'Off', 'loyal-security' ) ),
 			},
-			h( 'p', null, 'If an attack ever bypasses your firewall, Loyal Security can send an ', h( 'strong', null, 'anonymous' ), ' report of the malicious request so we can build a new rule and push it to all users. We share only the attacker’s request data — never your content, logins, or personal data, and your site is identified by a random ID, never your URL. You can change this any time in Bypass Telemetry settings.' ),
+			h( 'p', null, interpolate( __( 'If an attack ever bypasses your firewall, Loyal Security can send an <strong>anonymous</strong> report of the malicious request so we can build a new rule and push it to all users. We share only the attacker’s request data — never your content, logins, or personal data, and your site is identified by a random ID, never your URL. You can change this any time in Bypass Telemetry settings.', 'loyal-security' ), { strong: h( 'strong' ) } ) ),
 			h( 'div', { className: 'ts-actions-row' },
 				h( Button, {
 					variant: 'primary',
 					disabled: busy === 'consent' || ( tele && tele.consent_given ),
 					onClick: () => setConsent( true ),
-				}, ( tele && tele.consent_given ) ? 'Sharing enabled ✅' : busy === 'consent' ? 'Saving…' : 'I agree — share anonymously' ),
+				}, ( tele && tele.consent_given ) ? __( 'Sharing enabled ✅', 'loyal-security' ) : busy === 'consent' ? __( 'Saving…', 'loyal-security' ) : __( 'I agree — share anonymously', 'loyal-security' ) ),
 				h( Button, {
 					disabled: busy === 'consent' || ( tele && ! tele.consent_given && tele.consent_timestamp > 0 ),
 					onClick: () => setConsent( false ),
-				}, 'No thanks' )
+				}, __( 'No thanks', 'loyal-security' ) )
 			)
 		),
 
 		h(
 			Card,
-			{ title: 'Step 5 — Finish' },
-			h( 'p', null, status.setup_complete ? 'Setup is complete. ✅' : 'Mark setup complete to dismiss the onboarding prompt.' ),
-			! status.setup_complete && h( Button, { variant: 'primary', disabled: !! busy, onClick: () => run( 'complete', '/wizard/complete', null, 'Setup complete!' ) }, 'Mark complete' )
+			{ title: __( 'Step 5 — Finish', 'loyal-security' ) },
+			h( 'p', null, status.setup_complete ? __( 'Setup is complete. ✅', 'loyal-security' ) : __( 'Mark setup complete to dismiss the onboarding prompt.', 'loyal-security' ) ),
+			! status.setup_complete && h( Button, { variant: 'primary', disabled: !! busy, onClick: () => run( 'complete', '/wizard/complete', null, __( 'Setup complete!', 'loyal-security' ) ) }, __( 'Mark complete', 'loyal-security' ) )
 		)
 	);
 

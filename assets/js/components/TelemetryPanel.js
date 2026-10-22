@@ -8,6 +8,7 @@ import { h, useState, useEffect, Fragment } from '../el.js';
 import { api } from '../api.js';
 import { Card, Button, Badge, Toggle, Spinner, LoadError } from './ui.js';
 import { useStore } from '../store.js';
+import { __, interpolate } from '../i18n.js';
 
 export function TelemetryPanel() {
 	const store = useStore();
@@ -19,7 +20,7 @@ export function TelemetryPanel() {
 
 	const load = () => api.get( '/telemetry/status' )
 		.then( ( d ) => { setState( d ); setLoadErr( null ); } )
-		.catch( ( e ) => { setLoadErr( e.message || 'Failed to load telemetry settings.' ); store.toast( e.message, 'error' ); } );
+		.catch( ( e ) => { setLoadErr( e.message || __( 'Failed to load telemetry settings.', 'loyal-security' ) ); store.toast( e.message, 'error' ); } );
 
 	useEffect( () => { load(); }, [] );
 
@@ -37,9 +38,9 @@ export function TelemetryPanel() {
 				// registration call didn't succeed yet (e.g. a transient network error). It
 				// keeps retrying automatically on the hourly telemetry flush; no action needed
 				// unless it's still unregistered after a while.
-				store.toast( 'Consent saved, but registering with the cloud failed — it will keep retrying automatically.', 'warning' );
+				store.toast( __( 'Consent saved, but registering with the cloud failed — it will keep retrying automatically.', 'loyal-security' ), 'warning' );
 			} else {
-				store.toast( 'Preferences saved.', 'success' );
+				store.toast( __( 'Preferences saved.', 'loyal-security' ), 'success' );
 			}
 			await load();
 		} catch ( e ) {
@@ -65,7 +66,7 @@ export function TelemetryPanel() {
 		if ( loadErr ) {
 			return h( LoadError, { message: loadErr, onRetry: load } );
 		}
-		return h( 'div', { className: 'ts-loading' }, h( Spinner, null ), h( 'span', null, 'Loading…' ) );
+		return h( 'div', { className: 'ts-loading' }, h( Spinner, null ), h( 'span', null, __( 'Loading…', 'loyal-security' ) ) );
 	}
 
 	const on = !! state.consent_given;
@@ -76,17 +77,18 @@ export function TelemetryPanel() {
 		h(
 			Card,
 			{
-				title: 'Bypass Telemetry',
-				actions: h( Badge, { tone: on ? 'success' : 'neutral' }, on ? 'Sharing enabled' : 'Disabled' ),
+				title: __( 'Bypass Telemetry', 'loyal-security' ),
+				actions: h( Badge, { tone: on ? 'success' : 'neutral' }, on ? __( 'Sharing enabled', 'loyal-security' ) : __( 'Disabled', 'loyal-security' ) ),
 			},
-			h( 'p', null, 'When an attack is confirmed to have bypassed your firewall, Loyal Security can send an anonymous report of the malicious request so we can build a new rule and push it to all users. We share only the attacker’s request data — never your content, logins, or personal data. Your site is identified by a random ID (',
-				h( 'code', null, state.install_id || '—' ),
-				'), never your URL.'
-			),
+			h( 'p', null, interpolate(
+				/* translators: <id /> is the site's random install ID. */
+				__( 'When an attack is confirmed to have bypassed your firewall, Loyal Security can send an anonymous report of the malicious request so we can build a new rule and push it to all users. We share only the attacker’s request data — never your content, logins, or personal data. Your site is identified by a random ID (<id />), never your URL.', 'loyal-security' ),
+				{ id: h( 'code', null, state.install_id || '—' ) }
+			) ),
 			h(
 				'div',
 				{ className: 'ts-row' },
-				h( 'div', { className: 'ts-row__label' }, h( 'strong', null, 'Share anonymous bypass reports' ) ),
+				h( 'div', { className: 'ts-row__label' }, h( 'strong', null, __( 'Share anonymous bypass reports', 'loyal-security' ) ) ),
 				h( Toggle, {
 					checked: on,
 					disabled: busy,
@@ -97,8 +99,8 @@ export function TelemetryPanel() {
 				'div',
 				{ className: 'ts-row' },
 				h( 'div', { className: 'ts-row__label' },
-					h( 'strong', null, 'Include attacker IP addresses' ),
-					h( 'p', { className: 'ts-hint' }, 'Helps identify repeat offenders. When off, IPs are hashed before sending.' )
+					h( 'strong', null, __( 'Include attacker IP addresses', 'loyal-security' ) ),
+					h( 'p', { className: 'ts-hint' }, __( 'Helps identify repeat offenders. When off, IPs are hashed before sending.', 'loyal-security' ) )
 				),
 				h( Toggle, {
 					checked: !! state.share_attacker_ip,
@@ -110,8 +112,8 @@ export function TelemetryPanel() {
 				'div',
 				{ className: 'ts-row' },
 				h( 'div', { className: 'ts-row__label' },
-					h( 'strong', null, 'Capture near-miss requests' ),
-					h( 'p', { className: 'ts-hint' }, 'Record allowed-but-suspicious requests so the exact bypassing payload can be reported. Redacted before storage.' )
+					h( 'strong', null, __( 'Capture near-miss requests', 'loyal-security' ) ),
+					h( 'p', { className: 'ts-hint' }, __( 'Record allowed-but-suspicious requests so the exact bypassing payload can be reported. Redacted before storage.', 'loyal-security' ) )
 				),
 				h( Toggle, {
 					checked: !! state.near_miss_capture,
@@ -122,12 +124,12 @@ export function TelemetryPanel() {
 		),
 		h(
 			Card,
-			{ title: 'Transparency', actions: h( Button, { onClick: loadSample }, showSample ? 'Hide sample' : 'View sample report' ) },
-			h( 'p', null, 'This is a real, fully-redacted example of exactly what would be transmitted. Nothing is sent from this screen.' ),
+			{ title: __( 'Transparency', 'loyal-security' ), actions: h( Button, { onClick: loadSample }, showSample ? __( 'Hide sample', 'loyal-security' ) : __( 'View sample report', 'loyal-security' ) ) },
+			h( 'p', null, __( 'This is a real, fully-redacted example of exactly what would be transmitted. Nothing is sent from this screen.', 'loyal-security' ) ),
 			showSample && h(
 				'pre',
 				{ className: 'ts-consent-sample' },
-				sample ? JSON.stringify( sample, null, 2 ) : h( Spinner, { label: 'Loading sample' } )
+				sample ? JSON.stringify( sample, null, 2 ) : h( Spinner, { label: __( 'Loading sample', 'loyal-security' ) } )
 			)
 		)
 	);

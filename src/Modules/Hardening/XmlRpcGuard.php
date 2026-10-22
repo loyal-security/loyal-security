@@ -115,7 +115,7 @@ class XmlRpcGuard {
 				}
 			}
 			status_header( 403 );
-			exit( 'XML-RPC is disabled.' );
+			exit( esc_html__( 'XML-RPC is disabled.', 'loyal-security' ) );
 		}
 	}
 

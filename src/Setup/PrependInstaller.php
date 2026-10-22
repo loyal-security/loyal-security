@@ -49,7 +49,18 @@ class PrependInstaller {
 		$prepend  = $info['prepend_path'];
 
 		if ( ! is_file( $prepend ) ) {
-			return array( 'ok' => false, 'strategy' => $strategy, 'message' => 'Prepend script missing.', 'target' => '' );
+			return array( 'ok' => false, 'strategy' => $strategy, 'message' => __( 'Prepend script missing.', 'loyal-security' ), 'target' => '' );
+		}
+
+		// Checked before the other-firewall test below: Playground's own setup file is in
+		// auto_prepend_file, which would otherwise read as "another firewall is installed".
+		if ( ! empty( $info['playground'] ) ) {
+			return array(
+				'ok'       => false,
+				'strategy' => 'manual',
+				'message'  => __( 'Optimized Mode is not available in WordPress Playground, because Playground has no server configuration to change. Loyal Security runs in Standard Mode here, which still inspects every request once WordPress starts. On a real server you can deploy Optimized Mode from this page.', 'loyal-security' ),
+				'target'   => '',
+			);
 		}
 
 		// PHP runs only one auto_prepend_file. If another firewall (Wordfence's Extended
@@ -79,7 +90,11 @@ class PrependInstaller {
 		return array(
 			'ok'       => false,
 			'strategy' => 'manual',
-			'message'  => 'Automatic deployment is not available for this server. Add `auto_prepend_file = "' . $prepend . '"` to your PHP configuration manually.',
+			'message'  => sprintf(
+				/* translators: %s: the auto_prepend_file line to add to the PHP configuration. */
+				__( 'Automatic deployment is not available for this server. Add %s to your PHP configuration manually.', 'loyal-security' ),
+				'auto_prepend_file = "' . $prepend . '"'
+			),
 			'target'   => '',
 		);
 	}
@@ -107,7 +122,7 @@ class PrependInstaller {
 		if ( is_file( $file ) ) {
 			$raw = file_get_contents( $file ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen -- see class docblock note.
 			if ( false === $raw ) {
-				return array( 'ok' => false, 'strategy' => 'htaccess', 'message' => 'Could not read the existing .htaccess — refusing to overwrite it blind.', 'target' => $file );
+				return array( 'ok' => false, 'strategy' => 'htaccess', 'message' => __( 'Could not read the existing .htaccess — refusing to overwrite it blind.', 'loyal-security' ), 'target' => $file );
 			}
 			$existing = $raw;
 		}
@@ -118,12 +133,12 @@ class PrependInstaller {
 
 		// Safety net: never let a previously non-trivial .htaccess collapse to just our block.
 		if ( strlen( trim( $existing ) ) > 40 && strlen( trim( $cleaned ) ) === 0 ) {
-			return array( 'ok' => false, 'strategy' => 'htaccess', 'message' => 'Existing .htaccess content looked wrong after stripping our block — refusing to overwrite it.', 'target' => $file );
+			return array( 'ok' => false, 'strategy' => 'htaccess', 'message' => __( 'Existing .htaccess content looked wrong after stripping our block — refusing to overwrite it.', 'loyal-security' ), 'target' => $file );
 		}
 
 		// phpcs:ignore PluginCheck.CodeAnalysis.WriteFile.ABSPATHDetected, WordPress.WP.AlternativeFunctions.file_system_operations_fwrite -- must write the server-root .htaccess itself to deploy the prepend directive; wp_upload_dir() is a different, unrelated path. See class docblock note on native I/O.
 		if ( false === file_put_contents( $file, $content, LOCK_EX ) ) {
-			return array( 'ok' => false, 'strategy' => 'htaccess', 'message' => 'Could not write .htaccess.', 'target' => $file );
+			return array( 'ok' => false, 'strategy' => 'htaccess', 'message' => __( 'Could not write .htaccess.', 'loyal-security' ), 'target' => $file );
 		}
 
 		return $this->finish( 'htaccess', $file );
@@ -138,7 +153,13 @@ class PrependInstaller {
 		if ( is_file( $file ) ) {
 			$raw = file_get_contents( $file ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen -- see class docblock note.
 			if ( false === $raw ) {
-				return array( 'ok' => false, 'strategy' => 'user_ini', 'message' => 'Could not read the existing ' . $name . ' — refusing to overwrite it blind.', 'target' => $file );
+				return array(
+					'ok'       => false,
+					'strategy' => 'user_ini',
+					/* translators: %s: file name, e.g. .user.ini. */
+					'message'  => sprintf( __( 'Could not read the existing %s — refusing to overwrite it blind.', 'loyal-security' ), $name ),
+					'target'   => $file,
+				);
 			}
 			$existing = $raw;
 		}
@@ -161,7 +182,13 @@ class PrependInstaller {
 
 		// phpcs:ignore PluginCheck.CodeAnalysis.WriteFile.ABSPATHDetected, WordPress.WP.AlternativeFunctions.file_system_operations_fwrite -- must write the server-root .user.ini itself to deploy the prepend directive; wp_upload_dir() is a different, unrelated path. See class docblock note on native I/O.
 		if ( false === file_put_contents( $file, $content, LOCK_EX ) ) {
-			return array( 'ok' => false, 'strategy' => 'user_ini', 'message' => 'Could not write ' . $name . '.', 'target' => $file );
+			return array(
+				'ok'       => false,
+				'strategy' => 'user_ini',
+				/* translators: %s: file name, e.g. .user.ini. */
+				'message'  => sprintf( __( 'Could not write %s.', 'loyal-security' ), $name ),
+				'target'   => $file,
+			);
 		}
 
 		update_option( 'loyalsec_waf_mode', 'optimized' );
@@ -170,7 +197,8 @@ class PrependInstaller {
 			'ok'       => true,
 			'strategy' => 'user_ini',
 			'target'   => $file,
-			'message'  => 'Deployed via ' . $name . '. Note: PHP caches .user.ini for up to 5 minutes (user_ini.cache_ttl), so activation may take a few minutes.',
+			/* translators: %s: file name, e.g. .user.ini. */
+			'message'  => sprintf( __( 'Deployed via %s. Note: PHP caches .user.ini for up to 5 minutes (user_ini.cache_ttl), so activation may take a few minutes.', 'loyal-security' ), $name ),
 		);
 	}
 
@@ -196,7 +224,7 @@ class PrependInstaller {
 		return array(
 			'ok'      => true,
 			'active'  => $active,
-			'message' => $active ? 'Optimized Mode is active.' : 'Prepend not detected yet (may be caching).',
+			'message' => $active ? __( 'Optimized Mode is active.', 'loyal-security' ) : __( 'Prepend not detected yet (may be caching).', 'loyal-security' ),
 		);
 	}
 
@@ -239,7 +267,7 @@ class PrependInstaller {
 		}
 
 		update_option( 'loyalsec_waf_mode', 'standard' );
-		return array( 'ok' => true, 'message' => 'Reverted to Standard Mode.' );
+		return array( 'ok' => true, 'message' => __( 'Reverted to Standard Mode.', 'loyal-security' ) );
 	}
 
 	/* ------------------------------ helpers -------------------------------- */
@@ -294,11 +322,12 @@ class PrependInstaller {
 				'ok'       => false,
 				'strategy' => $strategy,
 				'target'   => $target,
-				'message'  => 'Self-test failed; automatically rolled back to Standard Mode. ' . $check['message'],
+				/* translators: %s: why the self-test failed. */
+				'message'  => sprintf( __( 'Self-test failed; automatically rolled back to Standard Mode. %s', 'loyal-security' ), $check['message'] ),
 			);
 		}
 		update_option( 'loyalsec_waf_mode', 'optimized' );
-		return array( 'ok' => true, 'strategy' => $strategy, 'target' => $target, 'message' => 'Optimized Mode active and verified.' );
+		return array( 'ok' => true, 'strategy' => $strategy, 'target' => $target, 'message' => __( 'Optimized Mode active and verified.', 'loyal-security' ) );
 	}
 
 	private function backup( string $file, string $contents ): void {

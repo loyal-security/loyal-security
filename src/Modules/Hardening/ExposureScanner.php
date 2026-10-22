@@ -13,6 +13,7 @@ use LoyalSecurity\Modules\Audit\EventCatalog;
 use LoyalSecurity\Modules\Audit\Logger;
 use LoyalSecurity\Modules\Firewall\BanStore;
 use LoyalSecurity\Plugin;
+use LoyalSecurity\Support\Storage;
 
 /**
  * Detects common WordPress recon/information-disclosure vectors (exposed backup files,
@@ -24,6 +25,11 @@ use LoyalSecurity\Plugin;
 class ExposureScanner {
 
 	private const OPT_CACHE = 'loyalsec_exposure_findings';
+
+	/** Bump when the meaning of a stored finding changes so older results are re-scanned. */
+	// Bumped to 4 in 1.5.4 when check_dotfiles() was added, so a stored result from before it
+	// existed is re-scanned rather than shown as a complete report that is missing a check.
+	private const CACHE_SCHEMA = 4;
 
 	/** Backup/secret file patterns checked in the web root (non-recursive). */
 	private const BACKUP_PATTERNS = array(
@@ -51,7 +57,11 @@ class ExposureScanner {
 	 */
 	public function cached(): array {
 		$cache = get_option( self::OPT_CACHE, array() );
-		if ( ! is_array( $cache ) || empty( $cache['items'] ) ) {
+		// Results stored by an older version, or while the server looked different, are not
+		// trusted: an old "protected" (based on an .htaccess marker) may be wrong on Nginx.
+		if ( ! is_array( $cache ) || empty( $cache['items'] )
+			|| self::CACHE_SCHEMA !== ( $cache['schema'] ?? 0 )
+			|| ServerRules::htaccess_honoured() !== ( $cache['htaccess'] ?? null ) ) {
 			return $this->scan();
 		}
 		return $cache;
@@ -76,8 +86,10 @@ class ExposureScanner {
 			$this->check_backup_files(),
 			array(
 				$this->check_readme_license(),
+				$this->check_dotfiles(),
 				$this->check_installer_scripts(),
 				$this->check_debug_log(),
+				$this->check_storage_folder(),
 				$this->check_xmlrpc(),
 				$this->check_author_enum(),
 			)
@@ -94,7 +106,12 @@ class ExposureScanner {
 			}
 		}
 
-		$result = array( 'items' => $items, 'scanned_at' => time() );
+		$result = array(
+			'items'      => $items,
+			'scanned_at' => time(),
+			'schema'     => self::CACHE_SCHEMA,
+			'htaccess'   => ServerRules::htaccess_honoured(),
+		);
 		update_option( self::OPT_CACHE, $result, false );
 		return $result;
 	}
@@ -109,9 +126,12 @@ class ExposureScanner {
 			return $this->fix_backup_file( substr( $id, strlen( 'backup_file:' ) ) );
 		}
 
-		if ( in_array( $id, array( 'readme_license', 'installer_scripts' ), true ) ) {
+		if ( in_array( $id, array( 'readme_license', 'installer_scripts', 'dotfiles' ), true ) ) {
 			if ( null === $module ) {
 				return array( 'ok' => false, 'message' => __( 'Hardening module is unavailable.', 'loyal-security' ) );
+			}
+			if ( ! ServerRules::htaccess_honoured() ) {
+				return array( 'ok' => false, 'message' => __( "This server ignores .htaccess files, so the rules can't be applied from here. Add the Nginx rules to your server configuration instead.", 'loyal-security' ) );
 			}
 			$res = $module->apply_server_rules();
 			$this->scan(); // Refresh cache so the dashboard reflects the fix immediately.
@@ -187,26 +207,114 @@ class ExposureScanner {
 		$license = is_file( \LoyalSecurity\Support\Paths::root() . 'license.txt' );
 		$applied = ( new ServerRules() )->is_applied();
 
-		if ( ( ! $readme && ! $license ) || $applied ) {
+		if ( ! $readme && ! $license ) {
 			return array(
 				'id'       => 'readme_license',
 				'title'    => __( 'Version disclosure via readme.html / license.txt', 'loyal-security' ),
 				'severity' => EventCatalog::SEV_WARNING,
 				'status'   => 'protected',
-				'detail'   => $applied
-					? __( 'Server rules are applied and block direct access to these files.', 'loyal-security' )
-					: __( 'readme.html and license.txt were not found.', 'loyal-security' ),
+				'detail'   => __( 'readme.html and license.txt were not found.', 'loyal-security' ),
 				'fix'      => null,
 			);
 		}
 
+		if ( $applied ) {
+			return array(
+				'id'       => 'readme_license',
+				'title'    => __( 'Version disclosure via readme.html / license.txt', 'loyal-security' ),
+				'severity' => EventCatalog::SEV_WARNING,
+				'status'   => 'protected',
+				'detail'   => __( 'Server rules are applied and block direct access to these files.', 'loyal-security' ),
+				'fix'      => null,
+			);
+		}
+
+		return $this->server_rule_item(
+			'readme_license',
+			__( 'Version disclosure via readme.html / license.txt', 'loyal-security' ),
+			EventCatalog::SEV_WARNING,
+			__( 'readme.html/license.txt are present and directly reachable, revealing the exact WordPress version to attackers.', 'loyal-security' )
+		);
+	}
+
+	/**
+	 * Dot files and dot directories that belong on disk but must never be served: .user.ini
+	 * (reveals auto_prepend_file and other PHP overrides), .htaccess (reveals the rules
+	 * themselves, and is readable on every server that ignores it), and leftover version-control
+	 * or editor metadata. `.env` is deliberately not listed — it is handled as a critical
+	 * "quarantine this file" finding in {@see check_backup_files()} instead of a server rule.
+	 *
+	 * Unlike the other server-rule checks this one never trusts the marker block: it reports what
+	 * is actually fetchable over HTTP. That is on purpose. Up to 1.5.4 the generated dotfile rule
+	 * silently matched nothing, and a marker-only check would have called that protected.
+	 *
+	 * @return array<string, mixed>
+	 */
+	private function check_dotfiles(): array {
+		$title      = __( 'Dot files and dot directories reachable (.user.ini, .git, …)', 'loyal-security' );
+		$candidates = array( '.user.ini', '.htaccess', '.git/config', '.git/HEAD', '.svn/entries', '.DS_Store' );
+		$root       = \LoyalSecurity\Support\Paths::root();
+
+		$reachable = array();
+		foreach ( $candidates as $rel ) {
+			if ( ! is_file( $root . $rel ) ) {
+				continue;
+			}
+			if ( true === $this->probe_reachable( $rel ) ) {
+				$reachable[] = $rel;
+			}
+		}
+
+		if ( empty( $reachable ) ) {
+			return array(
+				'id'       => 'dotfiles',
+				'title'    => $title,
+				'severity' => EventCatalog::SEV_WARNING,
+				'status'   => 'protected',
+				'detail'   => __( 'No dot file or dot directory in the site root was publicly readable.', 'loyal-security' ),
+				'fix'      => null,
+			);
+		}
+
+		return $this->server_rule_item(
+			'dotfiles',
+			$title,
+			EventCatalog::SEV_WARNING,
+			sprintf(
+				/* translators: %s: comma-separated list of file paths */
+				__( 'These are publicly readable and should not be: %s. They expose server configuration or repository contents.', 'loyal-security' ),
+				implode( ', ', $reachable )
+			)
+		);
+	}
+
+	/**
+	 * A not-yet-protected server-rule finding. Where the web server reads .htaccess this is
+	 * "exposed" with the one-click "Apply all server rules" fix. Where it does not (Nginx and
+	 * similar) the plugin cannot write or verify the rules, so the status is "unverified", there
+	 * is no fix button, and the Nginx snippet is attached to copy into the server config.
+	 *
+	 * @return array<string, mixed>
+	 */
+	private function server_rule_item( string $id, string $title, int $severity, string $detail ): array {
+		if ( ! ServerRules::htaccess_honoured() ) {
+			return array(
+				'id'       => $id,
+				'title'    => $title,
+				'severity' => $severity,
+				'status'   => 'unverified',
+				'detail'   => $detail . ' ' . __( "This server ignores .htaccess files, so the plugin can't apply or verify these rules. Add the Nginx rules shown below to your server configuration, then reload Nginx.", 'loyal-security' ),
+				'fix'      => null,
+				'snippet'  => ( new ServerRules() )->nginx_snippet(),
+			);
+		}
 		return array(
-			'id'       => 'readme_license',
-			'title'    => __( 'Version disclosure via readme.html / license.txt', 'loyal-security' ),
-			'severity' => EventCatalog::SEV_WARNING,
+			'id'       => $id,
+			'title'    => $title,
+			'severity' => $severity,
 			'status'   => 'exposed',
-			'detail'   => __( 'readme.html/license.txt are present and directly reachable, revealing the exact WordPress version to attackers. Apply server rules to block them.', 'loyal-security' ),
-			'fix'      => array( 'id' => 'readme_license', 'label' => __( 'Apply server rules', 'loyal-security' ) ),
+			'detail'   => $detail . ' ' . ServerRules::coverage(),
+			'fix'      => array( 'id' => $id, 'label' => __( 'Apply all server rules', 'loyal-security' ) ),
 		);
 	}
 
@@ -220,15 +328,22 @@ class ExposureScanner {
 	 */
 	private function check_installer_scripts(): array {
 		$applied = ( new ServerRules() )->is_applied();
-		return array(
-			'id'       => 'installer_scripts',
-			'title'    => __( 'Installer scripts reachable (wp-admin/install.php, setup-config.php)', 'loyal-security' ),
-			'severity' => EventCatalog::SEV_NOTICE,
-			'status'   => $applied ? 'protected' : 'exposed',
-			'detail'   => $applied
-				? __( 'Server rules block direct access to the installer scripts.', 'loyal-security' )
-				: __( 'WordPress core normally refuses to re-run these once installed, but if the database connection ever drops they briefly become live. Apply server rules for defense-in-depth.', 'loyal-security' ),
-			'fix'      => $applied ? null : array( 'id' => 'installer_scripts', 'label' => __( 'Apply server rules', 'loyal-security' ) ),
+		$title   = __( 'Installer scripts reachable (wp-admin/install.php, setup-config.php)', 'loyal-security' );
+		if ( $applied ) {
+			return array(
+				'id'       => 'installer_scripts',
+				'title'    => $title,
+				'severity' => EventCatalog::SEV_NOTICE,
+				'status'   => 'protected',
+				'detail'   => __( 'Server rules block direct access to the installer scripts.', 'loyal-security' ),
+				'fix'      => null,
+			);
+		}
+		return $this->server_rule_item(
+			'installer_scripts',
+			$title,
+			EventCatalog::SEV_NOTICE,
+			__( 'WordPress core normally refuses to re-run these once installed, but if the database connection ever drops they briefly become live.', 'loyal-security' )
 		);
 	}
 
@@ -243,15 +358,22 @@ class ExposureScanner {
 		$log_path     = '' !== $ini_path ? wp_normalize_path( $ini_path ) : \LoyalSecurity\Support\Paths::content() . '/debug.log';
 		$under_root   = 0 === strpos( $log_path, wp_normalize_path( \LoyalSecurity\Support\Paths::root() ) )
 			|| 0 === strpos( $log_path, wp_normalize_path( \LoyalSecurity\Support\Paths::content() ) );
-		// The plugin's private storage folder (deny-all, see Activator) is where
-		// relocate_debug_log() moves the log.
-		$storage      = wp_normalize_path( BanStore::storage_dir() );
-		$private      = '' !== $storage && 0 === strpos( $log_path, trailingslashit( $storage ) );
-		$exists       = $under_root && ! $private && is_file( $log_path );
+		// relocate_debug_log() moves the log to a random file name inside the randomly named
+		// private data folder, which is private on any server. The fixed name 1.5.3 and older
+		// used (uploads/loyal-security/debug.log) is a guessable URL wherever the server ignores
+		// .htaccess, so it does not count.
+		$private      = Storage::is_private_path( $log_path );
 		$relocated    = defined( 'WP_DEBUG_LOG' ) && is_string( WP_DEBUG_LOG ) && ( $private || ! $under_root );
 		$applied      = ( new ServerRules() )->is_applied();
+		// A log at a public place is exposed whatever the setting says now: one written before
+		// the log was moved, or before debug logging was switched off, is still downloadable.
+		$public       = $this->public_debug_logs();
+		if ( $public ) {
+			$log_path = $public[0];
+		}
+		$exists = (bool) $public;
 
-		if ( $relocated || ! $exists || ! $debug_log_on || $applied ) {
+		if ( ! $exists || $applied ) {
 			return array(
 				'id'       => 'debug_log',
 				'title'    => __( 'debug.log exposure', 'loyal-security' ),
@@ -275,9 +397,111 @@ class ExposureScanner {
 				/* translators: %s: path of the log file, relative to the WordPress root. */
 				__( '%s exists and is web-reachable — it can contain DB errors, API keys, or other sensitive data printed during debugging. Relocate it to private storage.', 'loyal-security' ),
 				(string) ( \LoyalSecurity\Support\Paths::display( $log_path ) ?? 'debug.log' )
-			),
+			) . ( $relocated ? ' ' . __( 'New entries already go to private storage; this file was left behind.', 'loyal-security' ) : '' )
+			  . ( $debug_log_on ? '' : ' ' . __( 'Debug logging is off, but the old file is still there.', 'loyal-security' ) ),
 			'fix'      => array( 'id' => 'debug_log', 'label' => __( 'Relocate debug.log', 'loyal-security' ) ),
 		);
+	}
+
+	/**
+	 * Whether the web server serves the plugin's storage folder. Checked by writing a small
+	 * random file into the folder and requesting it over HTTP, since only the server's answer
+	 * says whether its deny rules (.htaccess on Apache, web.config on IIS, a location rule on
+	 * Nginx) are in force.
+	 *
+	 * @return array<string, mixed>
+	 */
+	private function check_storage_folder(): array {
+		$title     = __( 'Plugin data folder reachable from the web', 'loyal-security' );
+		$reachable = $this->probe_storage();
+
+		if ( false === $reachable ) {
+			return array(
+				'id'       => 'storage_folder',
+				'title'    => $title,
+				'severity' => EventCatalog::SEV_WARNING,
+				'status'   => 'protected',
+				'detail'   => __( 'The web server refuses requests for files in the plugin\'s data folder.', 'loyal-security' ),
+				'fix'      => null,
+			);
+		}
+
+		$rule    = ServerRules::nginx_storage_rule();
+		$why     = __( 'The firewall\'s ban list and logs, backups and quarantined files are kept in a folder with a random name, so they cannot be found by guessing a web address. Closing the whole folder adds a second layer.', 'loyal-security' );
+		$links   = array_filter( array_map( 'strval', (array) get_option( \LoyalSecurity\Core\StorageMigration::LINKS_OPTION, array() ) ) );
+		if ( $links ) {
+			$why .= ' ' . sprintf(
+				/* translators: %s: comma-separated folder or file names. */
+				__( 'These entries are symbolic links, so they could not be moved into the random folder and can still be fetched at their usual address until the folder is closed: %s.', 'loyal-security' ),
+				implode( ', ', array_map( 'sanitize_file_name', $links ) )
+			);
+		}
+		$howto   = __( 'On Nginx, add this rule to the site\'s server block and reload Nginx. On Apache, allow .htaccess files in the uploads folder (AllowOverride). On IIS, make sure web.config files are honoured.', 'loyal-security' );
+		if ( true === $reachable ) {
+			return array(
+				'id'       => 'storage_folder',
+				'title'    => $title,
+				'severity' => EventCatalog::SEV_WARNING,
+				'status'   => 'exposed',
+				'detail'   => __( 'A test file placed in the plugin\'s data folder could be downloaded from the web, so this server ignores the folder\'s deny rules.', 'loyal-security' ) . ' ' . $why . ' ' . $howto,
+				'fix'      => null,
+				'snippet'  => $rule,
+			);
+		}
+
+		return array(
+			'id'       => 'storage_folder',
+			'title'    => $title,
+			'severity' => EventCatalog::SEV_WARNING,
+			'status'   => 'unverified',
+			'detail'   => __( 'The plugin could not check whether its data folder can be downloaded from the web (the test request failed).', 'loyal-security' ) . ' ' . $why . ' ' . $howto,
+			'fix'      => null,
+			'snippet'  => $rule,
+		);
+	}
+
+	/**
+	 * Write a random canary file into the storage root, request it, delete it.
+	 *
+	 * @return bool|null True when its contents came back, false when the server refused it
+	 *                   (401/403/404/410), null when unknown (no file, request failed, other answer).
+	 */
+	protected function probe_storage(): ?bool {
+		$root = Storage::root();
+		$url  = Storage::root_url();
+		if ( '' === $root || '' === $url || ! is_dir( $root ) ) {
+			return null;
+		}
+		$token = Storage::random_hex( 16 );
+		if ( '' === $token ) {
+			return null;
+		}
+		$name = 'canary-' . $token . '.txt';
+		$file = $root . '/' . $name;
+		if ( ! \LoyalSecurity\Support\Filesystem::write( $file, $token ) ) {
+			return null;
+		}
+		try {
+			$res = wp_remote_get(
+				$url . '/' . $name,
+				array(
+					'timeout'     => 3,
+					'redirection' => 0,
+					'sslverify'   => \LoyalSecurity\Support\Http::local_sslverify(),
+				)
+			);
+			if ( is_wp_error( $res ) ) {
+				return null;
+			}
+			$code = (int) wp_remote_retrieve_response_code( $res );
+			if ( $code >= 200 && $code < 300 ) {
+				// A 200 without the token is some other page (a soft 404), not the file.
+				return false !== strpos( (string) wp_remote_retrieve_body( $res ), $token ) ? true : null;
+			}
+			return in_array( $code, array( 401, 403, 404, 410 ), true ) ? false : null;
+		} finally {
+			\LoyalSecurity\Support\Filesystem::delete( $file );
+		}
 	}
 
 	/**
@@ -332,7 +556,7 @@ class ExposureScanner {
 			return array( 'ok' => false, 'message' => __( 'The Incident module is unavailable, so the file cannot be quarantined automatically. Remove it manually via FTP/SSH.', 'loyal-security' ) );
 		}
 
-		$res = $incident->quarantine_file( $path, 'Exposed backup/secret file (Attack Surface Scan)' );
+		$res = $incident->quarantine_file( $path, __( 'Exposed backup/secret file (Attack Surface Scan)', 'loyal-security' ) );
 		if ( empty( $res['ok'] ) ) {
 			return array( 'ok' => false, 'message' => (string) ( $res['message'] ?? __( 'Could not quarantine the file.', 'loyal-security' ) ) );
 		}
@@ -354,8 +578,71 @@ class ExposureScanner {
 		if ( ! wp_mkdir_p( $storage ) ) {
 			return array( 'ok' => false, 'message' => __( 'Could not create the private storage directory.', 'loyal-security' ) );
 		}
-		$target = trailingslashit( $storage ) . 'debug.log';
-		return ( new ConfigHardener() )->set_debug_log_path( $target );
+		// Already pointed at the private folder (a log left behind is all that remains): keep
+		// that file. Otherwise a random file name in the randomly named folder.
+		$current = defined( 'WP_DEBUG_LOG' ) && is_string( WP_DEBUG_LOG ) ? wp_normalize_path( WP_DEBUG_LOG ) : '';
+		if ( ! ( defined( 'WP_DEBUG_LOG' ) && WP_DEBUG_LOG ) ) {
+			// Logging is off and only an old file is left: move it, and leave wp-config.php
+			// alone (defining WP_DEBUG_LOG would switch logging back on).
+			$target = Storage::new_debug_log_path();
+			if ( '' === $target ) {
+				return array( 'ok' => false, 'message' => __( 'Could not resolve private storage directory.', 'loyal-security' ) );
+			}
+			$res = array( 'ok' => true, 'message' => __( 'The old debug.log was moved to private storage.', 'loyal-security' ) );
+		} elseif ( '' !== $current && Storage::is_private_path( $current ) ) {
+			$res = array( 'ok' => true, 'message' => __( 'debug.log relocated to private storage.', 'loyal-security' ) );
+			$target = $current;
+		} else {
+			$target = Storage::new_debug_log_path();
+			if ( '' === $target ) {
+				return array( 'ok' => false, 'message' => __( 'Could not resolve private storage directory.', 'loyal-security' ) );
+			}
+			$res = ( new ConfigHardener() )->set_debug_log_path( $target );
+			if ( empty( $res['ok'] ) ) {
+				return $res;
+			}
+		}
+
+		// The log written so far stays public until it is moved: bring it along.
+		foreach ( $this->public_debug_logs() as $old ) {
+			if ( ! is_file( $target ) && @rename( $old, $target ) ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged, WordPress.WP.AlternativeFunctions.rename_rename -- same-filesystem move inside wp-content; a failure is reported below.
+				continue;
+			}
+			$data = file_get_contents( $old ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents -- local file.
+			if ( false !== $data && false !== file_put_contents( $target, $data, FILE_APPEND | LOCK_EX ) ) { // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents -- appending to the private log.
+				wp_delete_file( $old );
+			}
+		}
+		if ( $this->public_debug_logs() ) {
+			return array( 'ok' => false, 'message' => __( 'The log now goes to private storage, but the old debug.log could not be moved. Delete wp-content/debug.log by hand (FTP, SSH or your host\'s file manager).', 'loyal-security' ) );
+		}
+		$res['message'] .= ' ' . __( 'It takes effect from the next page load.', 'loyal-security' );
+		return $res;
+	}
+
+	/**
+	 * Debug log files that sit at a public, guessable place: WordPress's default
+	 * wp-content/debug.log, and wherever PHP is writing its log now when that is inside the
+	 * site but outside the private folder.
+	 *
+	 * @return string[]
+	 */
+	private function public_debug_logs(): array {
+		$candidates = array( wp_normalize_path( \LoyalSecurity\Support\Paths::content() . '/debug.log' ) );
+		$ini_path   = (string) ini_get( 'error_log' );
+		if ( '' !== $ini_path ) {
+			$candidates[] = wp_normalize_path( $ini_path );
+		}
+		$root    = wp_normalize_path( \LoyalSecurity\Support\Paths::root() );
+		$content = wp_normalize_path( \LoyalSecurity\Support\Paths::content() );
+		$out     = array();
+		foreach ( array_unique( $candidates ) as $path ) {
+			$inside = 0 === strpos( $path, $root ) || 0 === strpos( $path, $content );
+			if ( $inside && ! Storage::is_private_path( $path ) && is_file( $path ) ) {
+				$out[] = $path;
+			}
+		}
+		return $out;
 	}
 
 	/**

@@ -83,7 +83,7 @@ class CompetitorImporter {
 			if ( ! Ip::is_valid( $ip ) ) {
 				continue;
 			}
-			if ( $this->bans->add( $ip, 'Imported from ' . $this->label( $slug ), 'permanent', null, 'imported' ) ) {
+			if ( $this->bans->add( $ip, /* translators: %s: security plugin name, e.g. Wordfence. */ sprintf( __( 'Imported from %s', 'loyal-security' ), $this->label( $slug ) ), 'permanent', null, 'imported' ) ) {
 				++$result['imported'];
 			}
 		}

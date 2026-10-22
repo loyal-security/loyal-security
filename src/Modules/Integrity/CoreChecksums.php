@@ -88,7 +88,7 @@ class CoreChecksums {
 			$checksums = get_core_checksums( $wp_version, 'en_US' );
 		}
 		if ( ! is_array( $checksums ) || empty( $checksums ) ) {
-			return array( 'checked' => 0, 'modified' => array(), 'missing' => array(), 'unknown' => array(), 'error' => 'Could not fetch core checksums.' );
+			return array( 'checked' => 0, 'modified' => array(), 'missing' => array(), 'unknown' => array(), 'error' => __( 'Could not fetch core checksums.', 'loyal-security' ) );
 		}
 
 		$modified = array();

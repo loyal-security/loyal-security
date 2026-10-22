@@ -5,6 +5,7 @@
 import { h, cx, useState } from '../el.js';
 import { useIsPro, proPanelRegistered } from './ProGate.js';
 import { useStore } from '../store.js';
+import { __ } from '../i18n.js';
 
 /**
  * Flat route registry. The `group` field drives the collapsible sidebar sections (see
@@ -17,44 +18,57 @@ import { useStore } from '../store.js';
  * opens a short description of the feature.
  */
 export const ROUTES = [
-	{ key: 'dashboard', label: 'Dashboard', icon: '📊', group: 'Overview' },
-	{ key: 'emergency', label: 'Under Attack', icon: '🚨', group: 'Overview', pro: true },
+	{ key: 'dashboard', label: __( 'Dashboard', 'loyal-security' ), icon: '📊', group: 'Overview' },
+	{ key: 'emergency', label: __( 'Under Attack', 'loyal-security' ), icon: '🚨', group: 'Overview', pro: true },
 
-	{ key: 'firewall', label: 'Firewall', icon: '🔥', group: 'Protection' },
-	{ key: 'scanner', label: 'Scanner & Integrity', icon: '🔬', group: 'Protection' },
-	{ key: 'quarantine', label: 'Quarantine', icon: '🧪', group: 'Protection' },
-	{ key: 'repair', label: 'Repair Center', icon: '🩹', group: 'Protection' },
-	{ key: 'backup', label: 'Backup & Recovery', icon: '💾', group: 'Protection' },
+	{ key: 'firewall', label: __( 'Firewall', 'loyal-security' ), icon: '🔥', group: 'Protection' },
+	{ key: 'scanner', label: __( 'Scanner & Integrity', 'loyal-security' ), icon: '🔬', group: 'Protection' },
+	{ key: 'quarantine', label: __( 'Quarantine', 'loyal-security' ), icon: '🧪', group: 'Protection' },
+	{ key: 'repair', label: __( 'Repair Center', 'loyal-security' ), icon: '🩹', group: 'Protection' },
+	{ key: 'backup', label: __( 'Backup & Recovery', 'loyal-security' ), icon: '💾', group: 'Protection' },
 
-	{ key: 'hardening', label: 'Hardening', icon: '🛠️', group: 'Hardening' },
-	{ key: 'csp', label: 'CSP Manager', icon: '🔒', group: 'Hardening' },
-	{ key: '2fa', label: 'Two-Factor Auth', icon: '🔐', group: 'Hardening' },
+	{ key: 'hardening', label: __( 'Hardening', 'loyal-security' ), icon: '🛠️', group: 'Hardening' },
+	{ key: 'csp', label: __( 'CSP Manager', 'loyal-security' ), icon: '🔒', group: 'Hardening' },
+	{ key: '2fa', label: __( 'Two-Factor Auth', 'loyal-security' ), icon: '🔐', group: 'Hardening' },
 
-	{ key: 'logs', label: 'Audit Log', icon: '📜', group: 'Monitoring' },
-	{ key: 'live-traffic', label: 'Live Traffic', icon: '📡', group: 'Monitoring' },
-	{ key: 'threat-hunting', label: 'Threat Hunting', icon: '🔍', group: 'Monitoring', pro: true },
-	{ key: 'uptime', label: 'Uptime Monitor', icon: '📶', group: 'Monitoring', pro: true },
+	{ key: 'logs', label: __( 'Audit Log', 'loyal-security' ), icon: '📜', group: 'Monitoring' },
+	{ key: 'live-traffic', label: __( 'Live Traffic', 'loyal-security' ), icon: '📡', group: 'Monitoring' },
+	{ key: 'threat-hunting', label: __( 'Threat Hunting', 'loyal-security' ), icon: '🔍', group: 'Monitoring', pro: true },
+	{ key: 'uptime', label: __( 'Uptime Monitor', 'loyal-security' ), icon: '📶', group: 'Monitoring', pro: true },
 
-	{ key: 'sentinel', label: 'Sentinel AI', icon: '🧠', group: 'Intelligence & Compliance', pro: true },
-	{ key: 'threatintel', label: 'Threat Intel', icon: '🌐', group: 'Intelligence & Compliance' },
-	{ key: 'compliance', label: 'Compliance', icon: '✅', group: 'Intelligence & Compliance', pro: true },
-	{ key: 'rest-inventory', label: 'REST Inventory', icon: '🗂️', group: 'Intelligence & Compliance', pro: true },
+	{ key: 'sentinel', label: __( 'Sentinel AI', 'loyal-security' ), icon: '🧠', group: 'Intelligence & Compliance', pro: true },
+	{ key: 'threatintel', label: __( 'Threat Intel', 'loyal-security' ), icon: '🌐', group: 'Intelligence & Compliance' },
+	{ key: 'compliance', label: __( 'Compliance', 'loyal-security' ), icon: '✅', group: 'Intelligence & Compliance', pro: true },
+	{ key: 'rest-inventory', label: __( 'REST Inventory', 'loyal-security' ), icon: '🗂️', group: 'Intelligence & Compliance', pro: true },
 
-	{ key: 'agency', label: 'Agency & Hub', icon: '🏢', group: 'Agency & Hub', pro: true },
+	{ key: 'agency', label: __( 'Agency & Hub', 'loyal-security' ), icon: '🏢', group: 'Agency & Hub', pro: true },
 
 	// Deliberately visible on Pro too — this is also how an admin re-runs the wizard to switch
 	// site-type/protection-level presets later, not just a first-run/upsell screen.
-	{ key: 'onboarding', label: 'Setup Wizard', icon: '🚀', group: 'Administration' },
-	{ key: 'notifications', label: 'Notifications', icon: '🔔', group: 'Administration' },
-	{ key: 'integrations', label: 'Integrations', icon: '🔌', group: 'Administration' },
-	{ key: 'reporting', label: 'Reporting', icon: '📄', group: 'Administration', pro: true },
-	{ key: 'telemetry', label: 'Bypass Telemetry', icon: '📨', group: 'Administration', advancedOnly: true },
-	{ key: 'settings', label: 'Settings', icon: '⚙️', group: 'Administration' },
-	{ key: 'upgrade', label: 'About Pro', icon: '⭐', group: 'Loyal Security Pro' },
+	{ key: 'onboarding', label: __( 'Setup Wizard', 'loyal-security' ), icon: '🚀', group: 'Administration' },
+	{ key: 'notifications', label: __( 'Notifications', 'loyal-security' ), icon: '🔔', group: 'Administration' },
+	{ key: 'integrations', label: __( 'Integrations', 'loyal-security' ), icon: '🔌', group: 'Administration' },
+	{ key: 'reporting', label: __( 'Reporting', 'loyal-security' ), icon: '📄', group: 'Administration', pro: true },
+	{ key: 'telemetry', label: __( 'Bypass Telemetry', 'loyal-security' ), icon: '📨', group: 'Administration', advancedOnly: true },
+	{ key: 'settings', label: __( 'Settings', 'loyal-security' ), icon: '⚙️', group: 'Administration' },
+	{ key: 'upgrade', label: __( 'About Pro', 'loyal-security' ), icon: '⭐', group: 'Loyal Security Pro' },
 ];
 
 /** Group that lists the Pro screens the Pro plugin has not registered (see ROUTES). */
 const PRO_GROUP = 'Loyal Security Pro';
+
+/** Displayed names of the groups. The `group` values above stay English: they are keys, which
+ * the Pro plugin's own routes use too. A group missing here is shown by its key. */
+const GROUP_LABELS = {
+	Overview: __( 'Overview', 'loyal-security' ),
+	Protection: __( 'Protection', 'loyal-security' ),
+	Hardening: __( 'Hardening', 'loyal-security' ),
+	Monitoring: __( 'Monitoring', 'loyal-security' ),
+	'Intelligence & Compliance': __( 'Intelligence & Compliance', 'loyal-security' ),
+	'Agency & Hub': __( 'Agency & Hub', 'loyal-security' ),
+	Administration: __( 'Administration', 'loyal-security' ),
+	[ PRO_GROUP ]: __( 'Loyal Security Pro', 'loyal-security' ),
+};
 
 /** Display order of the collapsible sidebar sections. */
 const GROUP_ORDER = [
@@ -102,7 +116,7 @@ function NavGroup( { title, routes, active } ) {
 							},
 							h( 'span', { className: 'ts-nav__icon' }, r.icon ),
 							h( 'span', { className: 'ts-nav__label' }, r.label ),
-							r.proTag && h( 'span', { className: 'ts-nav__tag' }, 'PRO' )
+							r.proTag && h( 'span', { className: 'ts-nav__tag' }, __( 'PRO', 'loyal-security' ) )
 						)
 					)
 				)
@@ -118,7 +132,7 @@ export function Sidebar( { active, score } ) {
 	// Pro screens the Pro plugin hasn't registered are listed together, tagged PRO.
 	const routesFor = ( group ) => ROUTES
 		.map( ( r ) => ( r.pro && ! proPanelRegistered( r.key ) ) ? { ...r, group: PRO_GROUP, proTag: true } : r )
-		.map( ( r ) => ( 'upgrade' === r.key && isPro ) ? { ...r, label: 'Loyal Security Pro' } : r )
+		.map( ( r ) => ( 'upgrade' === r.key && isPro ) ? { ...r, label: __( 'Loyal Security Pro', 'loyal-security' ) } : r )
 		.filter( ( r ) => r.group === group && ( ! r.advancedOnly || viewMode === 'advanced' ) );
 
 	return h(
@@ -128,23 +142,23 @@ export function Sidebar( { active, score } ) {
 			'div',
 			{ className: 'ts-brand' },
 			h( 'span', { className: 'ts-brand__mark' }, '🛡️' ),
-			h( 'span', { className: 'ts-brand__name' }, ( window.LoyalSecurity && window.LoyalSecurity.brand_name ) || 'Loyal Security' )
+			h( 'span', { className: 'ts-brand__name' }, ( window.LoyalSecurity && window.LoyalSecurity.brand_name ) || __( 'Loyal Security', 'loyal-security' ) )
 		),
 		store && h(
 			'div',
-			{ className: 'ts-view-toggle', role: 'group', 'aria-label': 'Dashboard view density' },
+			{ className: 'ts-view-toggle', role: 'group', 'aria-label': __( 'Dashboard view density', 'loyal-security' ) },
 			h( 'button', {
 				type: 'button',
 				className: cx( 'ts-view-toggle__opt', { 'is-active': viewMode === 'basic' } ),
-				title: 'Fewer, simpler controls — raw/technical fields stay tucked behind Advanced.',
+				title: __( 'Fewer, simpler controls — raw/technical fields stay tucked behind Advanced.', 'loyal-security' ),
 				onClick: () => store.setViewMode( 'basic' ),
-			}, 'Basic' ),
+			}, __( 'Basic', 'loyal-security' ) ),
 			h( 'button', {
 				type: 'button',
 				className: cx( 'ts-view-toggle__opt', { 'is-active': viewMode === 'advanced' } ),
-				title: 'Every control visible, including raw/technical fields.',
+				title: __( 'Every control visible, including raw/technical fields.', 'loyal-security' ),
 				onClick: () => store.setViewMode( 'advanced' ),
-			}, 'Advanced' )
+			}, __( 'Advanced', 'loyal-security' ) )
 		),
 		typeof score === 'number' &&
 			h(
@@ -161,7 +175,7 @@ export function Sidebar( { active, score } ) {
 				if ( ! routes.length ) {
 					return null;
 				}
-				return h( NavGroup, { key: group, title: group, routes, active } );
+				return h( NavGroup, { key: group, title: GROUP_LABELS[ group ] || group, routes, active } );
 			} )
 		),
 		store && h( ThemeToggle, { theme: store.state.theme, onChange: store.setTheme } )
@@ -174,17 +188,17 @@ export function Sidebar( { active, score } ) {
  *  just for this app. Anchored to the bottom of the sidebar via .ts-sidebar__footer. */
 function ThemeToggle( { theme, onChange } ) {
 	const options = [
-		{ value: 'system', label: '🖥️', title: 'Match system' },
-		{ value: 'light', label: '☀️', title: 'Light' },
-		{ value: 'dark', label: '🌙', title: 'Dark' },
+		{ value: 'system', label: '🖥️', title: __( 'Match system', 'loyal-security' ) },
+		{ value: 'light', label: '☀️', title: __( 'Light', 'loyal-security' ) },
+		{ value: 'dark', label: '🌙', title: __( 'Dark', 'loyal-security' ) },
 	];
 	return h(
 		'div',
 		{ className: 'ts-sidebar__footer' },
-		h( 'span', { className: 'ts-theme-toggle__label' }, 'Theme' ),
+		h( 'span', { className: 'ts-theme-toggle__label' }, __( 'Theme', 'loyal-security' ) ),
 		h(
 			'div',
-			{ className: 'ts-theme-toggle', role: 'group', 'aria-label': 'Theme' },
+			{ className: 'ts-theme-toggle', role: 'group', 'aria-label': __( 'Theme', 'loyal-security' ) },
 			options.map( ( opt ) =>
 				h( 'button', {
 					key: opt.value,

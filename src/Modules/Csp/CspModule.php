@@ -23,7 +23,7 @@ class CspModule extends AbstractModule {
 	}
 
 	public function title(): string {
-		return 'CSP Manager';
+		return __( 'CSP Manager', 'loyal-security' );
 	}
 
 	/** Cron hook name for the pending-domain notification check. */
@@ -183,34 +183,60 @@ class CspModule extends AbstractModule {
 		$to   = (string) get_option( 'admin_email' );
 		$blog = wp_strip_all_tags( (string) get_option( 'blogname' ) );
 		$url  = esc_url( (string) admin_url( 'admin.php?page=loyal-security#/csp' ) );
-		$noun = $count !== 1 ? 'domains' : 'domain';
+		$hours = (int) $this->setting( 'cooldown_hours', 24 );
+
+		// The <strong> tags are added after escaping, so translators keep them as written.
+		$strong = static function ( string $text ): string {
+			return str_replace( array( '&lt;strong&gt;', '&lt;/strong&gt;' ), array( '<strong>', '</strong>' ), esc_html( $text ) );
+		};
 
 		if ( $is_stable ) {
-			$subject = sprintf( '[%s] CSP policy ready to apply — %d resource %s pending', $blog, $count, $noun );
-			$intro   = sprintf(
-				'<p>Your Content Security Policy monitor has been collecting data and detected <strong>%d external resource %s</strong> that need review. '
-				. 'No new resources have appeared for <strong>%d hour%s</strong>, which means the policy is stable and ready to enforce.</p>',
-				$count, $noun,
-				(int) $this->setting( 'cooldown_hours', 24 ),
-				(int) $this->setting( 'cooldown_hours', 24 ) !== 1 ? 's' : ''
+			$subject = sprintf(
+				/* translators: 1: site name, 2: number of resources. */
+				_n( '[%1$s] CSP policy ready to apply — %2$d resource domain pending', '[%1$s] CSP policy ready to apply — %2$d resource domains pending', $count, 'loyal-security' ),
+				$blog,
+				$count
 			);
+			$intro   = '<p>' . $strong(
+				sprintf(
+					/* translators: %d: number of external resources. Keep the <strong> tags. */
+					_n( 'Your Content Security Policy monitor has been collecting data and detected <strong>%d external resource domain</strong> that needs review.', 'Your Content Security Policy monitor has been collecting data and detected <strong>%d external resource domains</strong> that need review.', $count, 'loyal-security' ),
+					$count
+				)
+			) . ' ' . $strong(
+				sprintf(
+					/* translators: %d: number of hours. Keep the <strong> tags. */
+					_n( 'No new resources have appeared for <strong>%d hour</strong>, which means the policy is stable and ready to enforce.', 'No new resources have appeared for <strong>%d hours</strong>, which means the policy is stable and ready to enforce.', $hours, 'loyal-security' ),
+					$hours
+				)
+			) . '</p>';
 		} else {
-			$subject = sprintf( '[%s] CSP monitor: %d new external resource %s detected', $blog, $count, $noun );
-			$intro   = sprintf(
-				'<p>Loyal Security detected <strong>%d external resource %s</strong> on your site that %s not yet '
-				. 'reviewed in your Content Security Policy.</p>',
-				$count, $noun,
-				$count !== 1 ? 'are' : 'is'
+			$subject = sprintf(
+				/* translators: 1: site name, 2: number of resources. */
+				_n( '[%1$s] CSP monitor: %2$d new external resource domain detected', '[%1$s] CSP monitor: %2$d new external resource domains detected', $count, 'loyal-security' ),
+				$blog,
+				$count
 			);
+			$intro   = '<p>' . $strong(
+				sprintf(
+					/* translators: %d: number of external resources. Keep the <strong> tags. */
+					_n( 'Loyal Security detected <strong>%d external resource domain</strong> on your site that is not yet reviewed in your Content Security Policy.', 'Loyal Security detected <strong>%d external resource domains</strong> on your site that are not yet reviewed in your Content Security Policy.', $count, 'loyal-security' ),
+					$count
+				)
+			) . '</p>';
 		}
 
 		$body = '<html><body style="font-family:sans-serif;color:#222;max-width:600px;margin:auto;">'
-			. '<h2 style="border-left:4px solid #0073aa;padding-left:12px;">Loyal Security — CSP Monitor</h2>'
+			. '<h2 style="border-left:4px solid #0073aa;padding-left:12px;">' . esc_html__( 'Loyal Security — CSP Monitor', 'loyal-security' ) . '</h2>'
 			. $intro
-			. '<p>Open the CSP Manager to approve resources you want to allow or dismiss ones you want to keep blocked:</p>'
-			. '<p><a href="' . $url . '" style="background:#0073aa;color:#fff;padding:8px 18px;text-decoration:none;border-radius:4px;display:inline-block;">Review Pending Resources &rarr;</a></p>'
-			. '<p style="font-size:11px;color:#999;margin-top:28px;">Sent by Loyal Security on <a href="' . esc_url( (string) home_url() ) . '">' . esc_html( $blog ) . '</a>. '
-			. '<a href="' . esc_url( (string) admin_url( 'admin.php?page=loyal-security#/csp' ) ) . '">Manage CSP settings</a></p>'
+			. '<p>' . esc_html__( 'Open the CSP Manager to approve resources you want to allow or dismiss ones you want to keep blocked:', 'loyal-security' ) . '</p>'
+			. '<p><a href="' . $url . '" style="background:#0073aa;color:#fff;padding:8px 18px;text-decoration:none;border-radius:4px;display:inline-block;">' . esc_html__( 'Review Pending Resources →', 'loyal-security' ) . '</a></p>'
+			. '<p style="font-size:11px;color:#999;margin-top:28px;">' . sprintf(
+				/* translators: %s: link to the site. */
+				esc_html__( 'Sent by Loyal Security on %s.', 'loyal-security' ),
+				'<a href="' . esc_url( (string) home_url() ) . '">' . esc_html( $blog ) . '</a>'
+			) . ' '
+			. '<a href="' . esc_url( (string) admin_url( 'admin.php?page=loyal-security#/csp' ) ) . '">' . esc_html__( 'Manage CSP settings', 'loyal-security' ) . '</a></p>'
 			. '</body></html>';
 
 		wp_mail( $to, $subject, $body, array( 'Content-Type: text/html; charset=UTF-8' ) );

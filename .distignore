@@ -75,5 +75,12 @@ Thumbs.db
 .env
 .env.*
 
+# Stray text files. A tool or a redirected shell command dropping a .txt in the plugin root
+# would otherwise ship; readme.txt is the only one that belongs in the package.
+*.txt
+!readme.txt
+# Licence notice for the bundled DB-IP country data (CC BY 4.0 requires it to ship).
+!NOTICE.txt
+
 # Archives that shouldn't be nested inside themselves
 *.zip

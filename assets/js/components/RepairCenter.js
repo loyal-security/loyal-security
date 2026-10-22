@@ -8,11 +8,12 @@
  */
 import { h, useState, useEffect, Fragment } from '../el.js';
 import { api } from '../api.js';
-import { Card, Button, Badge, Spinner, EmptyState, LoadError } from './ui.js';
+import { Card, Button, Badge, Spinner, EmptyState, LoadError, confirmAction } from './ui.js';
 import { useStore } from '../store.js';
 import { useJobPoller, JobProgress } from './JobProgress.js';
 import { ProGate } from './ProGate.js';
 import { usePaged, ListSearch, matchesQuery } from './PaginatedList.js';
+import { __, _n, sprintf, interpolate } from '../i18n.js';
 
 function fmtBytes( n ) {
 	n = Number( n ) || 0;
@@ -43,14 +44,14 @@ export function RepairCenter() {
 	const [ backupQuery, setBackupQuery ] = useState( '' );
 	const jobSnap = useJobPoller( job && job.id, {
 		onDone: ( j ) => {
-			store.toast( ( j.result && j.result.message ) || j.step || 'Done.', 'success' );
+			store.toast( ( j.result && j.result.message ) || j.step || __( 'Done.', 'loyal-security' ), 'success' );
 			setJob( null );
 			setRepairingSlug( '' );
 			loadInv();
 			loadBackups();
 		},
 		onError: ( j ) => {
-			store.toast( j.error || 'Operation failed.', 'error' );
+			store.toast( j.error || __( 'Operation failed.', 'loyal-security' ), 'error' );
 			setJob( null );
 			setRepairingSlug( '' );
 			loadInv();
@@ -65,14 +66,14 @@ export function RepairCenter() {
 		api.get( '/incident/repairs' ).then( ( d ) => { setInv( d ); setInvError( null ); } )
 			.catch( ( e ) => {
 				store.toast( e.message, 'error' );
-				setInvError( e.message || 'Failed to load the repair inventory.' );
+				setInvError( e.message || __( 'Failed to load the repair inventory.', 'loyal-security' ) );
 			} );
 	const loadBackups = () =>
 		api.get( '/incident/backups' )
 			.then( ( d ) => { setBackups( d.items || [] ); setSummary( d.summary || null ); setBackupsError( null ); } )
 			.catch( ( e ) => {
 				store.toast( e.message, 'error' );
-				setBackupsError( e.message || 'Failed to load repair backups.' );
+				setBackupsError( e.message || __( 'Failed to load repair backups.', 'loyal-security' ) );
 			} );
 
 	useEffect( () => {
@@ -93,7 +94,7 @@ export function RepairCenter() {
 				setJob( { id: res.job_id, title, retry: { endpoint, body } } );
 			} else {
 				// Server ran it inline (sync) — refresh.
-				store.toast( ( res && res.message ) || 'Done.', 'success' );
+				store.toast( ( res && res.message ) || __( 'Done.', 'loyal-security' ), 'success' );
 				setJob( null );
 				loadInv();
 				loadBackups();
@@ -112,13 +113,13 @@ export function RepairCenter() {
 		const title = job.title;
 		setJob( null );
 		setBusy( 'sync' );
-		store.toast( title + ' — running now. Large plugins may take 1–2 minutes; please wait.', 'info' );
+		store.toast( sprintf( /* translators: %s: name of the repair task. */ __( '%s — running now. Large plugins may take 1–2 minutes; please wait.', 'loyal-security' ), title ), 'info' );
 		try {
 			const res = await api.post( endpoint, { ...body, sync: true } );
-			store.toast( ( res && res.message ) || 'Done.', 'success' );
+			store.toast( ( res && res.message ) || __( 'Done.', 'loyal-security' ), 'success' );
 		} catch ( e ) {
 			if ( e.status === 504 || e.code === 'loyalsec_corrupt_response' || /timeout|aborted/i.test( e.message || '' ) ) {
-				store.toast( 'The request timed out on the server — check via FTP/file manager whether it completed.', 'error' );
+				store.toast( __( 'The request timed out on the server — check via FTP/file manager whether it completed.', 'loyal-security' ), 'error' );
 			} else {
 				store.toast( e.message, 'error' );
 			}
@@ -145,31 +146,31 @@ export function RepairCenter() {
 
 	const repairCore = async () => {
 		if (
-			! window.confirm(
-				'Reinstall clean WordPress core for the running version? Modified core files are restored and malware-dropped files inside wp-admin/ and wp-includes/ are removed. wp-content and wp-config.php are never touched.'
+			! await confirmAction(
+				__( 'Reinstall clean WordPress core for the running version? Modified core files are restored and malware-dropped files inside wp-admin/ and wp-includes/ are removed. wp-content and wp-config.php are never touched.', 'loyal-security' )
 			)
 		) {
 			return;
 		}
-		const res = await run( '/incident/repair-core', {}, 'core', 'Core repaired.' );
+		const res = await run( '/incident/repair-core', {}, 'core', __( 'Core repaired.', 'loyal-security' ) );
 		if ( res ) {
 			setCoreResult( res );
 		}
 	};
 
-	const repairPlugin = ( slug ) => {
-		if ( ! window.confirm( `Reinstall a clean copy of "${ slug }" for its installed version? It runs in the background with live progress, and the current folder is backed up first.` ) ) {
+	const repairPlugin = async ( slug ) => {
+		if ( ! await confirmAction( sprintf( /* translators: %s: plugin slug. */ __( 'Reinstall a clean copy of "%s" for its installed version? It runs in the background with live progress, and the current folder is backed up first.', 'loyal-security' ), slug ) ) ) {
 			return;
 		}
 		setRepairingSlug( slug );
-		startJob( '/incident/repair-plugin', { slug }, `Reinstalling “${ slug }”` );
+		startJob( '/incident/repair-plugin', { slug }, sprintf( /* translators: %s: plugin slug. */ __( 'Reinstalling “%s”', 'loyal-security' ), slug ) );
 	};
 
 	const fixFile = async ( finding_id, path ) => {
-		if ( ! window.confirm( 'Attempt to strip injected code from this file? The original is backed up and automatically restored if the site breaks.' ) ) {
+		if ( ! await confirmAction( __( 'Attempt to strip injected code from this file? The original is backed up and automatically restored if the site breaks.', 'loyal-security' ) ) ) {
 			return;
 		}
-		const res = await run( '/incident/fix-file', { finding_id, path }, 'fx:' + ( finding_id || path ), 'File fixed.' );
+		const res = await run( '/incident/fix-file', { finding_id, path }, 'fx:' + ( finding_id || path ), __( 'File fixed.', 'loyal-security' ) );
 		if ( res ) {
 			loadInv();
 			loadBackups();
@@ -177,10 +178,10 @@ export function RepairCenter() {
 	};
 
 	const restoreBackup = async ( id ) => {
-		if ( ! window.confirm( 'Restore this backup over the current files?' ) ) {
+		if ( ! await confirmAction( __( 'Restore this backup over the current files?', 'loyal-security' ) ) ) {
 			return;
 		}
-		const res = await run( '/incident/restore-backup', { id }, 'rb:' + id, 'Backup restored.' );
+		const res = await run( '/incident/restore-backup', { id }, 'rb:' + id, __( 'Backup restored.', 'loyal-security' ) );
 		if ( res ) {
 			loadInv();
 			loadBackups();
@@ -188,13 +189,13 @@ export function RepairCenter() {
 	};
 
 	const deleteBackup = async ( id ) => {
-		if ( ! window.confirm( 'Delete this backup permanently? You will no longer be able to undo the repair it belongs to.' ) ) {
+		if ( ! await confirmAction( __( 'Delete this backup permanently? You will no longer be able to undo the repair it belongs to.', 'loyal-security' ) ) ) {
 			return;
 		}
 		setBusy( 'del:' + id );
 		try {
 			await api.post( '/incident/delete-backup', { id } );
-			store.toast( 'Backup deleted.', 'success' );
+			store.toast( __( 'Backup deleted.', 'loyal-security' ), 'success' );
 			loadBackups();
 		} catch ( e ) {
 			store.toast( e.message, 'error' );
@@ -203,11 +204,11 @@ export function RepairCenter() {
 		}
 	};
 
-	const clearBackups = () => {
-		if ( ! window.confirm( 'Delete ALL repair backups? This frees disk space but removes your ability to undo past reinstalls/fixes. Active threats are not affected.' ) ) {
+	const clearBackups = async () => {
+		if ( ! await confirmAction( __( 'Delete ALL repair backups? This frees disk space but removes your ability to undo past reinstalls/fixes. Active threats are not affected.', 'loyal-security' ) ) ) {
 			return;
 		}
-		startJob( '/incident/clear-backups', {}, 'Clearing all repair backups' );
+		startJob( '/incident/clear-backups', {}, __( 'Clearing all repair backups', 'loyal-security' ) );
 	};
 
 	// Show the "run now" fallback once a queued job has clearly not started (cron not firing).
@@ -221,8 +222,10 @@ export function RepairCenter() {
 		/* ---- Self-healing guarantee ---- */
 		h( 'p', { className: 'ts-notice ts-notice--success', style: { marginBottom: '16px' } },
 			'🛡️ ',
-			h( 'strong', null, 'Repairs watch themselves: ' ),
-			'if a reinstall or file fix ever causes a fatal error, it auto-reverts from the backup it made before starting — you don’t have to notice and undo it yourself.'
+			interpolate(
+				__( '<strong>Repairs watch themselves:</strong> if a reinstall or file fix ever causes a fatal error, it auto-reverts from the backup it made before starting — you don’t have to notice and undo it yourself.', 'loyal-security' ),
+				{ strong: h( 'strong' ) }
+			)
 		),
 
 		/* ---- Live job progress (plugin reinstall, clear backups) ---- */
@@ -234,20 +237,20 @@ export function RepairCenter() {
 				'div',
 				{ style: { marginTop: '10px' } },
 				h( 'p', { className: 'ts-hint', style: { margin: '0 0 8px' } },
-					'The background task hasn’t started — your host may not run WordPress cron automatically. You can run it now instead (the page will wait until it finishes).'
+					__( 'The background task hasn’t started — your host may not run WordPress cron automatically. You can run it now instead (the page will wait until it finishes).', 'loyal-security' )
 				),
-				h( Button, { variant: 'default', onClick: runSyncFallback }, 'Run now instead' )
+				h( Button, { variant: 'default', onClick: runSyncFallback }, __( 'Run now instead', 'loyal-security' ) )
 			)
 		),
 
 		/* ---- Core ---- */
 		h(
 			Card,
-			{ title: 'WordPress core' },
+			{ title: __( 'WordPress core', 'loyal-security' ) },
 			h(
 				'p',
 				null,
-				'Reinstall a verified-clean copy of core for the exact version this site runs. Restores tampered files and removes malware-dropped files inside the core directories.'
+				__( 'Reinstall a verified-clean copy of core for the exact version this site runs. Restores tampered files and removes malware-dropped files inside the core directories.', 'loyal-security' )
 			),
 			h(
 				'div',
@@ -255,7 +258,7 @@ export function RepairCenter() {
 				h(
 					Button,
 					{ variant: 'primary', disabled: !! busy, onClick: repairCore },
-					busy === 'core' ? 'Reinstalling…' : 'Reinstall clean core'
+					busy === 'core' ? __( 'Reinstalling…', 'loyal-security' ) : __( 'Reinstall clean core', 'loyal-security' )
 				)
 			),
 			coreResult && h( CoreSummary, { result: coreResult } )
@@ -265,13 +268,13 @@ export function RepairCenter() {
 		h(
 			Card,
 			{
-				title: 'Plugins from WordPress.org',
+				title: __( 'Plugins from WordPress.org', 'loyal-security' ),
 				actions: inv ? h( Badge, { tone: 'neutral' }, ( inv.repairable || [] ).length ) : null,
 			},
 			! inv
 				? ( invError ? h( LoadError, { message: invError, onRetry: loadInv } ) : h( Spinner, null ) )
 				: ( inv.repairable || [] ).length === 0
-				? h( EmptyState, { icon: '🧩', title: 'None', hint: 'No WordPress.org plugins detected.' } )
+				? h( EmptyState, { icon: '🧩', title: __( 'None', 'loyal-security' ), hint: __( 'No WordPress.org plugins detected.', 'loyal-security' ) } )
 				: h( RepairablePlugins, {
 						rows: inv.repairable,
 						busy: busy || ( job ? 'job' : '' ),
@@ -286,20 +289,20 @@ export function RepairCenter() {
 		h(
 			Card,
 			{
-				title: 'Premium / custom plugins (manual reinstall)',
+				title: __( 'Premium / custom plugins (manual reinstall)', 'loyal-security' ),
 				actions: inv ? h( Badge, { tone: 'warning' }, ( inv.unrepairable || [] ).length ) : null,
 			},
 			! inv
 				? ( invError ? h( LoadError, { message: invError, onRetry: loadInv } ) : h( Spinner, null ) )
 				: ( inv.unrepairable || [] ).length === 0
-				? h( EmptyState, { icon: '🗂️', title: 'None', hint: 'Every installed plugin can be auto-repaired.' } )
+				? h( EmptyState, { icon: '🗂️', title: __( 'None', 'loyal-security' ), hint: __( 'Every installed plugin can be auto-repaired.', 'loyal-security' ) } )
 				: h(
 						Fragment,
 						null,
 						h(
 							'p',
 							{ className: 'ts-hint' },
-							'These have no public clean source. Reinstall them from your own copy. If a specific file is infected, you can attempt an in-place fix — the original is backed up and auto-restored on failure.'
+							__( 'These have no public clean source. Reinstall them from your own copy. If a specific file is infected, you can attempt an in-place fix — the original is backed up and auto-restored on failure.', 'loyal-security' )
 						),
 						h(
 							'div',
@@ -315,26 +318,27 @@ export function RepairCenter() {
 		h(
 			Card,
 			{
-				title: 'Repair backups',
+				title: __( 'Repair backups', 'loyal-security' ),
 				actions: h( Fragment, null,
 					summary && summary.count > 0 && h( 'span', { className: 'ts-muted', style: { marginRight: '8px', fontSize: '12px' } }, fmtBytes( summary.bytes ) ),
-					backups && backups.length > 0 && h( Button, { variant: 'danger', disabled: !! busy || !! job, onClick: clearBackups }, 'Clear all' ),
+					backups && backups.length > 0 && h( Button, { variant: 'danger', disabled: !! busy || !! job, onClick: clearBackups }, __( 'Clear all', 'loyal-security' ) ),
 					' ',
 					backups ? h( Badge, { tone: backups.length ? 'neutral' : 'success' }, backups.length ) : null
 				),
 			},
 			h( 'p', { className: 'ts-hint' },
-				'These are automatic safety snapshots taken right before a reinstall or file fix so the change can be undone. ',
-				'Only the most recent snapshot of each target is kept; older ones are removed automatically.'
+				__( 'These are automatic safety snapshots taken right before a reinstall or file fix so the change can be undone.', 'loyal-security' ),
+				' ',
+				__( 'Only the most recent snapshot of each target is kept; older ones are removed automatically.', 'loyal-security' )
 			),
 			summary && summary.over_threshold && h( 'p', { className: 'ts-notice ts-notice--warning', style: { display: 'flex', alignItems: 'center', gap: '8px' } },
-				h( Badge, { tone: 'warning' }, 'Storage' ),
-				h( 'span', null, `Repair backups are using ${ fmtBytes( summary.bytes ) } (over the ${ summary.threshold_human } reminder threshold). Consider clearing them to free space.` )
+				h( Badge, { tone: 'warning' }, __( 'Storage', 'loyal-security' ) ),
+				h( 'span', null, sprintf( /* translators: 1: disk space used, e.g. 120 MB, 2: reminder threshold, e.g. 500 MB. */ __( 'Repair backups are using %1$s (over the %2$s reminder threshold). Consider clearing them to free space.', 'loyal-security' ), fmtBytes( summary.bytes ), summary.threshold_human ) )
 			),
 			! backups
 				? ( backupsError ? h( LoadError, { message: backupsError, onRetry: loadBackups } ) : h( Spinner, null ) )
 				: backups.length === 0
-				? h( EmptyState, { icon: '💾', title: 'No backups', hint: 'Backups appear here after a plugin reinstall or file fix.' } )
+				? h( EmptyState, { icon: '💾', title: __( 'No backups', 'loyal-security' ), hint: __( 'Backups appear here after a plugin reinstall or file fix.', 'loyal-security' ) } )
 				: h( RepairBackupsTable, {
 						backups, busy, job, query: backupQuery, onQuery: setBackupQuery,
 						onRestore: restoreBackup, onDelete: deleteBackup,
@@ -350,10 +354,10 @@ function RepairBackupsTable( { backups, busy, job, query, onQuery, onRestore, on
 
 	return h( Fragment, null,
 		backups.length > 5 && h( 'div', { className: 'ts-toolbar', style: { margin: '0 0 12px' } },
-			h( ListSearch, { value: query, onChange: onQuery, placeholder: 'Search label, type, or target…' } )
+			h( ListSearch, { value: query, onChange: onQuery, placeholder: __( 'Search label, type, or target…', 'loyal-security' ) } )
 		),
 		filtered.length === 0
-			? h( EmptyState, { icon: '🔍', title: 'No matching backups', hint: 'Try a different search term.' } )
+			? h( EmptyState, { icon: '🔍', title: __( 'No matching backups', 'loyal-security' ), hint: __( 'Try a different search term.', 'loyal-security' ) } )
 			: h(
 					'table',
 					{ className: 'ts-table' },
@@ -363,12 +367,12 @@ function RepairBackupsTable( { backups, busy, job, query, onQuery, onRestore, on
 						h(
 							'tr',
 							null,
-							h( 'th', null, 'What' ),
-							h( 'th', null, 'Type' ),
-							h( 'th', null, 'Size' ),
-							h( 'th', null, 'Target' ),
-							h( 'th', null, 'When' ),
-							h( 'th', null, 'Actions' )
+							h( 'th', null, __( 'What', 'loyal-security' ) ),
+							h( 'th', null, __( 'Type', 'loyal-security' ) ),
+							h( 'th', null, __( 'Size', 'loyal-security' ) ),
+							h( 'th', null, __( 'Target', 'loyal-security' ) ),
+							h( 'th', null, __( 'When', 'loyal-security' ) ),
+							h( 'th', null, __( 'Actions', 'loyal-security' ) )
 						)
 					),
 					h(
@@ -379,7 +383,7 @@ function RepairBackupsTable( { backups, busy, job, query, onQuery, onRestore, on
 								'tr',
 								{ key: b.id },
 								h( 'td', null, b.label ),
-								h( 'td', null, b.type ),
+								h( 'td', null, 'tree' === b.type ? __( 'Folder', 'loyal-security' ) : ( 'file' === b.type ? __( 'File', 'loyal-security' ) : b.type ) ),
 								h( 'td', null, fmtBytes( b.bytes ) ),
 								h( 'td', { className: 'ts-uri', title: b.target }, b.target ),
 								h( 'td', null, b.created ),
@@ -389,13 +393,13 @@ function RepairBackupsTable( { backups, busy, job, query, onQuery, onRestore, on
 									h(
 										Button,
 										{ variant: 'ghost', disabled: !! busy || !! job, onClick: () => onRestore( b.id ) },
-										busy === 'rb:' + b.id ? 'Restoring…' : 'Restore'
+										busy === 'rb:' + b.id ? __( 'Restoring…', 'loyal-security' ) : __( 'Restore', 'loyal-security' )
 									),
 									' ',
 									h(
 										Button,
 										{ variant: 'danger', disabled: !! busy || !! job, onClick: () => onDelete( b.id ) },
-										busy === 'del:' + b.id ? 'Deleting…' : 'Delete'
+										busy === 'del:' + b.id ? __( 'Deleting…', 'loyal-security' ) : __( 'Delete', 'loyal-security' )
 									)
 								)
 							)
@@ -410,14 +414,14 @@ function CoreSummary( { result } ) {
 	return h(
 		'ul',
 		{ className: 'ts-repair-summary' },
-		h( 'li', null, `Restored: ${ ( result.replaced || [] ).length }` ),
-		h( 'li', null, `Removed: ${ ( result.removed || [] ).length }` ),
-		h( 'li', null, `Failed: ${ ( result.failed || [] ).length }` ),
+		h( 'li', null, sprintf( /* translators: %s: number of files. */ __( 'Restored: %s', 'loyal-security' ), ( result.replaced || [] ).length ) ),
+		h( 'li', null, sprintf( /* translators: %s: number of files. */ __( 'Removed: %s', 'loyal-security' ), ( result.removed || [] ).length ) ),
+		h( 'li', null, sprintf( /* translators: %s: number of files. */ __( 'Failed: %s', 'loyal-security' ), ( result.failed || [] ).length ) ),
 		( result.reported_extras || [] ).length > 0 &&
 			h(
 				'li',
 				null,
-				`Review (web-root extras, not deleted): ${ ( result.reported_extras || [] ).join( ', ' ) }`
+				sprintf( /* translators: %s: comma-separated list of file names. */ __( 'Review (web-root extras, not deleted): %s', 'loyal-security' ), ( result.reported_extras || [] ).join( ', ' ) )
 			)
 	);
 }
@@ -430,17 +434,17 @@ function RepairablePlugins( { rows, busy, activeSlug, onAction, query, onQuery }
 	return h( Fragment, null,
 		h( ProGate, {
 			feature: 'incident.bulk_repair',
-			title: 'Reinstall all flagged plugins at once',
-			bullets: [ 'One background job for every WordPress.org plugin (or a selection)', 'Each plugin backed up first, site health-checked between steps' ],
+			title: __( 'Reinstall all flagged plugins at once', 'loyal-security' ),
+			bullets: [ __( 'One background job for every WordPress.org plugin (or a selection)', 'loyal-security' ), __( 'Each plugin backed up first, site health-checked between steps', 'loyal-security' ) ],
 		} ),
 		rows.length > 5 && h( 'div', { className: 'ts-toolbar', style: { margin: '0 0 12px' } },
-			h( ListSearch, { value: query, onChange: onQuery, placeholder: 'Search plugin name or slug…' } )
+			h( ListSearch, { value: query, onChange: onQuery, placeholder: __( 'Search plugin name or slug…', 'loyal-security' ) } )
 		),
 		filtered.length === 0
-			? h( EmptyState, { icon: '🔍', title: 'No matching plugins', hint: 'Try a different search term.' } )
+			? h( EmptyState, { icon: '🔍', title: __( 'No matching plugins', 'loyal-security' ), hint: __( 'Try a different search term.', 'loyal-security' ) } )
 			: h( PluginTable, {
 					rows: pageItems, busy, activeSlug,
-					actionLabel: 'Reinstall clean', onAction,
+					actionLabel: __( 'Reinstall clean', 'loyal-security' ), onAction,
 			  } ),
 		pager
 	);
@@ -456,10 +460,10 @@ function PluginTable( { rows, busy, activeSlug, actionLabel, onAction } ) {
 			h(
 				'tr',
 				null,
-				h( 'th', null, 'Plugin' ),
-				h( 'th', null, 'Version' ),
-				h( 'th', null, 'Issues' ),
-				h( 'th', null, 'Actions' )
+				h( 'th', null, __( 'Plugin', 'loyal-security' ) ),
+				h( 'th', null, __( 'Version', 'loyal-security' ) ),
+				h( 'th', null, __( 'Issues', 'loyal-security' ) ),
+				h( 'th', null, __( 'Actions', 'loyal-security' ) )
 			)
 		),
 		h(
@@ -469,16 +473,16 @@ function PluginTable( { rows, busy, activeSlug, actionLabel, onAction } ) {
 				h(
 					'tr',
 					{ key: p.slug + p.file },
-					h( 'td', null, p.name, ! p.active && h( 'span', { className: 'ts-muted' }, ' (inactive)' ) ),
+					h( 'td', null, p.name, ! p.active && h( 'span', { className: 'ts-muted' }, ' ', __( '(inactive)', 'loyal-security' ) ) ),
 					h( 'td', null, p.version ),
-					h( 'td', null, p.findings > 0 ? h( Badge, { tone: 'warning' }, p.findings ) : h( Badge, { tone: 'success' }, 'clean' ) ),
+					h( 'td', null, p.findings > 0 ? h( Badge, { tone: 'warning' }, p.findings ) : h( Badge, { tone: 'success' }, __( 'clean', 'loyal-security' ) ) ),
 					h(
 						'td',
 						null,
 						h(
 							Button,
 							{ variant: 'primary', disabled: !! busy, onClick: () => onAction( p.slug ) },
-							activeSlug === p.slug ? 'Working…' : actionLabel
+							activeSlug === p.slug ? __( 'Working…', 'loyal-security' ) : actionLabel
 						)
 					)
 				)
@@ -500,8 +504,8 @@ function ManualRow( { plugin, busy, onFix } ) {
 			h( 'span', { className: 'ts-muted' }, plugin.version ),
 			' ',
 			plugin.findings > 0
-				? h( Badge, { tone: 'warning' }, plugin.findings + ' issue(s)' )
-				: h( Badge, { tone: 'success' }, 'clean' )
+				? h( Badge, { tone: 'warning' }, sprintf( /* translators: %s: number of issues. */ _n( '%s issue', '%s issues', plugin.findings, 'loyal-security' ), plugin.findings ) )
+				: h( Badge, { tone: 'success' }, __( 'clean', 'loyal-security' ) )
 		),
 		h( 'div', { className: 'ts-hint' }, plugin.reason ),
 		issues.length > 0 &&
@@ -519,7 +523,7 @@ function ManualRow( { plugin, busy, onFix } ) {
 						h(
 							Button,
 							{ variant: 'ghost', disabled: !! busy, onClick: () => onFix( f.id, f.path ) },
-							busy === 'fx:' + f.id ? 'Fixing…' : 'Try to fix'
+							busy === 'fx:' + f.id ? __( 'Fixing…', 'loyal-security' ) : __( 'Try to fix', 'loyal-security' )
 						)
 					)
 				)

@@ -39,6 +39,7 @@ class Cron {
 	public function register_hooks(): void {
 		add_filter( 'cron_schedules', array( __CLASS__, 'add_schedules' ) );
 		add_action( self::PRUNE_LOGS, array( $this, 'prune_logs' ) );
+		add_action( \LoyalSecurity\Modules\Audit\LogRepository::CONTINUE_HOOK, array( $this, 'prune_events' ) );
 		add_action( self::GC_BANS, array( $this, 'gc_bans' ) );
 	}
 
@@ -158,18 +159,19 @@ class Cron {
 	}
 
 	/**
-	 * Delete audit events older than the configured retention window.
+	 * The audit log's prune: batched, by age and row cap, continued by a one-off event when it
+	 * runs out of time (see LogRepository::prune()). This is the only place it runs.
+	 */
+	public function prune_events(): void {
+		( new \LoyalSecurity\Modules\Audit\LogRepository() )->prune();
+	}
+
+	/**
+	 * Daily prune: the audit log (age + row cap), login attempts and CSP reports.
 	 */
 	public function prune_logs(): void {
 		global $wpdb;
-		$days  = (int) apply_filters( 'loyalsec_log_retention_days', 90 );
-		$table = $wpdb->prefix . 'loyalsec_events';
-		$wpdb->query( // phpcs:ignore PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- table name built from $wpdb->prefix, not user input.
-			$wpdb->prepare(
-				"DELETE FROM %i WHERE created_at < %s", $table,
-				gmdate( 'Y-m-d H:i:s', time() - $days * DAY_IN_SECONDS )
-			)
-		);
+		$this->prune_events();
 
 		// login_attempts otherwise grows without bound (one row per failed login, forever) —
 		// BruteForce only ever COUNTs a short recent window (minutes), and the status screen
@@ -194,6 +196,9 @@ class Cron {
 				gmdate( 'Y-m-d H:i:s', time() - max( 1, $csp_days ) * DAY_IN_SECONDS )
 			)
 		);
+
+		// Row caps on top of the age limits, and closed scan findings / finished scan rows.
+		StorageBounds::enforce();
 	}
 
 	/**

@@ -9,8 +9,9 @@
  */
 import { h, useState, useEffect } from '../el.js';
 import { api } from '../api.js';
-import { Button, Spinner } from './ui.js';
+import { Button, Spinner, confirmAction } from './ui.js';
 import { useStore } from '../store.js';
+import { __, _n, sprintf } from '../i18n.js';
 
 const OVERLAY = {
 	position: 'fixed', inset: '0', background: 'rgba(0,0,0,0.55)', zIndex: '100000',
@@ -43,11 +44,11 @@ export function CodeInspector( { finding, onClose, onChanged } ) {
 	}, [ finding.id ] );
 
 	const run = async ( endpoint, key, confirmMsg ) => {
-		if ( confirmMsg && ! window.confirm( confirmMsg ) ) return;
+		if ( confirmMsg && ! await confirmAction( confirmMsg ) ) return;
 		setBusy( key );
 		try {
 			const res = await api.post( endpoint, { finding_id: finding.id, path: finding.path } );
-			store.toast( ( res && res.message ) || 'Done.', res && res.reverted ? 'warning' : 'success' );
+			store.toast( ( res && res.message ) || __( 'Done.', 'loyal-security' ), res && res.reverted ? 'warning' : 'success' );
 			onChanged && onChanged();
 			onClose();
 		} catch ( e ) {
@@ -63,7 +64,7 @@ export function CodeInspector( { finding, onClose, onChanged } ) {
 		h( 'div', { style: PANEL },
 			h( 'div', { style: HEAD },
 				h( 'div', null,
-					h( 'strong', null, '🔍 Code Inspector' ),
+					h( 'strong', null, __( '🔍 Code Inspector', 'loyal-security' ) ),
 					h( 'div', { style: { fontSize: '12px', color: '#666', wordBreak: 'break-all' } }, finding.path )
 				),
 				h( Button, { variant: 'ghost', onClick: onClose }, '✕' )
@@ -72,21 +73,21 @@ export function CodeInspector( { finding, onClose, onChanged } ) {
 				err
 					? h( 'div', { style: { padding: '24px', color: '#f48771', fontFamily: 'monospace' } }, err )
 					: ! data
-						? h( 'div', { style: { padding: '24px' } }, h( Spinner, { label: 'Reading file (not executing)…' } ) )
+						? h( 'div', { style: { padding: '24px' } }, h( Spinner, { label: __( 'Reading file (not executing)…', 'loyal-security' ) } ) )
 						: renderCode( showClean ? splitClean( data ) : ( data.lines || [] ), showClean )
 			),
 			data && h( 'div', { style: FOOT },
 				h( 'span', { style: { fontSize: '12px', color: fixable ? '#b32d2e' : '#666' } },
 					fixable
-						? `${ data.removed } line(s) would be removed by Fix`
-						: 'No high-confidence injected snippet — this looks like a whole-file threat (delete/quarantine).'
+						? sprintf( /* translators: %s: number of lines. */ _n( '%s line would be removed by Fix', '%s lines would be removed by Fix', data.removed, 'loyal-security' ), data.removed )
+						: __( 'No high-confidence injected snippet — this looks like a whole-file threat (delete/quarantine).', 'loyal-security' )
 				),
-				data.truncated && h( 'span', { style: { fontSize: '12px', color: '#666' } }, '· truncated for display' ),
+				data.truncated && h( 'span', { style: { fontSize: '12px', color: '#666' } }, '· ' + __( 'truncated for display', 'loyal-security' ) ),
 				h( 'span', { style: { flex: '1' } } ),
-				fixable && h( Button, { variant: 'default', onClick: () => setShowClean( ! showClean ) }, showClean ? 'Show original' : 'Preview cleaned' ),
-				fixable && h( Button, { variant: 'primary', disabled: !! busy, onClick: () => run( '/incident/fix-file', 'fix', 'Strip the highlighted injected line(s)? The original is backed up and auto-restored if the site breaks.' ) }, busy === 'fix' ? 'Fixing…' : 'Apply fix' ),
-				h( Button, { variant: 'danger', disabled: !! busy, onClick: () => run( '/incident/remove-file', 'del', 'Delete this file? A backup is kept and the site is auto-restored if deletion breaks it.' ) }, busy === 'del' ? 'Deleting…' : 'Delete' ),
-				h( Button, { variant: 'default', disabled: !! busy, onClick: () => run( '/quarantine/add', 'q' ) }, busy === 'q' ? 'Quarantining…' : 'Quarantine' )
+				fixable && h( Button, { variant: 'default', onClick: () => setShowClean( ! showClean ) }, showClean ? __( 'Show original', 'loyal-security' ) : __( 'Preview cleaned', 'loyal-security' ) ),
+				fixable && h( Button, { variant: 'primary', disabled: !! busy, onClick: () => run( '/incident/fix-file', 'fix', __( 'Strip the highlighted injected lines? The original is backed up and auto-restored if the site breaks.', 'loyal-security' ) ) }, busy === 'fix' ? __( 'Fixing…', 'loyal-security' ) : __( 'Apply fix', 'loyal-security' ) ),
+				h( Button, { variant: 'danger', disabled: !! busy, onClick: () => run( '/incident/remove-file', 'del', __( 'Delete this file? A backup is kept and the site is auto-restored if deletion breaks it.', 'loyal-security' ) ) }, busy === 'del' ? __( 'Deleting…', 'loyal-security' ) : __( 'Delete', 'loyal-security' ) ),
+				h( Button, { variant: 'default', disabled: !! busy, onClick: () => run( '/quarantine/add', 'q' ) }, busy === 'q' ? __( 'Quarantining…', 'loyal-security' ) : __( 'Quarantine', 'loyal-security' ) )
 			)
 		)
 	);

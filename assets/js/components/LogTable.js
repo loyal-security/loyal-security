@@ -3,9 +3,10 @@
  */
 import { h, useState, useEffect, Fragment } from '../el.js';
 import { api, saveFile } from '../api.js';
-import { Card, Button, Badge, Spinner, EmptyState, severityTone, ScrollPanel } from './ui.js';
+import { Card, Button, Badge, Spinner, EmptyState, severityTone, ScrollPanel, ConfirmDialog, confirmAction } from './ui.js';
 import { describeEvent, incidentDetails, attackMatches, severityLabel, eventTypeMeta } from '../events.js';
 import { useStore } from '../store.js';
+import { __, _n, sprintf } from '../i18n.js';
 
 /** Read a filter param from the URL hash (e.g. #/logs?ip=1.2.3.4 or
  *  #/logs?search=cleanup_abc123&type=incident.quarantine.add) so deep links from other panels —
@@ -49,7 +50,7 @@ export function LogTable() {
 			setData( await api.get( '/logs', params ) );
 			setError( null );
 		} catch ( e ) {
-			setError( e.message || 'Failed to load the audit log.' );
+			setError( e.message || __( 'Failed to load the audit log.', 'loyal-security' ) );
 		} finally {
 			setLoading( false );
 		}
@@ -99,11 +100,11 @@ export function LogTable() {
 	};
 
 	const banIp = async ( ip ) => {
-		if ( ! ip || ! window.confirm( 'Permanently block ' + ip + '?' ) ) return;
+		if ( ! ip || ! await confirmAction( sprintf( /* translators: %s: IP address. */ __( 'Permanently block %s?', 'loyal-security' ), ip ) ) ) return;
 		setBanning( ip );
 		try {
 			await api.post( '/traffic/block', { ip } );
-			store.toast( 'Blocked ' + ip, 'success' );
+			store.toast( sprintf( /* translators: %s: IP address. */ __( 'Blocked %s', 'loyal-security' ), ip ), 'success' );
 		} catch ( e ) {
 			store.toast( e.message, 'error' );
 		} finally {
@@ -112,17 +113,24 @@ export function LogTable() {
 	};
 
 	const [ exporting, setExporting ] = useState( false );
-	const exportCsv = async () => {
+	// Every matching event, fetched 5,000 at a time (pages pinned to the first page's newest id).
+	const exportCsv = async ( all = false ) => {
 		setExporting( true );
 		try {
-			const file = await api.get( '/logs/export', {
+			const base = all === true ? {} : {
 				search:       filters.search       || '',
 				type:         filters.type         || '',
 				ip:           filters.ip           || '',
 				country:      filters.country      || '',
 				min_severity: filters.min_severity || 0,
-			} );
-			saveFile( file.filename, file.content, file.mime || 'text/csv' );
+			};
+			const first = await api.get( '/logs/export', { ...base, page: 1 } );
+			const parts = [ first.content ];
+			for ( let p = 2; p <= ( first.pages || 1 ); p++ ) {
+				const next = await api.get( '/logs/export', { ...base, page: p, max_id: first.max_id } );
+				parts.push( next.content );
+			}
+			saveFile( first.filename, parts.join( '' ), first.mime || 'text/csv' );
 		} catch ( e ) {
 			store.toast( e.message, 'error' );
 		} finally {
@@ -139,69 +147,69 @@ export function LogTable() {
 		h(
 		Card,
 		{
-			title: 'Audit Log',
-			actions: h( 'button', { type: 'button', className: 'ts-btn', onClick: exportCsv, disabled: exporting }, exporting ? 'Exporting…' : 'Export CSV' ),
+			title: __( 'Audit Log', 'loyal-security' ),
+			actions: h( 'button', { type: 'button', className: 'ts-btn', onClick: exportCsv, disabled: exporting }, exporting ? __( 'Exporting…', 'loyal-security' ) : __( 'Export CSV', 'loyal-security' ) ),
 		},
 		h(
 			'div',
 			{ className: 'ts-filters' },
 			h( 'input', {
 				id: 'ts-log-search', name: 'log_search',
-				type: 'text', placeholder: 'Search URI, UA, context…', value: filters.search,
+				type: 'text', placeholder: __( 'Search URI, UA, context…', 'loyal-security' ), value: filters.search,
 				onChange: ( e ) => setFilters( { ...filters, search: e.target.value } ),
 				onKeyDown: ( e ) => e.key === 'Enter' && apply(),
 			} ),
 			h( 'input', {
 				id: 'ts-log-ip', name: 'log_ip',
-				type: 'text', placeholder: 'Filter by IP…', value: filters.ip || '',
+				type: 'text', placeholder: __( 'Filter by IP…', 'loyal-security' ), value: filters.ip || '',
 				style: { width: '140px' },
 				onChange: ( e ) => setFilters( { ...filters, ip: e.target.value, page: 1 } ),
 				onKeyDown: ( e ) => e.key === 'Enter' && apply(),
 			} ),
 			h( 'input', {
 				id: 'ts-log-country', name: 'log_country',
-				type: 'text', placeholder: 'Country (US, DE…)', value: filters.country || '',
+				type: 'text', placeholder: __( 'Country (US, DE…)', 'loyal-security' ), value: filters.country || '',
 				style: { width: '140px' },
 				onChange: ( e ) => setFilters( { ...filters, country: e.target.value.toUpperCase() } ),
 				onKeyDown: ( e ) => e.key === 'Enter' && apply(),
 			} ),
 			h( 'select', { id: 'ts-log-type', name: 'log_type', value: filters.type, onChange: ( e ) => setFilters( { ...filters, type: e.target.value, page: 1 } ) },
-				h( 'option', { value: '' }, 'All types' ),
+				h( 'option', { value: '' }, __( 'All types', 'loyal-security' ) ),
 				// A deep link (e.g. the cleanup-run tiles) can preselect several comma-joined
 				// types at once — inject a matching option so the dropdown shows that it's
 				// filtered instead of silently falling back to "All types".
 				filters.type && filters.type.includes( ',' ) && h(
 					'option',
 					{ value: filters.type },
-					`Filtered (${ filters.type.split( ',' ).length } types)`
+					sprintf( /* translators: %s: number of event types. */ _n( 'Filtered (%s type)', 'Filtered (%s types)', filters.type.split( ',' ).length, 'loyal-security' ), filters.type.split( ',' ).length )
 				),
 				types.map( ( t ) => h( 'option', { key: t, value: t }, eventTypeMeta( t ).label ) )
 			),
 			h( 'select', { id: 'ts-log-severity', name: 'log_min_severity', value: filters.min_severity, onChange: ( e ) => setFilters( { ...filters, min_severity: Number( e.target.value ), page: 1 } ) },
-				h( 'option', { value: 0 }, 'Any severity' ),
-				h( 'option', { value: 20 }, 'Notice+' ),
-				h( 'option', { value: 30 }, 'Warning+' ),
-				h( 'option', { value: 40 }, 'Critical' )
+				h( 'option', { value: 0 }, __( 'Any severity', 'loyal-security' ) ),
+				h( 'option', { value: 20 }, __( 'Notice+', 'loyal-security' ) ),
+				h( 'option', { value: 30 }, __( 'Warning+', 'loyal-security' ) ),
+				h( 'option', { value: 40 }, __( 'Critical', 'loyal-security' ) )
 			),
-			h( Button, { variant: 'primary', onClick: apply }, 'Search' ),
+			h( Button, { variant: 'primary', onClick: apply }, __( 'Search', 'loyal-security' ) ),
 			( filters.ip || filters.search || filters.type || filters.country || filters.min_severity ) && h( Button, {
 				variant: 'ghost',
 				onClick: clear,
-			}, 'Clear' )
+			}, __( 'Clear', 'loyal-security' ) )
 		),
 
 		loading && ! data ? h( 'div', { className: 'ts-loading' }, h( Spinner, null ) )
 			: error ? h( 'div', { className: 'ts-notice ts-notice--danger', style: { display: 'flex', alignItems: 'center', gap: '8px', justifyContent: 'space-between' } },
-				h( 'span', null, '⚠️ Could not load the audit log: ' + error ),
-				h( Button, { variant: 'ghost', onClick: () => load( filters ) }, 'Retry' )
+				h( 'span', null, sprintf( /* translators: %s: error message. */ __( '⚠️ Could not load the audit log: %s', 'loyal-security' ), error ) ),
+				h( Button, { variant: 'ghost', onClick: () => load( filters ) }, __( 'Retry', 'loyal-security' ) )
 			)
-			: ! data || ! data.items.length ? h( EmptyState, { icon: '📜', title: 'No events', hint: 'Nothing matches these filters yet.' } )
+			: ! data || ! data.items.length ? h( EmptyState, { icon: '📜', title: __( 'No events', 'loyal-security' ), hint: __( 'Nothing matches these filters yet.', 'loyal-security' ) } )
 			: h( Fragment, null,
 				h( ScrollPanel, { maxHeight: '520px' },
 				h( 'table', { className: 'ts-table' },
 					h( 'thead', null, h( 'tr', null,
-						h( 'th', null, 'Time' ), h( 'th', null, 'Type' ), h( 'th', null, 'Sev' ),
-						h( 'th', null, 'User' ), h( 'th', null, 'IP' ), h( 'th', null, 'Country' ), h( 'th', null, 'URI' ), h( 'th', null, '' )
+						h( 'th', null, __( 'Time', 'loyal-security' ) ), h( 'th', null, __( 'Type', 'loyal-security' ) ), h( 'th', null, __( 'Sev', 'loyal-security' ) ),
+						h( 'th', null, __( 'User', 'loyal-security' ) ), h( 'th', null, __( 'IP', 'loyal-security' ) ), h( 'th', null, __( 'Country', 'loyal-security' ) ), h( 'th', null, __( 'URI', 'loyal-security' ) ), h( 'th', null, '' )
 					) ),
 					h( 'tbody', null, data.items.map( ( ev ) => {
 						const d = describeEvent( ev );
@@ -224,7 +232,7 @@ export function LogTable() {
 								h( 'td', { className: 'ts-uri', title: ev.request_uri || '' }, ev.request_uri || '—' ),
 								h( 'td', { style: { display: 'flex', gap: '4px' } },
 									ev.ip && h( Button, {
-										variant: 'ghost', title: 'Ban this IP',
+										variant: 'ghost', title: __( 'Ban this IP', 'loyal-security' ),
 										disabled: banning === ev.ip,
 										onClick: () => banIp( ev.ip ),
 									}, banning === ev.ip ? '…' : '⛔' ),
@@ -239,12 +247,109 @@ export function LogTable() {
 				)
 				),
 				h( 'div', { className: 'ts-pager' },
-					h( Button, { disabled: data.page <= 1, onClick: () => setFilters( { ...filters, page: data.page - 1 } ) }, '‹ Prev' ),
-					h( 'span', null, `Page ${ data.page } / ${ totalPages } · ${ data.total } events` ),
-					h( Button, { disabled: data.page >= totalPages, onClick: () => setFilters( { ...filters, page: data.page + 1 } ) }, 'Next ›' )
+					h( Button, { disabled: data.page <= 1, onClick: () => setFilters( { ...filters, page: data.page - 1 } ) }, __( '‹ Prev', 'loyal-security' ) ),
+					h( 'span', null,
+						sprintf( /* translators: 1: current page, 2: number of pages. */ __( 'Page %1$s / %2$s', 'loyal-security' ), data.page, totalPages ),
+						' · ',
+						sprintf( /* translators: %s: number of events. */ _n( '%s event', '%s events', data.total, 'loyal-security' ), data.total )
+					),
+					h( Button, { disabled: data.page >= totalPages, onClick: () => setFilters( { ...filters, page: data.page + 1 } ) }, __( 'Next ›', 'loyal-security' ) )
 				)
 			)
-		)
+		),
+		h( LogStorage, { onExport: () => exportCsv( true ), exporting, onCleared: () => load( { ...filters, page: 1 } ) } )
+	);
+}
+
+/** A number in the admin's language (the <html lang> WordPress sets), e.g. 23,307 / 23.307. */
+function fmtNum( n, digits = 0 ) {
+	try {
+		return new Intl.NumberFormat( document.documentElement.lang || undefined, { minimumFractionDigits: digits, maximumFractionDigits: digits } ).format( Number( n ) || 0 );
+	} catch ( e ) {
+		return String( n );
+	}
+}
+
+/** Bytes as a short, translated size (KB / MB / GB). */
+function formatBytes( n ) {
+	if ( n < 1048576 ) return sprintf( /* translators: %s: size in kilobytes. */ __( '%s KB', 'loyal-security' ), fmtNum( n / 1024, 1 ) );
+	if ( n < 1073741824 ) return sprintf( /* translators: %s: size in megabytes. */ __( '%s MB', 'loyal-security' ), fmtNum( n / 1048576, 1 ) );
+	return sprintf( /* translators: %s: size in gigabytes. */ __( '%s GB', 'loyal-security' ), fmtNum( n / 1073741824, 2 ) );
+}
+
+/**
+ * How big the audit log is, its limits (set in Settings › Audit Log), and a "Clear audit log"
+ * action behind a confirmation that offers an export first.
+ */
+function LogStorage( { onExport, exporting, onCleared } ) {
+	const store = useStore();
+	const [ stats, setStats ] = useState( null );
+	const [ confirming, setConfirming ] = useState( false );
+	const [ busy, setBusy ] = useState( false );
+
+	const loadStats = () => api.get( '/logs/stats' ).then( setStats ).catch( () => {} );
+	useEffect( () => {
+		loadStats();
+	}, [] );
+
+	if ( ! stats ) {
+		return null;
+	}
+
+	const clear = async () => {
+		setBusy( true );
+		try {
+			const res = await api.post( '/logs/clear', { confirm: true } );
+			store.toast(
+				res && res.pending
+					? __( 'Clearing the audit log. A large log finishes in the background within a few minutes.', 'loyal-security' )
+					: sprintf( /* translators: %s: number of events. */ _n( 'Deleted %s event from the audit log.', 'Deleted %s events from the audit log.', res ? res.deleted : 0, 'loyal-security' ), fmtNum( res ? res.deleted : 0 ) ),
+				'success'
+			);
+			setConfirming( false );
+			loadStats();
+			onCleared();
+		} catch ( e ) {
+			store.toast( e.message, 'error' );
+		} finally {
+			setBusy( false );
+		}
+	};
+
+	const limits = stats.max_rows > 0
+		? sprintf( /* translators: 1: number of days, 2: number of events. */ __( 'Kept for %1$s days, at most %2$s events.', 'loyal-security' ), fmtNum( stats.retention_days ), fmtNum( stats.max_rows ) )
+		: sprintf( /* translators: %s: number of days. */ __( 'Kept for %s days, no event limit.', 'loyal-security' ), stats.retention_days );
+
+	return h(
+		Card,
+		{
+			title: __( 'Log storage', 'loyal-security' ),
+			actions: h( Button, { variant: 'danger', disabled: busy || ! stats.rows, onClick: () => setConfirming( true ) }, __( 'Clear audit log', 'loyal-security' ) ),
+		},
+		h( 'p', null,
+			sprintf( /* translators: %s: number of events. */ _n( '%s event stored', '%s events stored', stats.rows, 'loyal-security' ), fmtNum( stats.rows ) ),
+			null !== stats.bytes ? ' · ' + sprintf( /* translators: %s: size, e.g. 9.9 MB. */ __( 'about %s on disk', 'loyal-security' ), formatBytes( stats.bytes ) ) : '',
+			stats.oldest ? ' · ' + sprintf( /* translators: %s: date and time (UTC). */ __( 'oldest from %s UTC', 'loyal-security' ), stats.oldest ) : ''
+		),
+		h( 'p', { className: 'ts-hint' },
+			limits, ' ',
+			h( 'a', { href: '#/settings?highlight=audit.log_max_rows' }, __( 'Change in Settings › Audit Log', 'loyal-security' ) )
+		),
+		stats.clearing && h( 'p', { className: 'ts-hint' }, __( 'A clear is still finishing in the background.', 'loyal-security' ) ),
+		h( ConfirmDialog, {
+			open: confirming,
+			title: __( 'Clear the audit log?', 'loyal-security' ),
+			message: sprintf( /* translators: %s: number of events. */ _n( 'This permanently deletes %s event. It cannot be undone.', 'This permanently deletes all %s events. It cannot be undone.', stats.rows, 'loyal-security' ), fmtNum( stats.rows ) ),
+			consequence: h( Fragment, null,
+				h( 'span', null, __( 'To keep a copy, download the whole log first (every event, ignoring the filters above). A new entry records that you cleared the log.', 'loyal-security' ) ),
+				' ',
+				h( Button, { variant: 'ghost', disabled: exporting || busy, onClick: onExport }, exporting ? __( 'Exporting…', 'loyal-security' ) : __( 'Download the whole log (CSV)', 'loyal-security' ) )
+			),
+			confirmLabel: __( 'Delete all events', 'loyal-security' ),
+			busy,
+			onConfirm: clear,
+			onCancel: () => setConfirming( false ),
+		} )
 	);
 }
 
@@ -258,11 +363,11 @@ function LoginActivity( { items } ) {
 	}
 
 	const isSuccess = ( type ) => type === 'auth.login.success';
-	const label = ( type ) => isSuccess( type ) ? 'Success' : ( type === 'auth.login.blocked' ? 'Blocked' : 'Failed' );
+	const label = ( type ) => isSuccess( type ) ? __( 'Success', 'loyal-security' ) : ( type === 'auth.login.blocked' ? __( 'Blocked', 'loyal-security' ) : __( 'Failed', 'loyal-security' ) );
 
 	return h(
 		Card,
-		{ title: 'Login Activity' },
+		{ title: __( 'Login Activity', 'loyal-security' ) },
 		h( 'ul', { className: 'ts-timeline' },
 			items.map( ( ev, i ) => h( 'li', { key: i, className: 'ts-timeline__item' },
 				h( 'span', {
@@ -293,7 +398,7 @@ function IncidentDetail( { event: ev, summary } ) {
 		{ className: 'ts-incident' },
 		summary && h( 'p', { className: 'ts-incident__summary' }, summary ),
 		ruleId && h( 'p', null,
-			h( 'a', { href: '#/firewall' }, '🛡️ View suggested virtual patches for rule ' + ruleId + ' →' )
+			h( 'a', { href: '#/firewall' }, sprintf( /* translators: %s: firewall rule ID. */ __( '🛡️ View suggested virtual patches for rule %s →', 'loyal-security' ), ruleId ) )
 		),
 		details.length
 			? h(
@@ -311,14 +416,14 @@ function IncidentDetail( { event: ev, summary } ) {
 			? h(
 					'div',
 					{ className: 'ts-incident__matches' },
-					h( 'h4', null, 'Why it was flagged' ),
+					h( 'h4', null, __( 'Why it was flagged', 'loyal-security' ) ),
 					h( 'table', { className: 'ts-table' },
 						h( 'thead', null, h( 'tr', null,
-							h( 'th', null, 'Rule' ),
-							h( 'th', null, 'Type' ),
-							h( 'th', null, 'Found in' ),
-							h( 'th', null, 'Score' ),
-							h( 'th', null, 'Detail' )
+							h( 'th', null, __( 'Rule', 'loyal-security' ) ),
+							h( 'th', null, __( 'Type', 'loyal-security' ) ),
+							h( 'th', null, __( 'Found in', 'loyal-security' ) ),
+							h( 'th', null, __( 'Score', 'loyal-security' ) ),
+							h( 'th', null, __( 'Detail', 'loyal-security' ) )
 						) ),
 						h( 'tbody', null, matches.map( ( m, i ) =>
 							h( 'tr', { key: i },
@@ -333,7 +438,7 @@ function IncidentDetail( { event: ev, summary } ) {
 			  )
 			: null,
 		h( 'details', { className: 'ts-incident__raw' },
-			h( 'summary', null, 'Raw event data' ),
+			h( 'summary', null, __( 'Raw event data', 'loyal-security' ) ),
 			h( 'pre', null, JSON.stringify( { ua: ev.user_agent, method: ev.method, context: ev.context, proxy: ev.proxy_headers }, null, 2 ) )
 		)
 	);

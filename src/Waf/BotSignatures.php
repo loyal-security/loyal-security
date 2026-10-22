@@ -21,6 +21,15 @@ class BotSignatures {
 	public const BAD_AGENTS = array(
 		'masscan', 'zgrab', 'nikto', 'sqlmap', 'nessus', 'acunetix', 'nmap', 'dirbuster',
 		'gobuster', 'wpscan', 'fimap', 'havij', 'jorgee', 'morfeus', 'zmeu', 'libwww-perl',
+		// 1.5.4: distinctive vulnerability-scanner / fuzzer / exploitation-tool user agents found
+		// passing in the 2026-10 pen test. All are tool-specific tokens that do not occur in real
+		// browser or integration traffic. 'fuzz faster u fool' is ffuf's default UA (the string
+		// 'ffuf' itself never appears in it). OWASP ZAP is matched only as the two product tokens
+		// it advertises itself with, '(zap)' and 'zap/<version>'; the bare token 'zap' is not
+		// used because it collides with legitimate services such as Zapier, and neither token
+		// matches 'Zapier' or 'Zapier/1.0'.
+		'nuclei', 'feroxbuster', 'wfuzz', 'commix', 'xsstrike', 'dirsearch', 'fuzz faster u fool',
+		'(zap)', 'zap/',
 	);
 
 	/**

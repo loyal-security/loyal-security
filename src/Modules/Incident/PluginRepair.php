@@ -206,11 +206,11 @@ class PluginRepair {
 		// 5) Resolve related findings.
 		$resolved_count = $this->resolve_findings( $slug );
 
-		$say( 100, sprintf( /* translators: plugin name */ __( 'Reinstalled clean copy of “%s”.', 'loyal-security' ), $name ) );
+		$say( 100, sprintf( /* translators: %s: plugin name. */ __( 'Reinstalled clean copy of “%s”.', 'loyal-security' ), $name ) );
 
 		return array(
 			'ok'             => true,
-			'message'        => sprintf( /* translators: plugin slug */ __( 'Reinstalled clean copy of "%s".', 'loyal-security' ), $slug ),
+			'message'        => sprintf( /* translators: %s: plugin name. */ __( 'Reinstalled clean copy of “%s”.', 'loyal-security' ), $name ),
 			'backup_id'      => $backup,
 			'resolved_count' => $resolved_count,
 		);

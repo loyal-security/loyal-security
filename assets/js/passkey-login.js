@@ -10,6 +10,10 @@
 ( function () {
 	'use strict';
 
+	// WordPress's translation functions (wp-i18n is a dependency of this script).
+	var i18n = window.wp && window.wp.i18n;
+	var __ = i18n ? i18n.__ : function ( text ) { return text; };
+
 	function base64urlToBuffer( str ) {
 		var pad = str.length % 4 === 0 ? '' : '===='.slice( str.length % 4 );
 		var base64 = ( str + pad ).replace( /-/g, '+' ).replace( /_/g, '/' );
@@ -81,27 +85,27 @@
 		if ( httpOk && json && true === json.success ) {
 			return { ok: true, data: json.data };
 		}
-		return { ok: false, message: ( json && json.message ) || 'Request failed.' };
+		return { ok: false, message: ( json && json.message ) || __( 'Request failed.', 'loyal-security' ) };
 	}
 
 	async function signIn() {
 		if ( ! window.PublicKeyCredential || ! navigator.credentials || ! navigator.credentials.get ) {
-			setMessage( 'This browser does not support passkeys.', true );
+			setMessage( __( 'This browser does not support passkeys.', 'loyal-security' ), true );
 			return;
 		}
 		if ( ! window.LoyalSecPasskey || ! window.LoyalSecPasskey.restBase ) {
-			setMessage( 'Passkey sign-in is not configured.', true );
+			setMessage( __( 'Passkey sign-in is not configured.', 'loyal-security' ), true );
 			return;
 		}
 
 		var restBase = window.LoyalSecPasskey.restBase.replace( /\/$/, '' );
-		setMessage( 'Requesting your passkey…', false );
+		setMessage( __( 'Requesting your passkey…', 'loyal-security' ), false );
 
 		try {
 			var optRes = await window.fetch( restBase + '/auth/passkey/login-options' );
 			var optResult = unwrapRest( await optRes.json(), optRes.ok );
 			if ( ! optResult.ok ) {
-				throw new Error( optResult.message || 'Could not start passkey sign-in.' );
+				throw new Error( optResult.message || __( 'Could not start passkey sign-in.', 'loyal-security' ) );
 			}
 
 			// optResult.data.options is already shaped as { publicKey: {...} } — the exact
@@ -111,15 +115,15 @@
 
 			var assertion = await navigator.credentials.get( options );
 			if ( ! assertion ) {
-				throw new Error( 'No passkey was selected.' );
+				throw new Error( __( 'No passkey was selected.', 'loyal-security' ) );
 			}
 
 			var form = document.getElementById( 'loginform' );
 			if ( ! form ) {
-				throw new Error( 'Login form not found.' );
+				throw new Error( __( 'Login form not found.', 'loyal-security' ) );
 			}
 
-			setMessage( 'Signing you in…', false );
+			setMessage( __( 'Signing you in…', 'loyal-security' ), false );
 
 			setField( 'flow', optResult.data.flow );
 			setField( 'id', bufferToBase64url( assertion.rawId ) );
@@ -141,9 +145,9 @@
 			// A user cancelling the OS/browser passkey prompt throws a benign NotAllowedError —
 			// show a plain retry hint instead of a scary technical message for that one case.
 			if ( err && 'NotAllowedError' === err.name ) {
-				setMessage( 'Passkey sign-in was cancelled.', true );
+				setMessage( __( 'Passkey sign-in was cancelled.', 'loyal-security' ), true );
 			} else {
-				setMessage( ( err && err.message ) || 'Passkey sign-in failed.', true );
+				setMessage( ( err && err.message ) || __( 'Passkey sign-in failed.', 'loyal-security' ), true );
 			}
 		}
 	}

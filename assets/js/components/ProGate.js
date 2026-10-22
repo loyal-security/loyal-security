@@ -16,6 +16,7 @@
  *   h( ProPanel, { route: 'uptime', title: 'Uptime Monitor', description: '…', bullets: [ '…' ] } )
  */
 import { h, useState, useEffect } from '../el.js';
+import { __ } from '../i18n.js';
 
 // Whether the Pro plugin is active, shared by every teaser on the page. Only the wording of the
 // teasers depends on it.
@@ -41,11 +42,13 @@ export function fetchTier() {
 	}
 
 	const cfg = window.LoyalSecurity || { root: '', nonce: '' };
-	const url = cfg.root.replace( /\/$/, '' ) + '/status/license';
+	let url = cfg.root.replace( /\/$/, '' ) + '/status/license';
+	// Plain permalinks put the route in `?rest_route=`, so test the whole URL for a query string.
+	url += ( url.includes( '?' ) ? '&' : '?' ) + '_locale=user';
 
 	_inflightPromise = fetch( url, {
 		credentials: 'same-origin',
-		headers: { 'X-WP-Nonce': cfg.nonce },
+		headers: { 'X-WP-Nonce': cfg.nonce, Accept: 'application/json' },
 	} )
 		.then( ( r ) => r.json() )
 		.then( ( body ) => {
@@ -103,15 +106,15 @@ function ProTeaser( { title, description, bullets } ) {
 	return h(
 		'div',
 		{ className: 'ts-pro-gate ts-pro-teaser' },
-		h( 'span', { className: 'ts-pro-badge' }, 'PRO' ),
+		h( 'span', { className: 'ts-pro-badge' }, __( 'PRO', 'loyal-security' ) ),
 		h( 'h3', { className: 'ts-pro-teaser__title' }, title ),
 		description && h( 'p', { className: 'ts-muted' }, description ),
 		Array.isArray( bullets ) && bullets.length
 			? h( 'ul', { className: 'ts-teaser-list' }, bullets.slice( 0, 5 ).map( ( b, i ) => h( 'li', { key: i }, b ) ) )
 			: null,
 		isPro
-			? h( 'p', { className: 'ts-muted' }, 'This feature is provided by the Loyal Security Pro plugin. Update Pro to the latest version to use it here.' )
-			: h( 'a', { className: 'ts-pro-cta', href: '#/upgrade' }, 'See upgrade options →' )
+			? h( 'p', { className: 'ts-muted' }, __( 'This feature is provided by the Loyal Security Pro plugin. Update Pro to the latest version to use it here.', 'loyal-security' ) )
+			: h( 'a', { className: 'ts-pro-cta', href: '#/upgrade' }, __( 'See upgrade options →', 'loyal-security' ) )
 	);
 }
 

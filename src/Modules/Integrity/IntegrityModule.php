@@ -97,15 +97,15 @@ class IntegrityModule extends AbstractModule {
 			$core              = ( new CoreChecksums() )->verify();
 			$summary['core']   = $core;
 			foreach ( $core['modified'] as $file ) {
-				$this->record( $scan_id, $file, 'integrity-core-modified', 32, 'Core file modified vs WordPress.org checksum' );
+				$this->record( $scan_id, $file, 'integrity-core-modified', 32, __( 'Core file modified vs WordPress.org checksum', 'loyal-security' ) );
 				$changed++;
 			}
 			foreach ( $core['missing'] as $file ) {
-				$this->record( $scan_id, $file, 'integrity-core-missing', 24, 'Core file missing' );
+				$this->record( $scan_id, $file, 'integrity-core-missing', 24, __( 'Core file missing', 'loyal-security' ) );
 				$changed++;
 			}
 			foreach ( $core['unknown'] as $file ) {
-				$this->record( $scan_id, $file, 'integrity-core-unknown', 30, 'Unexpected file in a WordPress core location (not part of the official distribution)' );
+				$this->record( $scan_id, $file, 'integrity-core-unknown', 30, __( 'Unexpected file in a WordPress core location (not part of the official distribution)', 'loyal-security' ) );
 				$changed++;
 			}
 			// A modified or unexpected core file is no longer trusted, so deep-scan its
@@ -121,7 +121,7 @@ class IntegrityModule extends AbstractModule {
 			$plugins            = ( new PluginChecksums() )->verify_all();
 			$summary['plugins'] = $plugins;
 			foreach ( $plugins['modified'] as $m ) {
-				$this->record( $scan_id, $m['slug'] . '/' . $m['file'], 'integrity-plugin-modified', 28, 'Plugin file modified vs WordPress.org checksum' );
+				$this->record( $scan_id, $m['slug'] . '/' . $m['file'], 'integrity-plugin-modified', 28, __( 'Plugin file modified vs WordPress.org checksum', 'loyal-security' ) );
 				$changed++;
 			}
 			// Plugins not on WordPress.org (premium/custom) can't be checksum-verified, but
@@ -134,7 +134,7 @@ class IntegrityModule extends AbstractModule {
 					continue;
 				}
 				foreach ( array_merge( $u['modified'], $u['added'] ) as $rel ) {
-					$this->record( $scan_id, $u['slug'] . '/' . $rel, 'integrity-plugin-unverifiable-drift', 26, 'Unverifiable (non-WordPress.org) plugin file changed vs baseline' );
+					$this->record( $scan_id, $u['slug'] . '/' . $rel, 'integrity-plugin-unverifiable-drift', 26, __( 'Unverifiable (non-WordPress.org) plugin file changed vs baseline', 'loyal-security' ) );
 					$changed++;
 				}
 			}
@@ -148,7 +148,7 @@ class IntegrityModule extends AbstractModule {
 					continue;
 				}
 				foreach ( array_merge( $t['modified'], $t['added'] ) as $rel ) {
-					$this->record( $scan_id, $t['source'] . '/' . $rel, 'integrity-theme-drift', 20, 'Theme file changed vs baseline' );
+					$this->record( $scan_id, $t['source'] . '/' . $rel, 'integrity-theme-drift', 20, __( 'Theme file changed vs baseline', 'loyal-security' ) );
 					$changed++;
 				}
 			}
@@ -168,15 +168,15 @@ class IntegrityModule extends AbstractModule {
 					$rule  = $is_dropin ? 'integrity-dropin-added' : 'integrity-mu-added';
 					$score = $is_dropin ? 34 : 26;
 					$desc  = $is_dropin
-						? 'New auto-executing drop-in appeared (not present at baseline) — verify it is legitimate'
-						: 'New must-use plugin file appeared vs baseline';
+						? __( 'New auto-executing drop-in appeared (not present at baseline) — verify it is legitimate', 'loyal-security' )
+						: __( 'New must-use plugin file appeared vs baseline', 'loyal-security' );
 					$this->record( $scan_id, $this->mu_finding_path( $m['source'], $rel ), $rule, $score, $desc );
 					$changed++;
 				}
 				foreach ( $m['modified'] as $rel ) {
 					$rule  = $is_dropin ? 'integrity-dropin-modified' : 'integrity-mu-modified';
 					$score = $is_dropin ? 30 : 24;
-					$desc  = $is_dropin ? 'Drop-in file changed vs baseline' : 'Must-use plugin file changed vs baseline';
+					$desc  = $is_dropin ? __( 'Drop-in file changed vs baseline', 'loyal-security' ) : __( 'Must-use plugin file changed vs baseline', 'loyal-security' );
 					$this->record( $scan_id, $this->mu_finding_path( $m['source'], $rel ), $rule, $score, $desc );
 					$changed++;
 				}

@@ -101,6 +101,13 @@ final class Plugin {
 		$this->boot_core_services();
 		$this->register_modules();
 
+		// Sensitive files out of the fixed-name storage folder (1.5.4). On `init` priority 0:
+		// rewriting the pre-WordPress config needs WordPress fully set up (the rewrite object
+		// is created after plugins load), and it must happen before the firewall inspects the
+		// request (priority 1) and resyncs the deployed bundle (priority 10).
+		\LoyalSecurity\Core\StorageMigration::register_hooks();
+		add_action( 'init', array( \LoyalSecurity\Core\StorageMigration::class, 'maybe_run_safely' ), 0 );
+
 		// WP-CLI commands (loaded only under the CLI runtime).
 		if ( defined( 'WP_CLI' ) && \WP_CLI ) {
 			require_once LOYALSEC_PATH . 'src/Cli/LoyalSecurityCommand.php';

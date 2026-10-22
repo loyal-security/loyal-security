@@ -213,8 +213,13 @@ class CspController extends AbstractController {
 		$clean_custom  = array();
 		foreach ( $raw_custom as $directive => $values ) {
 			$directive = sanitize_key( (string) $directive );
-			if ( $directive ) {
-				$clean_custom[ $directive ] = array_map( 'sanitize_text_field', (array) $values );
+			if ( $directive && \LoyalSecurity\Modules\Csp\CspPolicy::is_valid_directive( $directive ) ) {
+				$clean_custom[ $directive ] = array_values(
+					array_filter(
+						array_map( 'trim', array_map( 'sanitize_text_field', (array) $values ) ),
+						array( \LoyalSecurity\Modules\Csp\CspPolicy::class, 'is_valid_source' )
+					)
+				);
 			}
 		}
 
@@ -447,6 +452,14 @@ class CspController extends AbstractController {
 			);
 		}
 
+		if ( ! \LoyalSecurity\Modules\Csp\CspPolicy::is_valid_source( $value ) || ! \LoyalSecurity\Modules\Csp\CspPolicy::is_valid_directive( (string) $directive ) ) {
+			return $this->fail(
+				'not_allowlistable',
+				__( 'This violation has no source that can be added automatically — use Custom Sources instead.', 'loyal-security' ),
+				400
+			);
+		}
+
 		$custom = (array) $settings->get( 'csp', 'custom_directives', array() );
 		if ( ! isset( $custom[ $directive ] ) || ! is_array( $custom[ $directive ] ) ) {
 			$custom[ $directive ] = array();
@@ -491,6 +504,10 @@ class CspController extends AbstractController {
 		if ( ! $domain ) {
 			return $this->fail( 'invalid_domain', __( 'domain is required.', 'loyal-security' ), 400 );
 		}
+		// Pending entries come from browser violation reports, which anyone can send.
+		if ( ! \LoyalSecurity\Modules\Csp\CspPolicy::is_valid_source( $domain ) ) {
+			return $this->fail( 'invalid_domain', __( 'This is not a valid source, so it can’t be added to the policy.', 'loyal-security' ), 400 );
+		}
 
 		$store = new CspPendingStore();
 		$entry = $store->get_entry( $domain );
@@ -510,6 +527,9 @@ class CspController extends AbstractController {
 			foreach ( $directives as $dir ) {
 				// Normalise in case older entries stored full directive values.
 				$dir = (string) strtok( (string) $dir, ' ' );
+				if ( ! \LoyalSecurity\Modules\Csp\CspPolicy::is_valid_directive( $dir ) ) {
+					continue;
+				}
 				if ( ! isset( $custom[ $dir ] ) || ! is_array( $custom[ $dir ] ) ) {
 					$custom[ $dir ] = array();
 				}

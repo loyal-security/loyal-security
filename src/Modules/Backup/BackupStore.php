@@ -68,7 +68,9 @@ class BackupStore {
 	 * @return array{0:string,1:string}
 	 */
 	public function allocate(): array {
-		$id   = gmdate( 'Ymd-His' ) . '-' . wp_generate_password( 8, false, false );
+		// 32 random characters (about 190 bits): the folder name must not be guessable even
+		// where the web server serves the storage folder.
+		$id   = gmdate( 'Ymd-His' ) . '-' . wp_generate_password( 32, false, false );
 		$path = $this->backup_dir( $id );
 		if ( '' !== $path ) {
 			wp_mkdir_p( $path );

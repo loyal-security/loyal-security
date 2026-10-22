@@ -42,7 +42,7 @@ class DdosShield {
 		$result = $this->limiter->hit( 'ddos:' . $ip, $burst, $window );
 		if ( ! empty( $result['exceeded'] ) ) {
 			$ban_secs = (int) $this->settings->get( 'firewall', 'ddos_ban', 900 );
-			$this->bans->add( $ip, 'DDoS burst protection', 'temporary', $ban_secs, 'ddos' );
+			$this->bans->add( $ip, __( 'DDoS burst protection', 'loyal-security' ), 'temporary', $ban_secs, 'ddos' );
 			return 'ddos_burst:' . $result['count'];
 		}
 		return null;

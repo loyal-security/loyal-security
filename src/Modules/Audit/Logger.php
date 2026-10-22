@@ -11,6 +11,7 @@ defined( 'ABSPATH' ) || exit;
 
 use LoyalSecurity\Core\Settings;
 use LoyalSecurity\Support\Ip;
+use LoyalSecurity\Waf\EventThrottle;
 
 /**
  * The single write path for the audit trail. Resolved as a shared service so every
@@ -46,6 +47,17 @@ class Logger {
 		$severity   = $severity ?? EventCatalog::default_severity( $type );
 		$ip_headers = \LoyalSecurity\Support\RequestVars::ip_headers();
 		$ip         = ( new \LoyalSecurity\Modules\Firewall\IpResolver( $this->settings ) )->current();
+
+		// Repeats of a noisy event from one client are counted, not written (see EventThrottle);
+		// a closed window's count comes back as one summary row. Suppressed events never reach
+		// the table or the `loyalsec_event_logged` hook.
+		$verdict = self::throttle()->check( $type, (string) $ip, $context );
+		foreach ( $verdict['summaries'] as $summary ) {
+			$this->write_summary( $summary );
+		}
+		if ( ! $verdict['allow'] ) {
+			return 0;
+		}
 
 		$user_id = function_exists( 'get_current_user_id' ) ? get_current_user_id() : 0;
 
@@ -86,6 +98,72 @@ class Logger {
 		do_action( 'loyalsec_event_logged', $type, $data, $id );
 
 		return $id;
+	}
+
+	/**
+	 * Write a row that describes something other than the current request: a "suppressed X
+	 * similar events" summary for a closed throttle window, or a note about the log itself. The
+	 * usual hook fires for it (once per window, so alerts still learn a flood went on).
+	 *
+	 * @param array<string, mixed> $summary type, ip, ts (UTC 'Y-m-d H:i:s') and context.
+	 * @return int Inserted row id (0 on failure).
+	 */
+	public function write_summary( array $summary ): int {
+		global $wpdb;
+
+		$type = (string) ( $summary['type'] ?? '' );
+		if ( '' === $type ) {
+			return 0;
+		}
+		$data = array(
+			'event_type'  => $type,
+			'severity'    => EventCatalog::default_severity( $type ),
+			'user_id'     => 0,
+			'ip'          => (string) ( $summary['ip'] ?? '' ),
+			'request_uri' => '',
+			'method'      => '',
+			'user_agent'  => '',
+			// `via: summary` tells request-scoped listeners (Live Traffic) this row is not about
+			// the request that happens to be running.
+			'context'     => wp_json_encode( array_merge( array( 'via' => 'summary' ), (array) ( $summary['context'] ?? array() ) ) ),
+			'created_at'  => (string) ( $summary['ts'] ?? gmdate( 'Y-m-d H:i:s' ) ),
+		);
+		$ok = $wpdb->insert( self::table(), $data ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery -- audit-log write.
+		$id = $ok ? (int) $wpdb->insert_id : 0;
+		if ( $id ) {
+			/** This action is documented in src/Modules/Audit/Logger.php */
+			do_action( 'loyalsec_event_logged', $type, $data, $id );
+		}
+		return $id;
+	}
+
+	/**
+	 * Write the summaries of throttle windows that closed without a later event to carry them
+	 * (a flood that simply stopped), and delete stale throttle state. Called from the
+	 * once-a-minute import of pre-WordPress events (FirewallModule::reconcile_prepend_log()).
+	 *
+	 * @return int Summary rows written.
+	 */
+	public function flush_throttle(): int {
+		$n = 0;
+		foreach ( self::throttle()->flush_closed() as $summary ) {
+			if ( $this->write_summary( $summary ) ) {
+				++$n;
+			}
+		}
+		return $n;
+	}
+
+	/**
+	 * The shared throttle, keyed to the plugin's private storage directory (resolved once).
+	 */
+	private static function throttle(): EventThrottle {
+		static $throttle = null;
+		if ( null === $throttle ) {
+			$dir      = function_exists( 'wp_upload_dir' ) ? \LoyalSecurity\Modules\Firewall\BanStore::storage_dir() : '';
+			$throttle = new EventThrottle( $dir );
+		}
+		return $throttle;
 	}
 
 	/**

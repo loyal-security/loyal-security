@@ -153,7 +153,7 @@ class TrafficController extends AbstractController {
 			$wpdb->prefix . 'loyalsec_bans',
 			array(
 				'ip'         => $ip,
-				'reason'     => sanitize_text_field( (string) ( $request->get_param( 'reason' ) ?: 'Blocked from Live Traffic monitor' ) ),
+				'reason'     => sanitize_text_field( (string) ( $request->get_param( 'reason' ) ?: __( 'Blocked from Live Traffic monitor', 'loyal-security' ) ) ),
 				'type'       => 'permanent',
 				'source'     => 'manual',
 				'hits'       => 0,

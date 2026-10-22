@@ -8,13 +8,14 @@
  */
 import { h, useState, useEffect, useRef, Fragment } from '../el.js';
 import { api } from '../api.js';
-import { Card, Button, Badge, EmptyState, LoadError, severityTone, InfoTip } from './ui.js';
-import { threatMeta } from '../events.js';
+import { Card, Button, Badge, EmptyState, LoadError, severityTone, InfoTip, confirmAction } from './ui.js';
+import { threatMeta, severityLabel } from '../events.js';
 import { useStore } from '../store.js';
 import { CodeInspector } from './CodeInspector.js';
 import { useJobPoller, JobProgress } from './JobProgress.js';
 import { usePaged } from './PaginatedList.js';
 import { ProGate } from './ProGate.js';
+import { __, _n, sprintf } from '../i18n.js';
 
 export function ScanPanel( { defaultTab } ) {
 	const store = useStore();
@@ -41,12 +42,12 @@ export function ScanPanel( { defaultTab } ) {
 	const [ repairJob, setRepairJob ] = useState( null ); // { id, title }
 	const repairSnap = useJobPoller( repairJob && repairJob.id, {
 		onDone: ( j ) => {
-			store.toast( ( j.result && j.result.message ) || j.step || 'Reinstall complete.', 'success' );
+			store.toast( ( j.result && j.result.message ) || j.step || __( 'Reinstall complete.', 'loyal-security' ), 'success' );
 			setRepairJob( null );
 			refresh();
 		},
 		onError: ( j ) => {
-			store.toast( j.error || 'Reinstall failed.', 'error' );
+			store.toast( j.error || __( 'Reinstall failed.', 'loyal-security' ), 'error' );
 			setRepairJob( null );
 			refresh();
 		},
@@ -59,7 +60,7 @@ export function ScanPanel( { defaultTab } ) {
 	const loadFindings = () => api.get( '/scan/findings', { status: 'open' } ).then( ( d ) => {
 		setFindings( d.items || [] );
 		setFindingsError( null );
-	} ).catch( ( e ) => setFindingsError( e.message || 'Failed to load findings.' ) );
+	} ).catch( ( e ) => setFindingsError( e.message || __( 'Failed to load findings.', 'loyal-security' ) ) );
 	const loadTriage = () => api.get( '/incident/triage' ).then( setTriage ).catch( () => setTriage( null ) );
 	const refresh = () => { loadFindings(); loadTriage(); loadHistory(); };
 
@@ -105,7 +106,7 @@ export function ScanPanel( { defaultTab } ) {
 				window.dispatchEvent( new Event( 'loyalsec:setup-changed' ) );
 			}
 			if ( alive.current && state.status !== 'running' ) {
-				store.toast( `Scan complete — ${ state.findings } finding(s).`, state.findings ? 'warning' : 'success' );
+				store.toast( sprintf( /* translators: %s: number of findings. */ _n( 'Scan complete — %s finding.', 'Scan complete — %s findings.', state.findings, 'loyal-security' ), state.findings ), state.findings ? 'warning' : 'success' );
 				refresh();
 			}
 		} catch ( e ) {
@@ -137,7 +138,7 @@ export function ScanPanel( { defaultTab } ) {
 		try {
 			const res = await api.post( '/integrity/run', {} );
 			setIntegrity( res );
-			store.toast( `Integrity check done — ${ res.changed } change(s).`, res.changed ? 'warning' : 'success' );
+			store.toast( sprintf( /* translators: %s: number of changed files. */ _n( 'Integrity check done — %s change.', 'Integrity check done — %s changes.', res.changed, 'loyal-security' ), res.changed ), res.changed ? 'warning' : 'success' );
 			refresh();
 		} catch ( e ) {
 			store.toast( e.message, 'error' );
@@ -150,7 +151,16 @@ export function ScanPanel( { defaultTab } ) {
 		setBusy( 'snapshot' );
 		try {
 			const res = await api.post( '/integrity/snapshot', {} );
-			store.toast( `Baseline recorded (${ res.recorded } files).`, 'success' );
+			// The snapshot covers every source the last run reported without a baseline, so the
+			// "no baseline yet" nudge (drawn from that run's result) no longer applies.
+			const baselined = ( list ) => ( list || [] ).map( ( s ) => ( s && false === s.has_baseline ? { ...s, has_baseline: true } : s ) );
+			setIntegrity( ( prev ) => ( prev ? {
+				...prev,
+				themes: baselined( prev.themes ),
+				mu: baselined( prev.mu ),
+				plugins: prev.plugins ? { ...prev.plugins, unverifiable: baselined( prev.plugins.unverifiable ) } : prev.plugins,
+			} : prev ) );
+			store.toast( sprintf( /* translators: %s: number of files. */ _n( 'Baseline recorded (%s file).', 'Baseline recorded (%s files).', res.recorded, 'loyal-security' ), res.recorded ), 'success' );
 		} catch ( e ) {
 			store.toast( e.message, 'error' );
 		} finally {
@@ -163,10 +173,10 @@ export function ScanPanel( { defaultTab } ) {
 		try {
 			if ( status === 'quarantined' ) {
 				await api.post( '/quarantine/add', { finding_id: finding.id } );
-				store.toast( 'File quarantined.', 'success' );
+				store.toast( __( 'File quarantined.', 'loyal-security' ), 'success' );
 			} else {
 				await api.post( '/scan/findings/status', { id: finding.id, status } );
-				store.toast( 'Finding updated.', 'success' );
+				store.toast( __( 'Finding updated.', 'loyal-security' ), 'success' );
 			}
 			refresh();
 		} catch ( e ) {
@@ -178,10 +188,10 @@ export function ScanPanel( { defaultTab } ) {
 	const dismissStale = async () => {
 		const stale = findings.filter( ( f ) => f.file_missing );
 		if ( ! stale.length ) return;
-		if ( ! window.confirm( `Mark ${ stale.length } stale finding(s) as ignored? These point to files that no longer exist on disk.` ) ) return;
+		if ( ! await confirmAction( sprintf( /* translators: %s: number of findings. */ _n( 'Mark %s stale finding as ignored? It points to a file that no longer exists on disk.', 'Mark %s stale findings as ignored? These point to files that no longer exist on disk.', stale.length, 'loyal-security' ), stale.length ) ) ) return;
 		try {
 			await Promise.all( stale.map( ( f ) => api.post( '/scan/findings/status', { id: f.id, status: 'ignored' } ) ) );
-			store.toast( `${ stale.length } stale finding(s) dismissed.`, 'success' );
+			store.toast( sprintf( /* translators: %s: number of findings. */ _n( '%s stale finding dismissed.', '%s stale findings dismissed.', stale.length, 'loyal-security' ), stale.length ), 'success' );
 			refresh();
 		} catch ( e ) {
 			store.toast( e.message, 'error' );
@@ -195,7 +205,7 @@ export function ScanPanel( { defaultTab } ) {
 		try {
 			const res = await api.post( '/scan/findings/refresh', {} );
 			store.toast(
-				`Rechecked ${ res.checked } open finding(s) — ${ res.resolved } no longer valid and cleared.`,
+				sprintf( /* translators: 1: number of findings checked, 2: number cleared. */ _n( 'Rechecked %1$s open finding — %2$s no longer valid and cleared.', 'Rechecked %1$s open findings — %2$s no longer valid and cleared.', res.checked, 'loyal-security' ), res.checked, res.resolved ),
 				res.resolved ? 'success' : 'info'
 			);
 			refresh();
@@ -210,16 +220,16 @@ export function ScanPanel( { defaultTab } ) {
 	// all" additionally suppresses those paths from future scans.
 	const bulkClear = async ( action ) => {
 		const msg = action === 'whitelist'
-			? `Whitelist and clear all ${ findings.length } open finding(s)? Their files will be marked safe and skipped in future scans. Only do this if you trust them.`
-			: `Ignore all ${ findings.length } open finding(s)? They move to the Ignored list and can be reviewed later.`;
-		if ( ! window.confirm( msg ) ) return;
+			? sprintf( /* translators: %s: number of findings. */ _n( 'Whitelist and clear %s open finding? Its file will be marked safe and skipped in future scans. Only do this if you trust it.', 'Whitelist and clear all %s open findings? Their files will be marked safe and skipped in future scans. Only do this if you trust them.', findings.length, 'loyal-security' ), findings.length )
+			: sprintf( /* translators: %s: number of findings. */ _n( 'Ignore %s open finding? It moves to the Ignored list and can be reviewed later.', 'Ignore all %s open findings? They move to the Ignored list and can be reviewed later.', findings.length, 'loyal-security' ), findings.length );
+		if ( ! await confirmAction( msg ) ) return;
 		setBusy( 'bulk:' + action );
 		try {
 			const res = await api.post( '/scan/findings/bulk', { action } );
 			store.toast(
 				action === 'whitelist'
-					? `${ res.updated } cleared, ${ res.whitelisted } path(s) whitelisted.`
-					: `${ res.updated } finding(s) ignored.`,
+					? sprintf( /* translators: 1: number of findings cleared, 2: number of paths whitelisted. */ _n( '%1$s cleared, %2$s path whitelisted.', '%1$s cleared, %2$s paths whitelisted.', res.whitelisted, 'loyal-security' ), res.updated, res.whitelisted )
+					: sprintf( /* translators: %s: number of findings. */ _n( '%s finding ignored.', '%s findings ignored.', res.updated, 'loyal-security' ), res.updated ),
 				'success'
 			);
 			refresh();
@@ -232,11 +242,11 @@ export function ScanPanel( { defaultTab } ) {
 
 	// Whitelist a single finding's path (mark a known false positive safe forever).
 	const whitelistOne = async ( f ) => {
-		if ( ! window.confirm( 'Mark this file as safe and skip it in future scans? Use this only for confirmed false positives.' ) ) return;
+		if ( ! await confirmAction( __( 'Mark this file as safe and skip it in future scans? Use this only for confirmed false positives.', 'loyal-security' ), { danger: false } ) ) return;
 		setBusy( 'wl:' + f.id );
 		try {
 			await api.post( '/scan/whitelist', { value: f.path, type: 'path', finding_id: f.id } );
-			store.toast( 'Whitelisted.', 'success' );
+			store.toast( __( 'Whitelisted.', 'loyal-security' ), 'success' );
 			refresh();
 		} catch ( e ) {
 			store.toast( e.message, 'error' );
@@ -272,9 +282,9 @@ export function ScanPanel( { defaultTab } ) {
 			const res = await api.post( endpoint, body );
 			if ( res && res.job_id ) {
 				setRepairJob( { id: res.job_id, title } );
-				store.toast( title + ' — running in the background. You can keep working.', 'info' );
+				store.toast( sprintf( /* translators: %s: name of the repair task. */ __( '%s — running in the background. You can keep working.', 'loyal-security' ), title ), 'info' );
 			} else {
-				store.toast( ( res && res.message ) || 'Done.', 'success' );
+				store.toast( ( res && res.message ) || __( 'Done.', 'loyal-security' ), 'success' );
 				setRepairJob( null );
 				refresh();
 			}
@@ -284,13 +294,13 @@ export function ScanPanel( { defaultTab } ) {
 		}
 	};
 
-	const reinstallCore = () => {
-		if ( ! window.confirm( 'Reinstall clean WordPress core for the running version? This restores flagged core files and removes malware-dropped files in wp-admin/ and wp-includes/. wp-content and wp-config.php are untouched.' ) ) return;
-		runRepair( '/incident/repair-core', {}, 'core', 'Core repaired.' );
+	const reinstallCore = async () => {
+		if ( ! await confirmAction( __( 'Reinstall clean WordPress core for the running version? This restores flagged core files and removes malware-dropped files in wp-admin/ and wp-includes/. wp-content and wp-config.php are untouched.', 'loyal-security' ) ) ) return;
+		runRepair( '/incident/repair-core', {}, 'core', __( 'Core repaired.', 'loyal-security' ) );
 	};
-	const reinstallPlugin = ( slug ) => {
-		if ( ! window.confirm( `Reinstall a clean copy of "${ slug }"? It runs in the background and the current folder is backed up first.` ) ) return;
-		startRepairJob( '/incident/repair-plugin', { slug }, `Reinstalling “${ slug }”` );
+	const reinstallPlugin = async ( slug ) => {
+		if ( ! await confirmAction( sprintf( /* translators: %s: plugin slug. */ __( 'Reinstall a clean copy of "%s"? It runs in the background and the current folder is backed up first.', 'loyal-security' ), slug ) ) ) return;
+		startRepairJob( '/incident/repair-plugin', { slug }, sprintf( /* translators: %s: plugin slug. */ __( 'Reinstalling “%s”', 'loyal-security' ), slug ) );
 	};
 	// Verify a wp.org plugin against official checksums and clear false positives (no reinstall).
 	// Ideal when a freshly installed plugin still shows flagged files.
@@ -298,7 +308,7 @@ export function ScanPanel( { defaultTab } ) {
 		setBusy( 'vf:' + slug );
 		try {
 			const res = await api.post( '/incident/verify-plugin', { slug } );
-			store.toast( res.message || 'Verified.', res.kept ? 'warning' : 'success' );
+			store.toast( res.message || __( 'Verified.', 'loyal-security' ), res.kept ? 'warning' : 'success' );
 			refresh();
 		} catch ( e ) {
 			store.toast( e.message, 'error' );
@@ -307,13 +317,13 @@ export function ScanPanel( { defaultTab } ) {
 		}
 	};
 
-	const removeFile = ( finding ) => {
-		if ( ! window.confirm( 'Delete this file? A backup is kept (restorable from the Repair Center) and the site is automatically restored if the deletion breaks it.' ) ) return;
-		runRepair( '/incident/remove-file', { finding_id: finding.id, path: finding.path }, 'rm:' + finding.id, 'File deleted.' );
+	const removeFile = async ( finding ) => {
+		if ( ! await confirmAction( __( 'Delete this file? A backup is kept (restorable from the Repair Center) and the site is automatically restored if the deletion breaks it.', 'loyal-security' ) ) ) return;
+		runRepair( '/incident/remove-file', { finding_id: finding.id, path: finding.path }, 'rm:' + finding.id, __( 'File deleted.', 'loyal-security' ) );
 	};
-	const fixFile = ( finding ) => {
-		if ( ! window.confirm( 'Attempt to strip the injected code from this file? The original is backed up and automatically restored if the site breaks.' ) ) return;
-		runRepair( '/incident/fix-file', { finding_id: finding.id, path: finding.path }, 'fx:' + finding.id, 'File fixed.' );
+	const fixFile = async ( finding ) => {
+		if ( ! await confirmAction( __( 'Attempt to strip the injected code from this file? The original is backed up and automatically restored if the site breaks.', 'loyal-security' ) ) ) return;
+		runRepair( '/incident/fix-file', { finding_id: finding.id, path: finding.path }, 'fx:' + finding.id, __( 'File fixed.', 'loyal-security' ) );
 	};
 
 	// Build lookup sets from the triage groups.
@@ -350,9 +360,9 @@ export function ScanPanel( { defaultTab } ) {
 		/* ---- Tab bar -------------------------------------------------------- */
 		h( 'div', { className: 'ts-tabbar ts-tabbar--toplevel', style: { marginBottom: '16px' } },
 			[
-				[ 'scanner',   '🔬 Malware Scanner' ],
-				[ 'integrity', '🧬 Integrity Check'  ],
-				[ 'combined',  '⚡ Combined'          ],
+				[ 'scanner',   __( '🔬 Malware Scanner', 'loyal-security' ) ],
+				[ 'integrity', __( '🧬 Integrity Check', 'loyal-security' ) ],
+				[ 'combined',  __( '⚡ Combined', 'loyal-security' ) ],
 			].map( ( [ key, label ] ) =>
 				h( 'button', {
 					key,
@@ -365,27 +375,27 @@ export function ScanPanel( { defaultTab } ) {
 
 		showScanner && h(
 			Card,
-			{ title: 'Run a malware scan' },
+			{ title: __( 'Run a malware scan', 'loyal-security' ) },
 			h( 'div', { className: 'ts-actions-row' },
 				h( 'select', { id: 'ts-scan-type', name: 'scan_type', value: type, disabled: running, onChange: ( e ) => setType( e.target.value ) },
-					h( 'option', { value: 'full' }, 'Full site' ),
-					h( 'option', { value: 'content' }, 'wp-content' ),
-					h( 'option', { value: 'uploads' }, 'Uploads only' ),
-					h( 'option', { value: 'core' }, 'Core directories' )
+					h( 'option', { value: 'full' }, __( 'Full site', 'loyal-security' ) ),
+					h( 'option', { value: 'content' }, __( 'wp-content', 'loyal-security' ) ),
+					h( 'option', { value: 'uploads' }, __( 'Uploads only', 'loyal-security' ) ),
+					h( 'option', { value: 'core' }, __( 'Core directories', 'loyal-security' ) )
 				),
-				h( Button, { variant: 'primary', disabled: running, onClick: runScan }, running ? 'Scanning…' : 'Start scan' ),
+				h( Button, { variant: 'primary', disabled: running, onClick: runScan }, running ? __( 'Scanning…', 'loyal-security' ) : __( 'Start scan', 'loyal-security' ) ),
 			),
 			running && ! progress && h( 'div', { className: 'ts-job-progress', style: { marginTop: '12px' } },
 				h( 'div', { className: 'ts-job-progress__footer' },
 					h( 'span', { className: 'ts-spinner ts-spinner--sm', 'aria-hidden': 'true' } ),
-					h( 'span', { className: 'ts-job-progress__step' }, 'Scanner is starting…' )
+					h( 'span', { className: 'ts-job-progress__step' }, __( 'Scanner is starting…', 'loyal-security' ) )
 				)
 			),
 			running && progress && h( 'div', { className: 'ts-job-progress', style: { marginTop: '12px' } },
 				h( 'div', { className: 'ts-job-progress__title' },
 					progress.phase
-						? 'Scanning ' + progress.phase + '…'
-						: 'Scanning files…'
+						? sprintf( /* translators: %s: what is being scanned. */ __( 'Scanning %s…', 'loyal-security' ), progress.phase )
+						: __( 'Scanning files…', 'loyal-security' )
 				),
 				h( 'div', { className: 'ts-job-bar' },
 					h( 'div', { className: 'ts-job-bar__fill', style: { width: pct + '%' } } )
@@ -393,29 +403,28 @@ export function ScanPanel( { defaultTab } ) {
 				h( 'div', { className: 'ts-job-progress__footer' },
 					h( 'span', { className: 'ts-spinner ts-spinner--sm', 'aria-hidden': 'true' } ),
 					h( 'span', { className: 'ts-job-progress__step' },
-						( progress.scanned_files || 0 ).toLocaleString() + ' of ' +
-						( progress.total_files   || '?' ).toLocaleString() + ' files scanned'
+						sprintf( /* translators: 1: files scanned so far, 2: total number of files. */ __( '%1$s of %2$s files scanned', 'loyal-security' ), ( progress.scanned_files || 0 ).toLocaleString(), ( progress.total_files   || '?' ).toLocaleString() )
 					),
 					h( 'span', { className: 'ts-job-progress__pct' },
-						( progress.findings || 0 ) + ' finding' + ( ( progress.findings || 0 ) === 1 ? '' : 's' )
+						sprintf( /* translators: %s: number of findings. */ _n( '%s finding', '%s findings', progress.findings || 0, 'loyal-security' ), progress.findings || 0 )
 					)
 				)
 			),
 			! running && progress && progress.status && progress.status !== 'none' && progress.status !== 'running' && h( 'p', { className: 'ts-muted', style: { fontSize: '12px', marginTop: '8px' } },
-				'Last scan: ' + ( progress.status === 'done' ? '✓ Complete' : progress.status ) +
-				' · ' + ( progress.scanned_files || 0 ).toLocaleString() + ' files · ' +
-				( progress.findings || 0 ) + ' finding(s)'
+				sprintf( /* translators: %s: scan status, e.g. ✓ Complete. */ __( 'Last scan: %s', 'loyal-security' ), scanStatusLabel( progress.status ) ) + ' · '
+					+ sprintf( /* translators: %s: number of files. */ _n( '%s file', '%s files', progress.scanned_files || 0, 'loyal-security' ), ( progress.scanned_files || 0 ).toLocaleString() ) + ' · '
+					+ sprintf( /* translators: %s: number of findings. */ _n( '%s finding', '%s findings', progress.findings || 0, 'loyal-security' ), progress.findings || 0 )
 			)
 		),
 
 		/* ---- Integrity controls -------------------------------------------- */
 		showIntegrity && h(
 			Card,
-			{ title: 'File Integrity Check' },
-			h( 'p', null, 'Verify that WordPress core files, plugins, and theme files match the official checksums from WordPress.org. Use the baseline snapshot to detect drift in custom code, premium/unverifiable plugins, must-use plugins, and drop-ins (none of which WordPress.org publishes checksums for).' ),
+			{ title: __( 'File Integrity Check', 'loyal-security' ) },
+			h( 'p', null, __( 'Verify that WordPress core files, plugins, and theme files match the official checksums from WordPress.org. Use the baseline snapshot to detect drift in custom code, premium/unverifiable plugins, must-use plugins, and drop-ins (none of which WordPress.org publishes checksums for).', 'loyal-security' ) ),
 			h( 'div', { className: 'ts-actions-row' },
-				h( Button, { variant: 'primary', disabled: !! busy, onClick: runIntegrity }, busy === 'integrity' ? 'Checking…' : 'Run integrity check' ),
-				h( Button, { variant: 'ghost', disabled: !! busy, onClick: snapshot, title: 'Record a theme / plugin / mu-plugin / drop-in baseline for drift detection' }, busy === 'snapshot' ? 'Recording…' : 'Snapshot baseline' )
+				h( Button, { variant: 'primary', disabled: !! busy, onClick: runIntegrity }, busy === 'integrity' ? __( 'Checking…', 'loyal-security' ) : __( 'Run integrity check', 'loyal-security' ) ),
+				h( Button, { variant: 'ghost', disabled: !! busy, onClick: snapshot, title: __( 'Record a theme / plugin / mu-plugin / drop-in baseline for drift detection', 'loyal-security' ) }, busy === 'snapshot' ? __( 'Recording…', 'loyal-security' ) : __( 'Snapshot baseline', 'loyal-security' ) )
 			),
 			// Nudge: drift detection for anything without an official checksum source (themes,
 			// unverifiable/premium plugins, mu-plugins, drop-ins) only works once a baseline
@@ -423,7 +432,7 @@ export function ScanPanel( { defaultTab } ) {
 			showIntegrity && integrity && [].concat( integrity.themes || [], integrity.mu || [], ( integrity.plugins && integrity.plugins.unverifiable ) || [] ).some( ( s ) => s && s.has_baseline === false ) && h(
 				'p',
 				{ className: 'ts-hint', style: { marginTop: '10px', color: '#b45309' } },
-				'⚠️ No baseline recorded yet for some themes / unverifiable plugins / must-use plugins / drop-ins. Click “Snapshot baseline” so tampering — and any newly-planted drop-in backdoor or malicious premium plugin — can be detected on future runs.'
+				__( '⚠️ No baseline recorded yet for some themes / unverifiable plugins / must-use plugins / drop-ins. Click “Snapshot baseline” so tampering — and any newly-planted drop-in backdoor or malicious premium plugin — can be detected on future runs.', 'loyal-security' )
 			),
 			busy === 'integrity' && h( 'div', { className: 'ts-job-progress', style: { marginTop: '12px' } },
 				h( 'div', { className: 'ts-job-bar' },
@@ -432,7 +441,7 @@ export function ScanPanel( { defaultTab } ) {
 				h( 'div', { className: 'ts-job-progress__footer' },
 					h( 'span', { className: 'ts-spinner ts-spinner--sm', 'aria-hidden': 'true' } ),
 					h( 'span', { className: 'ts-job-progress__step' },
-						'Fetching checksums from WordPress.org and comparing your files…'
+						__( 'Fetching checksums from WordPress.org and comparing your files…', 'loyal-security' )
 					)
 				)
 			)
@@ -441,14 +450,14 @@ export function ScanPanel( { defaultTab } ) {
 		showScanner && hasRecs && h(
 			Card,
 			{
-				title: 'Recommended fixes',
-				actions: h( Badge, { tone: 'warning' }, 'one-click' ),
+				title: __( 'Recommended fixes', 'loyal-security' ),
+				actions: h( Badge, { tone: 'warning' }, __( 'one-click', 'loyal-security' ) ),
 			},
-			h( 'p', { className: 'ts-hint' }, 'These findings are best remediated by reinstalling clean code rather than editing files individually. For a plugin you just installed, use “Verify clean” first — it checks the files against the official WordPress.org copy and clears any that match (false positives) without a reinstall.' ),
+			h( 'p', { className: 'ts-hint' }, __( 'These findings are best remediated by reinstalling clean code rather than editing files individually. For a plugin you just installed, use “Verify clean” first — it checks the files against the official WordPress.org copy and clears any that match (false positives) without a reinstall.', 'loyal-security' ) ),
 			wporgGroups.length > 1 && h( ProGate, {
 				feature: 'incident.bulk_repair',
-				title: 'Reinstall every flagged plugin at once',
-				bullets: [ 'One background job for all flagged WordPress.org plugins', 'Each plugin backed up first, site health-checked between steps' ],
+				title: __( 'Reinstall every flagged plugin at once', 'loyal-security' ),
+				bullets: [ __( 'One background job for all flagged WordPress.org plugins', 'loyal-security' ), __( 'Each plugin backed up first, site health-checked between steps', 'loyal-security' ) ],
 			} ),
 
 			// Live progress for an in-flight single/bulk reinstall (non-blocking).
@@ -456,45 +465,45 @@ export function ScanPanel( { defaultTab } ) {
 
 			triage.core && triage.core.count > 0 && h( 'div', { className: 'ts-rec' },
 				h( 'div', { className: 'ts-rec__text' },
-					h( 'strong', null, '🧬 WordPress core' ),
-					h( 'span', { className: 'ts-muted' }, ` ${ triage.core.count } flagged core file(s)` )
+					h( 'strong', null, __( '🧬 WordPress core', 'loyal-security' ) ),
+					h( 'span', { className: 'ts-muted' }, ' ', sprintf( /* translators: %s: number of files. */ _n( '%s flagged core file', '%s flagged core files', triage.core.count, 'loyal-security' ), triage.core.count ) )
 				),
-				h( Button, { variant: 'primary', disabled: !! busy || !! repairJob, onClick: reinstallCore }, busy === 'core' ? 'Reinstalling…' : 'Reinstall core' )
+				h( Button, { variant: 'primary', disabled: !! busy || !! repairJob, onClick: reinstallCore }, busy === 'core' ? __( 'Reinstalling…', 'loyal-security' ) : __( 'Reinstall core', 'loyal-security' ) )
 			),
 			wporgGroups.map( ( p ) => h( 'div', { className: 'ts-rec', key: p.slug },
 				h( 'div', { className: 'ts-rec__text' },
 					h( 'strong', null, '🧩 ' + p.name ),
-					h( 'span', { className: 'ts-muted' }, ` ${ p.version || '' } · ${ p.count } flagged file(s)` )
+					h( 'span', { className: 'ts-muted' }, ' ', sprintf( /* translators: 1: plugin version, 2: number of files. */ _n( '%1$s · %2$s flagged file', '%1$s · %2$s flagged files', p.count, 'loyal-security' ), p.version || '', p.count ) )
 				),
 				h( 'div', { className: 'ts-actions-row' },
-					h( Button, { variant: 'default', disabled: !! busy || !! repairJob, onClick: () => verifyPlugin( p.slug ), title: 'Check these files against the official WordPress.org copy and clear any that match (false positives)' }, busy === 'vf:' + p.slug ? 'Verifying…' : 'Verify clean' ),
-					h( Button, { variant: 'primary', disabled: !! busy || !! repairJob, onClick: () => reinstallPlugin( p.slug ) }, 'Reinstall clean' )
+					h( Button, { variant: 'default', disabled: !! busy || !! repairJob, onClick: () => verifyPlugin( p.slug ), title: __( 'Check these files against the official WordPress.org copy and clear any that match (false positives)', 'loyal-security' ) }, busy === 'vf:' + p.slug ? __( 'Verifying…', 'loyal-security' ) : __( 'Verify clean', 'loyal-security' ) ),
+					h( Button, { variant: 'primary', disabled: !! busy || !! repairJob, onClick: () => reinstallPlugin( p.slug ) }, __( 'Reinstall clean', 'loyal-security' ) )
 				)
 			) )
 		),
 
 		showIntegrity && integrity && h(
 			Card,
-			{ title: 'Integrity summary' },
+			{ title: __( 'Integrity summary', 'loyal-security' ) },
 			h( 'ul', { className: 'ts-modlist' },
-				integrity.core && row( 'Core', `${ integrity.core.checked } checked, ${ integrity.core.modified.length } modified, ${ integrity.core.missing.length } missing, ${ ( integrity.core.unknown || [] ).length } unknown`, integrity.core.modified.length || integrity.core.missing.length || ( integrity.core.unknown || [] ).length ),
+				integrity.core && row( __( 'Core', 'loyal-security' ), sprintf( /* translators: 1-4: numbers of core files checked, modified, missing and unknown. */ __( '%1$s checked, %2$s modified, %3$s missing, %4$s unknown', 'loyal-security' ), integrity.core.checked, integrity.core.modified.length, integrity.core.missing.length, ( integrity.core.unknown || [] ).length ), integrity.core.modified.length || integrity.core.missing.length || ( integrity.core.unknown || [] ).length ),
 				integrity.plugins && row(
-					'Plugins',
-					`${ integrity.plugins.verified } verified, ${ integrity.plugins.modified.length } modified, ${ integrity.plugins.unverifiable.length } unverifiable`,
+					__( 'Plugins', 'loyal-security' ),
+					sprintf( /* translators: 1-3: numbers of plugins verified, modified and unverifiable. */ __( '%1$s verified, %2$s modified, %3$s unverifiable', 'loyal-security' ), integrity.plugins.verified, integrity.plugins.modified.length, integrity.plugins.unverifiable.length ),
 					integrity.plugins.modified.length || integrity.plugins.unverifiable.length > 0
 				),
 				( integrity.plugins ? integrity.plugins.unverifiable : [] ).map( ( u ) => row(
-					'— ' + u.slug + ' (unverifiable)',
+					sprintf( /* translators: %s: plugin slug. */ __( '— %s (unverifiable)', 'loyal-security' ), u.slug ),
 					u.has_baseline
-						? `${ u.modified.length } modified, ${ u.added.length } added, ${ u.deleted.length } deleted since baseline`
-						: 'not on WordPress.org — no baseline yet, snapshot to enable drift detection',
+						? sprintf( /* translators: 1-3: numbers of files modified, added and deleted. */ __( '%1$s modified, %2$s added, %3$s deleted since baseline', 'loyal-security' ), u.modified.length, u.added.length, u.deleted.length )
+						: __( 'not on WordPress.org — no baseline yet, snapshot to enable drift detection', 'loyal-security' ),
 					u.has_baseline ? ( u.modified.length || u.added.length ) : true
 				) ),
 				( integrity.mu || [] ).map( ( m ) => row(
-					m.source === 'dropins' ? 'Drop-ins' : 'MU-plugins',
+					m.source === 'dropins' ? __( 'Drop-ins', 'loyal-security' ) : __( 'MU-plugins', 'loyal-security' ),
 					m.has_baseline
-						? `${ m.modified.length } modified, ${ m.added.length } added, ${ m.deleted.length } deleted`
-						: 'no baseline yet — snapshot to enable drift detection',
+						? sprintf( /* translators: 1-3: numbers of files modified, added and deleted. */ __( '%1$s modified, %2$s added, %3$s deleted', 'loyal-security' ), m.modified.length, m.added.length, m.deleted.length )
+						: __( 'no baseline yet — snapshot to enable drift detection', 'loyal-security' ),
 					m.has_baseline && ( m.modified.length || m.added.length )
 				) )
 			)
@@ -503,57 +512,57 @@ export function ScanPanel( { defaultTab } ) {
 		h(
 			Card,
 			{
-				title: 'Open findings',
+				title: __( 'Open findings', 'loyal-security' ),
 				actions: h( Fragment, null,
-					findings.length > 0 && h( Button, { variant: 'default', disabled: refreshing, onClick: refreshFindings, title: 'Re-check every open finding against the current file content and official WordPress.org checksums — clears any that are no longer valid without running a full scan' }, refreshing ? 'Refreshing…' : '🔄 Refresh' ),
+					findings.length > 0 && h( Button, { variant: 'default', disabled: refreshing, onClick: refreshFindings, title: __( 'Re-check every open finding against the current file content and official WordPress.org checksums — clears any that are no longer valid without running a full scan', 'loyal-security' ) }, refreshing ? __( 'Refreshing…', 'loyal-security' ) : __( '🔄 Refresh', 'loyal-security' ) ),
 					' ',
-					findings.length > 0 && h( Button, { variant: 'ghost', disabled: !! busy, onClick: () => bulkClear( 'ignore' ), title: 'Move every open finding to the Ignored list. No files are touched — if an issue is still real, it will reappear as a new open finding on the next scan or Refresh.' }, busy === 'bulk:ignore' ? 'Ignoring…' : 'Ignore all' ),
+					findings.length > 0 && h( Button, { variant: 'ghost', disabled: !! busy, onClick: () => bulkClear( 'ignore' ), title: __( 'Move every open finding to the Ignored list. No files are touched — if an issue is still real, it will reappear as a new open finding on the next scan or Refresh.', 'loyal-security' ) }, busy === 'bulk:ignore' ? __( 'Ignoring…', 'loyal-security' ) : __( 'Ignore all', 'loyal-security' ) ),
 					' ',
-					findings.length > 0 && h( Button, { variant: 'ghost', disabled: !! busy, onClick: () => bulkClear( 'whitelist' ), title: 'Mark all open findings safe and skip them in future scans' }, busy === 'bulk:whitelist' ? 'Whitelisting…' : 'Whitelist all' ),
+					findings.length > 0 && h( Button, { variant: 'ghost', disabled: !! busy, onClick: () => bulkClear( 'whitelist' ), title: __( 'Mark all open findings safe and skip them in future scans', 'loyal-security' ) }, busy === 'bulk:whitelist' ? __( 'Whitelisting…', 'loyal-security' ) : __( 'Whitelist all', 'loyal-security' ) ),
 					' ',
-					staleCount > 0 && h( Button, { variant: 'ghost', onClick: dismissStale, title: 'Dismiss findings for files that no longer exist' }, `Dismiss ${ staleCount } stale` ),
+					staleCount > 0 && h( Button, { variant: 'ghost', onClick: dismissStale, title: __( 'Dismiss findings for files that no longer exist', 'loyal-security' ) }, sprintf( /* translators: %s: number of stale findings. */ __( 'Dismiss %s stale', 'loyal-security' ), staleCount ) ),
 					' ',
 					h( Badge, { tone: findings.length ? 'danger' : 'success' }, findings.length )
 				),
 			},
 			findings.length > 1 && h( ProGate, {
 				feature: 'scanner.cleanup',
-				title: 'Clean Site in one click',
-				bullets: [ 'Repairs, quarantines or flags every open finding automatically', 'Runs in the background; every repair is backed up and reversible' ],
+				title: __( 'Clean Site in one click', 'loyal-security' ),
+				bullets: [ __( 'Repairs, quarantines or flags every open finding automatically', 'loyal-security' ), __( 'Runs in the background; every repair is backed up and reversible', 'loyal-security' ) ],
 			} ),
 			findings.length > 0 && h( 'div', { className: 'ts-toolbar', style: { display: 'flex', gap: '8px', margin: '0 0 12px' } },
 				h( 'input', {
 					id: 'ts-scan-findings-search',
 					name: 'findings_search',
 					type: 'text',
-					placeholder: 'Search path, rule, category, or detail…',
+					placeholder: __( 'Search path, rule, category, or detail…', 'loyal-security' ),
 					value: findingsQuery,
 					onChange: ( e ) => setFindingsQuery( e.target.value ),
 					style: { flex: '1 1 auto', minWidth: '200px' },
 				} ),
 				h( 'select', { id: 'ts-scan-findings-severity', name: 'findings_severity', value: findingsSeverity, onChange: ( e ) => setFindingsSeverity( e.target.value ) },
-					h( 'option', { value: '' }, 'All severities' ),
-					h( 'option', { value: 'critical' }, 'Critical' ),
-					h( 'option', { value: 'warning' }, 'Warning' ),
-					h( 'option', { value: 'notice' }, 'Notice' )
+					h( 'option', { value: '' }, __( 'All severities', 'loyal-security' ) ),
+					h( 'option', { value: 'critical' }, __( 'Critical', 'loyal-security' ) ),
+					h( 'option', { value: 'warning' }, __( 'Warning', 'loyal-security' ) ),
+					h( 'option', { value: 'notice' }, __( 'Notice', 'loyal-security' ) )
 				),
-				( findingsQuery || findingsSeverity ) && h( Button, { variant: 'ghost', onClick: () => { setFindingsQuery( '' ); setFindingsSeverity( '' ); } }, 'Clear' )
+				( findingsQuery || findingsSeverity ) && h( Button, { variant: 'ghost', onClick: () => { setFindingsQuery( '' ); setFindingsSeverity( '' ); } }, __( 'Clear', 'loyal-security' ) )
 			),
 			findingsError
 				? h( LoadError, { message: findingsError, onRetry: loadFindings } )
 				: findings.length === 0
-				? h( EmptyState, { icon: '✅', title: 'No open findings', hint: 'Nothing suspicious detected.' } )
+				? h( EmptyState, { icon: '✅', title: __( 'No open findings', 'loyal-security' ), hint: __( 'Nothing suspicious detected.', 'loyal-security' ) } )
 				: visibleFindings.length === 0
-				? h( EmptyState, { icon: '🔍', title: 'No matching findings', hint: 'Try a different search term or clear the filter.' } )
+				? h( EmptyState, { icon: '🔍', title: __( 'No matching findings', 'loyal-security' ), hint: __( 'Try a different search term or clear the filter.', 'loyal-security' ) } )
 				: h( 'table', { className: 'ts-table' },
 						h( 'thead', null, h( 'tr', null,
-							h( 'th', null, 'Sev' ), h( 'th', null, 'Threat' ), h( 'th', null, 'Path' ),
-							h( 'th', null, 'Line' ), h( 'th', null, 'Detail' ), h( 'th', null, 'Actions' )
+							h( 'th', null, __( 'Sev', 'loyal-security' ) ), h( 'th', null, __( 'Threat', 'loyal-security' ) ), h( 'th', null, __( 'Path', 'loyal-security' ) ),
+							h( 'th', null, __( 'Line', 'loyal-security' ) ), h( 'th', null, __( 'Detail', 'loyal-security' ) ), h( 'th', null, __( 'Actions', 'loyal-security' ) )
 						) ),
 						h( 'tbody', null, pagedFindings.map( ( f ) =>
 							h( 'tr', { key: f.id },
 								h( 'td', null,
-									h( Badge, { tone: severityTone( Number( f.severity ) ) }, sevLabel( f.severity ) )
+									h( Badge, { tone: severityTone( Number( f.severity ) ) }, severityLabel( f.severity ) )
 								),
 								h( 'td', null, h( 'span', { className: 'ts-evt__text' }, h( 'span', { className: 'ts-row__name' }, h( 'strong', null, threatMeta( f.category ).label ), h( InfoTip, { help: threatMeta( f.category ), label: threatMeta( f.category ).label } ) ), h( 'code', { className: 'ts-evt__code' }, f.rule ) ) ),
 								h( 'td', { className: 'ts-uri', title: f.path }, locationLabel( f.path ) ),
@@ -568,13 +577,13 @@ export function ScanPanel( { defaultTab } ) {
 
 		h(
 			Card,
-			{ title: 'Recent scans' },
+			{ title: __( 'Recent scans', 'loyal-security' ) },
 			recent.length === 0
-				? h( EmptyState, { icon: '🕑', title: 'No completed scans yet', hint: 'Run a scan to start building history.' } )
+				? h( EmptyState, { icon: '🕑', title: __( 'No completed scans yet', 'loyal-security' ), hint: __( 'Run a scan to start building history.', 'loyal-security' ) } )
 				: h( 'table', { className: 'ts-table' },
 						h( 'thead', null, h( 'tr', null,
-							h( 'th', null, 'Completed' ), h( 'th', null, 'Files' ),
-							h( 'th', null, 'Critical' ), h( 'th', null, 'Warning' ), h( 'th', null, 'Notice' )
+							h( 'th', null, __( 'Completed', 'loyal-security' ) ), h( 'th', null, __( 'Files', 'loyal-security' ) ),
+							h( 'th', null, __( 'Critical', 'loyal-security' ) ), h( 'th', null, __( 'Warning', 'loyal-security' ) ), h( 'th', null, __( 'Notice', 'loyal-security' ) )
 						) ),
 						h( 'tbody', null, recent.map( ( s, i ) => {
 							const fc = s.findings || {};
@@ -595,46 +604,46 @@ export function ScanPanel( { defaultTab } ) {
 		// File no longer exists on disk — only allow ignoring.
 		if ( f.file_missing ) {
 			return h( Fragment, null,
-				h( Badge, { tone: 'neutral' }, 'File missing' ),
+				h( Badge, { tone: 'neutral' }, __( 'File missing', 'loyal-security' ) ),
 				' ',
-				h( Button, { variant: 'ghost', disabled: !! busy, onClick: () => act( f, 'ignored' ) }, 'Ignore' )
+				h( Button, { variant: 'ghost', disabled: !! busy, onClick: () => act( f, 'ignored' ) }, __( 'Ignore', 'loyal-security' ) )
 			);
 		}
 		// Covered by a one-click group repair above.
 		if ( coreIds.has( id ) ) {
-			return h( 'span', { className: 'ts-muted', title: 'Use "Reinstall core" above' }, '↑ via core reinstall' );
+			return h( 'span', { className: 'ts-muted', title: __( 'Use "Reinstall core" above', 'loyal-security' ) }, __( '↑ via core reinstall', 'loyal-security' ) );
 		}
 		const pg = pluginById.get( id );
 		if ( pg && pg.on_wporg ) {
-			return h( 'span', { className: 'ts-muted', title: 'Use the plugin reinstall above' }, '↑ via plugin reinstall' );
+			return h( 'span', { className: 'ts-muted', title: __( 'Use the plugin reinstall above', 'loyal-security' ) }, __( '↑ via plugin reinstall', 'loyal-security' ) );
 		}
-		const inspectBtn = isFile( f.path ) && h( Button, { variant: 'default', disabled: !! busy, onClick: () => setInspecting( f ) }, 'Inspect' );
+		const inspectBtn = isFile( f.path ) && h( Button, { variant: 'default', disabled: !! busy, onClick: () => setInspecting( f ) }, __( 'Inspect', 'loyal-security' ) );
 		// Whole-file threats (an unexpected/planted file) can't be surgically cleaned — the
 		// entire file is the intruder. Offer inspect / delete / quarantine, not "Fix".
 		if ( isWholeFileThreat( f ) ) {
 			return h( Fragment, null,
 				inspectBtn, ' ',
-				isFile( f.path ) && h( Button, { variant: 'danger', disabled: !! busy, onClick: () => removeFile( f ) }, busy === 'rm:' + f.id ? 'Deleting…' : 'Delete' ),
+				isFile( f.path ) && h( Button, { variant: 'danger', disabled: !! busy, onClick: () => removeFile( f ) }, busy === 'rm:' + f.id ? __( 'Deleting…', 'loyal-security' ) : __( 'Delete', 'loyal-security' ) ),
 				' ',
-				isFile( f.path ) && h( Button, { variant: 'default', disabled: !! busy, onClick: () => act( f, 'quarantined' ) }, 'Quarantine' ),
+				isFile( f.path ) && h( Button, { variant: 'default', disabled: !! busy, onClick: () => act( f, 'quarantined' ) }, __( 'Quarantine', 'loyal-security' ) ),
 				' ',
-				h( Button, { variant: 'ghost', disabled: !! busy, onClick: () => act( f, 'ignored' ) }, 'Ignore' ),
+				h( Button, { variant: 'ghost', disabled: !! busy, onClick: () => act( f, 'ignored' ) }, __( 'Ignore', 'loyal-security' ) ),
 				' ',
-				isFile( f.path ) && h( Button, { variant: 'ghost', disabled: !! busy, onClick: () => whitelistOne( f ), title: 'Mark safe and skip in future scans' }, busy === 'wl:' + f.id ? 'Whitelisting…' : 'Whitelist' )
+				isFile( f.path ) && h( Button, { variant: 'ghost', disabled: !! busy, onClick: () => whitelistOne( f ), title: __( 'Mark safe and skip in future scans', 'loyal-security' ) }, busy === 'wl:' + f.id ? __( 'Whitelisting…', 'loyal-security' ) : __( 'Whitelist', 'loyal-security' ) )
 			);
 		}
 		// Per-file remediation for premium/custom/theme code.
 		return h( Fragment, null,
 			inspectBtn, ' ',
-			isFile( f.path ) && h( Button, { variant: 'primary', disabled: !! busy, onClick: () => fixFile( f ) }, busy === 'fx:' + f.id ? 'Fixing…' : 'Fix' ),
+			isFile( f.path ) && h( Button, { variant: 'primary', disabled: !! busy, onClick: () => fixFile( f ) }, busy === 'fx:' + f.id ? __( 'Fixing…', 'loyal-security' ) : __( 'Fix', 'loyal-security' ) ),
 			' ',
-			isFile( f.path ) && h( Button, { variant: 'danger', disabled: !! busy, onClick: () => removeFile( f ) }, busy === 'rm:' + f.id ? 'Deleting…' : 'Delete' ),
+			isFile( f.path ) && h( Button, { variant: 'danger', disabled: !! busy, onClick: () => removeFile( f ) }, busy === 'rm:' + f.id ? __( 'Deleting…', 'loyal-security' ) : __( 'Delete', 'loyal-security' ) ),
 			' ',
-			isFile( f.path ) && h( Button, { variant: 'default', disabled: !! busy, onClick: () => act( f, 'quarantined' ) }, 'Quarantine' ),
+			isFile( f.path ) && h( Button, { variant: 'default', disabled: !! busy, onClick: () => act( f, 'quarantined' ) }, __( 'Quarantine', 'loyal-security' ) ),
 			' ',
-			h( Button, { variant: 'ghost', disabled: !! busy, onClick: () => act( f, 'ignored' ) }, 'Ignore' ),
+			h( Button, { variant: 'ghost', disabled: !! busy, onClick: () => act( f, 'ignored' ) }, __( 'Ignore', 'loyal-security' ) ),
 			' ',
-			isFile( f.path ) && h( Button, { variant: 'ghost', disabled: !! busy, onClick: () => whitelistOne( f ), title: 'Mark safe and skip in future scans' }, busy === 'wl:' + f.id ? 'Whitelisting…' : 'Whitelist' )
+			isFile( f.path ) && h( Button, { variant: 'ghost', disabled: !! busy, onClick: () => whitelistOne( f ), title: __( 'Mark safe and skip in future scans', 'loyal-security' ) }, busy === 'wl:' + f.id ? __( 'Whitelisting…', 'loyal-security' ) : __( 'Whitelist', 'loyal-security' ) )
 		);
 	}
 
@@ -643,6 +652,15 @@ export function ScanPanel( { defaultTab } ) {
 	}
 }
 
+/** Translated name of a stored scan status (ScanState: running, completed). */
+function scanStatusLabel( status ) {
+	if ( 'completed' === status || 'done' === status ) return __( '✓ Complete', 'loyal-security' );
+	if ( 'running' === status ) return __( 'Running', 'loyal-security' );
+	if ( 'failed' === status || 'error' === status ) return __( 'Failed', 'loyal-security' );
+	return __( 'Unknown', 'loyal-security' );
+}
+
+/** English severity key, used to match the severity filter. Not for display: see severityLabel(). */
 function sevLabel( s ) {
 	s = Number( s );
 	return s >= 40 ? 'critical' : s >= 30 ? 'warning' : s >= 20 ? 'notice' : 'info';
@@ -658,20 +676,20 @@ function isFile( path ) {
 function locationLabel( path ) {
 	path = String( path || '' );
 	let m;
-	if ( ( m = path.match( /^user:(.+)$/ ) ) )   return '👤 Database · User #' + m[ 1 ];
-	if ( ( m = path.match( /^option:(.+)$/ ) ) ) return '⚙️ Database · Option “' + m[ 1 ] + '”';
-	if ( ( m = path.match( /^post:(.+)$/ ) ) )   return '📝 Database · Post #' + m[ 1 ];
-	if ( ( m = path.match( /^postmeta:(\d+):(.+)$/ ) ) ) return '📝 Database · Post #' + m[ 1 ] + ' field “' + m[ 2 ] + '”';
-	if ( ( m = path.match( /^term:(.+)$/ ) ) )     return '🏷️ Database · Term #' + m[ 1 ] + ' description';
-	if ( ( m = path.match( /^termmeta:(\d+):(.+)$/ ) ) ) return '🏷️ Database · Term #' + m[ 1 ] + ' field “' + m[ 2 ] + '”';
-	if ( ( m = path.match( /^snippet:(.+)$/ ) ) )  return '🧩 Database · Code snippet #' + m[ 1 ];
-	if ( ( m = path.match( /^theme:(.+)$/ ) ) )  return '🎨 Theme · ' + m[ 1 ];
-	if ( ( m = path.match( /^comment:(.+)$/ ) ) )  return '💬 Database · Comment #' + m[ 1 ];
-	if ( ( m = path.match( /^usermeta:(.+)$/ ) ) ) return '🗄️ Database · Usermeta ' + m[ 1 ];
-	if ( ( m = path.match( /^mu:(.+)$/ ) ) )       return '⚡ MU-Plugin · ' + m[ 1 ];
-	if ( ( m = path.match( /^dropin:(.+)$/ ) ) )   return '🔌 Drop-in · ' + m[ 1 ];
-	if ( ( m = path.match( /^plugin:(.+)$/ ) ) )   return '🧩 Plugin · ' + m[ 1 ];
-	if ( path === 'core:wordpress' )              return '🌐 WordPress core';
+	if ( ( m = path.match( /^user:(.+)$/ ) ) )   return sprintf( /* translators: %s: user ID. */ __( '👤 Database · User #%s', 'loyal-security' ), m[ 1 ] );
+	if ( ( m = path.match( /^option:(.+)$/ ) ) ) return sprintf( /* translators: %s: option name. */ __( '⚙️ Database · Option “%s”', 'loyal-security' ), m[ 1 ] );
+	if ( ( m = path.match( /^post:(.+)$/ ) ) )   return sprintf( /* translators: %s: post ID. */ __( '📝 Database · Post #%s', 'loyal-security' ), m[ 1 ] );
+	if ( ( m = path.match( /^postmeta:(\d+):(.+)$/ ) ) ) return sprintf( /* translators: 1: post ID, 2: field name. */ __( '📝 Database · Post #%1$s field “%2$s”', 'loyal-security' ), m[ 1 ], m[ 2 ] );
+	if ( ( m = path.match( /^term:(.+)$/ ) ) )     return sprintf( /* translators: %s: term ID. */ __( '🏷️ Database · Term #%s description', 'loyal-security' ), m[ 1 ] );
+	if ( ( m = path.match( /^termmeta:(\d+):(.+)$/ ) ) ) return sprintf( /* translators: 1: term ID, 2: field name. */ __( '🏷️ Database · Term #%1$s field “%2$s”', 'loyal-security' ), m[ 1 ], m[ 2 ] );
+	if ( ( m = path.match( /^snippet:(.+)$/ ) ) )  return sprintf( /* translators: %s: snippet ID. */ __( '🧩 Database · Code snippet #%s', 'loyal-security' ), m[ 1 ] );
+	if ( ( m = path.match( /^theme:(.+)$/ ) ) )  return sprintf( /* translators: %s: theme name. */ __( '🎨 Theme · %s', 'loyal-security' ), m[ 1 ] );
+	if ( ( m = path.match( /^comment:(.+)$/ ) ) )  return sprintf( /* translators: %s: comment ID. */ __( '💬 Database · Comment #%s', 'loyal-security' ), m[ 1 ] );
+	if ( ( m = path.match( /^usermeta:(.+)$/ ) ) ) return sprintf( /* translators: %s: user meta key. */ __( '🗄️ Database · Usermeta %s', 'loyal-security' ), m[ 1 ] );
+	if ( ( m = path.match( /^mu:(.+)$/ ) ) )       return sprintf( /* translators: %s: must-use plugin file name. */ __( '⚡ MU-Plugin · %s', 'loyal-security' ), m[ 1 ] );
+	if ( ( m = path.match( /^dropin:(.+)$/ ) ) )   return sprintf( /* translators: %s: drop-in file name. */ __( '🔌 Drop-in · %s', 'loyal-security' ), m[ 1 ] );
+	if ( ( m = path.match( /^plugin:(.+)$/ ) ) )   return sprintf( /* translators: %s: plugin name. */ __( '🧩 Plugin · %s', 'loyal-security' ), m[ 1 ] );
+	if ( path === 'core:wordpress' )              return __( '🌐 WordPress core', 'loyal-security' );
 	return path; // already a (masked) file path
 }
 

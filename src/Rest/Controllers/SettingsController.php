@@ -129,6 +129,19 @@ class SettingsController extends AbstractController {
 	 *
 	 * @var array<string, string[]>
 	 */
+	/**
+	 * Bookkeeping the plugin maintains itself inside the settings option. The dashboard sends a
+	 * whole module back on save, these included, so a save must leave them as they are: writing
+	 * the browser's copy back once turned `auto_whitelist_ips` (IP => time) into a bare list of
+	 * times, losing every IP. `license_key` is set by the Pro plugin through its own endpoint.
+	 *
+	 * @var array<string, string[]>
+	 */
+	private const INTERNAL_KEYS = array(
+		'firewall'    => array( 'auto_whitelist_ips' ),
+		'threatintel' => array( 'feed_versions', 'patch_gap_notified', 'last_sync', 'license_key' ),
+	);
+
 	private const RETIRED_KEYS = array(
 		'firewall'      => array(
 			'cloudflare_token',
@@ -308,7 +321,7 @@ class SettingsController extends AbstractController {
 
 		// Only allow keys that already exist in the module's defaults (whitelist).
 		$known   = $settings->for_module( $module );
-		$retired = self::RETIRED_KEYS[ $module ] ?? array();
+		$retired = array_merge( self::RETIRED_KEYS[ $module ] ?? array(), self::INTERNAL_KEYS[ $module ] ?? array() );
 		$cleaned = array();
 		foreach ( $values as $key => $value ) {
 			if ( array_key_exists( $key, $known ) && ! in_array( $key, $retired, true ) ) {
@@ -347,7 +360,13 @@ class SettingsController extends AbstractController {
 			return (float) $value;
 		}
 		if ( is_array( $current ) ) {
-			return is_array( $value ) ? array_values( $value ) : array();
+			if ( ! is_array( $value ) ) {
+				return array();
+			}
+			// A list (IPs, paths, …) is re-indexed; a map (e.g. per-bot overrides keyed by id)
+			// keeps its keys, which array_values() used to throw away.
+			$is_list = array_keys( $value ) === range( 0, count( $value ) - 1 );
+			return ( $is_list || array() === $value ) ? array_values( $value ) : $value;
 		}
 		return is_scalar( $value ) ? (string) $value : '';
 	}

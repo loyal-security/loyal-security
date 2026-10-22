@@ -3,11 +3,25 @@
  */
 import { h, useState, useEffect, Fragment } from '../el.js';
 import { api } from '../api.js';
-import { Card, Button, Badge, Spinner, EmptyState, LoadError, Toggle, Modal } from './ui.js';
+import { Card, Button, Badge, Spinner, EmptyState, LoadError, Toggle, Modal, confirmAction } from './ui.js';
 import { eventTypeMeta } from '../events.js';
 import { useStore } from '../store.js';
 import { ConsentModal } from './ConsentModal.js';
 import { ProGate, useIsPro } from './ProGate.js';
+import { __, _n, _x, sprintf, interpolate } from '../i18n.js';
+
+/** Who created a ban (BanStore `source`). Unknown sources are shown as stored. */
+const BAN_SOURCE_LABELS = {
+	manual: __( 'Manual', 'loyal-security' ),
+	bruteforce: __( 'Brute-force protection', 'loyal-security' ),
+	ddos: __( 'DDoS protection', 'loyal-security' ),
+	imported: __( 'Imported', 'loyal-security' ),
+	// Sources the Pro plugin adds.
+	ip_reputation: __( 'IP reputation feed', 'loyal-security' ),
+	cloudflare: __( 'Cloudflare', 'loyal-security' ),
+	under_attack: __( 'Under Attack Mode', 'loyal-security' ),
+	ai_sentinel: __( 'Sentinel AI', 'loyal-security' ),
+};
 
 export function FirewallPanel() {
 	const store = useStore();
@@ -56,17 +70,17 @@ export function FirewallPanel() {
 
 	const BANS_PER_PAGE = 50;
 	const loadStats = () => api.get( '/firewall/stats' ).then( ( d ) => { setStats( d ); setStatsError( null ); } )
-		.catch( ( e ) => setStatsError( e.message || 'Failed to load firewall stats.' ) );
+		.catch( ( e ) => setStatsError( e.message || __( 'Failed to load firewall stats.', 'loyal-security' ) ) );
 	// Paginated: without passing offset/per_page the server capped at 50, so bans beyond the
 	// first page were invisible AND unremovable while the badge still reported the true total.
 	const loadBans = ( offset = bansOffset ) => api.get( '/firewall/bans', { per_page: BANS_PER_PAGE, offset } )
 		.then( ( d ) => { setBans( d ); setBansOffset( offset ); setBansError( null ); } )
-		.catch( ( e ) => setBansError( e.message || 'Failed to load active bans.' ) );
+		.catch( ( e ) => setBansError( e.message || __( 'Failed to load active bans.', 'loyal-security' ) ) );
 	// On failure, set the list to [] (not left null) so renderPatchList shows the empty state
 	// under the error banner instead of an eternal spinner.
-	const loadSuggestions = () => api.get( '/firewall/patch-suggestions' ).then( ( d ) => { setSuggestions( d.items || [] ); setPatchError( null ); } ).catch( ( e ) => { setSuggestions( [] ); setPatchError( e.message || 'Failed to load virtual patches.' ); } );
-	const loadVirtualPatches = () => api.get( '/firewall/virtual-patches' ).then( ( d ) => { setVirtualPatches( d.items || [] ); setPatchError( null ); } ).catch( ( e ) => { setVirtualPatches( [] ); setPatchError( e.message || 'Failed to load virtual patches.' ); } );
-	const loadBotRules = () => api.get( '/firewall/bot-rules' ).then( ( d ) => { setBotRules( d.items || [] ); setBotRulesError( null ); } ).catch( ( e ) => { setBotRules( [] ); setBotRulesError( e.message || 'Failed to load bot rules.' ); } );
+	const loadSuggestions = () => api.get( '/firewall/patch-suggestions' ).then( ( d ) => { setSuggestions( d.items || [] ); setPatchError( null ); } ).catch( ( e ) => { setSuggestions( [] ); setPatchError( e.message || __( 'Failed to load virtual patches.', 'loyal-security' ) ); } );
+	const loadVirtualPatches = () => api.get( '/firewall/virtual-patches' ).then( ( d ) => { setVirtualPatches( d.items || [] ); setPatchError( null ); } ).catch( ( e ) => { setVirtualPatches( [] ); setPatchError( e.message || __( 'Failed to load virtual patches.', 'loyal-security' ) ); } );
+	const loadBotRules = () => api.get( '/firewall/bot-rules' ).then( ( d ) => { setBotRules( d.items || [] ); setBotRulesError( null ); } ).catch( ( e ) => { setBotRules( [] ); setBotRulesError( e.message || __( 'Failed to load bot rules.', 'loyal-security' ) ); } );
 
 
 	useEffect( () => {
@@ -85,7 +99,7 @@ export function FirewallPanel() {
 			const res = await api.post( '/firewall/import/run', {} );
 			setImportResults( res.results || {} );
 			const totalImported = Object.values( res.results || {} ).reduce( ( sum, r ) => sum + ( r.imported || 0 ) + ( r.whitelisted || 0 ), 0 );
-			store.toast( totalImported > 0 ? `Imported ${ totalImported } IP entr${ 1 === totalImported ? 'y' : 'ies' }.` : 'Nothing new to import.', 'success' );
+			store.toast( totalImported > 0 ? sprintf( /* translators: %s: number of IP entries. */ _n( 'Imported %s IP entry.', 'Imported %s IP entries.', totalImported, 'loyal-security' ), totalImported ) : __( 'Nothing new to import.', 'loyal-security' ), 'success' );
 			loadBans();
 		} catch ( e ) {
 			store.toast( e.message, 'error' );
@@ -97,7 +111,7 @@ export function FirewallPanel() {
 	const addBotRule = async () => {
 		const signature = botForm.signature.trim();
 		if ( ! signature ) {
-			store.toast( 'Enter a user-agent signature to match.', 'warning' );
+			store.toast( __( 'Enter a user-agent signature to match.', 'loyal-security' ), 'warning' );
 			return;
 		}
 		setBotBusy( true );
@@ -108,7 +122,7 @@ export function FirewallPanel() {
 				trusted_suffix: botForm.trustedSuffix.trim(),
 				note: botForm.note.trim(),
 			} );
-			store.toast( 'Bot rule added.', 'success' );
+			store.toast( __( 'Bot rule added.', 'loyal-security' ), 'success' );
 			setBotForm( { signature: '', type: 'verified', trustedSuffix: '', note: '' } );
 			loadBotRules();
 		} catch ( e ) {
@@ -133,10 +147,10 @@ export function FirewallPanel() {
 	};
 
 	const removeBotRule = async ( rule ) => {
-		if ( ! window.confirm( 'Remove the bot rule for "' + rule.signature + '"?' ) ) return;
+		if ( ! await confirmAction( sprintf( /* translators: %s: bot signature (user-agent text). */ __( 'Remove the bot rule for "%s"?', 'loyal-security' ), rule.signature ) ) ) return;
 		try {
 			await api.post( '/firewall/bot-rules/delete', { id: rule.id } );
-			store.toast( 'Bot rule removed.', 'success' );
+			store.toast( __( 'Bot rule removed.', 'loyal-security' ), 'success' );
 			loadBotRules();
 		} catch ( e ) {
 			store.toast( e.message, 'error' );
@@ -150,7 +164,7 @@ export function FirewallPanel() {
 		setVirtualPatches( virtualPatches.map( ( r ) => ( r.id === rule.id ? { ...r, enabled } : r ) ) );
 		try {
 			await api.post( '/firewall/virtual-patches/toggle', { id: rule.id, enabled } );
-			store.toast( enabled ? 'Virtual patch enabled.' : 'Virtual patch disabled.', 'success' );
+			store.toast( enabled ? __( 'Virtual patch enabled.', 'loyal-security' ) : __( 'Virtual patch disabled.', 'loyal-security' ), 'success' );
 		} catch ( e ) {
 			setVirtualPatches( prev );
 			store.toast( e.message, 'error' );
@@ -160,13 +174,13 @@ export function FirewallPanel() {
 	};
 
 	const deleteVirtualPatch = async ( rule ) => {
-		if ( ! window.confirm( 'Remove this virtual patch permanently? This cannot be undone.' ) ) {
+		if ( ! await confirmAction( __( 'Remove this virtual patch permanently? This cannot be undone.', 'loyal-security' ) ) ) {
 			return;
 		}
 		setPatchBusy( 'vp-delete:' + rule.id );
 		try {
 			await api.post( '/firewall/virtual-patches/delete', { id: rule.id } );
-			store.toast( 'Virtual patch removed.', 'success' );
+			store.toast( __( 'Virtual patch removed.', 'loyal-security' ), 'success' );
 			loadVirtualPatches();
 		} catch ( e ) {
 			store.toast( e.message, 'error' );
@@ -187,16 +201,15 @@ export function FirewallPanel() {
 				// LicenseKit's actual response body (e.g. a Zod validation message) — shown
 				// so a rejection is diagnosable from the browser, no server log access needed.
 				store.toast(
-					'Virtual patch applied locally, but cloud submission failed: ' + res.cloud_error
-						+ ( res.cloud_error_body ? ' — ' + res.cloud_error_body : '' ),
+					sprintf( /* translators: %s: error message from the cloud service. */ __( 'Virtual patch applied locally, but cloud submission failed: %s', 'loyal-security' ), res.cloud_error + ( res.cloud_error_body ? ' — ' + res.cloud_error_body : '' ) ),
 					'warning'
 				);
 			} else {
 				store.toast(
-					action === 'reject' ? 'Suggestion dismissed.'
-						: action === 'submit_cloud' ? 'Submitted to cloud for review.'
-						: res.patch_status === 'submitted' ? 'Virtual patch applied and submitted to cloud — live now.'
-						: 'Virtual patch applied — live now.',
+					action === 'reject' ? __( 'Suggestion dismissed.', 'loyal-security' )
+						: action === 'submit_cloud' ? __( 'Submitted to cloud for review.', 'loyal-security' )
+						: res.patch_status === 'submitted' ? __( 'Virtual patch applied and submitted to cloud — live now.', 'loyal-security' )
+						: __( 'Virtual patch applied — live now.', 'loyal-security' ),
 					'success'
 				);
 			}
@@ -230,13 +243,13 @@ export function FirewallPanel() {
 
 	const addBan = async () => {
 		if ( ! form.ip ) {
-			store.toast( 'Enter an IP or CIDR range.', 'warning' );
+			store.toast( __( 'Enter an IP or CIDR range.', 'loyal-security' ), 'warning' );
 			return;
 		}
 		setBusy( true );
 		try {
 			await api.post( '/firewall/bans', form );
-			store.toast( 'Ban added.', 'success' );
+			store.toast( __( 'Ban added.', 'loyal-security' ), 'success' );
 			setForm( { ip: '', reason: '', type: 'temporary', ttl: 3600 } );
 			loadBans();
 		} catch ( e ) {
@@ -249,7 +262,7 @@ export function FirewallPanel() {
 	const removeBan = async ( ip ) => {
 		try {
 			await api.post( '/firewall/bans/delete', { ip } );
-			store.toast( 'Ban removed.', 'success' );
+			store.toast( __( 'Ban removed.', 'loyal-security' ), 'success' );
 			loadBans();
 		} catch ( e ) {
 			store.toast( e.message, 'error' );
@@ -270,25 +283,27 @@ export function FirewallPanel() {
 		/* ---- Migrate from another security plugin (only shown if one is detected) ------- */
 		importSources && Object.values( importSources ).some( ( s ) => s.detected ) && ! importResults && h(
 			Card,
-			{ title: '📦 Switching from another security plugin?' },
+			{ title: __( '📦 Switching from another security plugin?', 'loyal-security' ) },
 			h( 'p', { style: { marginTop: 0 } },
-				'Found IP allow/block list data from: ',
-				h( 'strong', null, Object.values( importSources ).filter( ( s ) => s.detected ).map( ( s ) => s.name ).join( ', ' ) ),
-				'. Import it here instead of retyping it by hand — nothing already in your lists is changed or removed.'
+				interpolate(
+					/* translators: <sources /> is the list of security plugins found, e.g. Wordfence. */
+					__( 'Found IP allow/block list data from: <sources />. Import it here instead of retyping it by hand — nothing already in your lists is changed or removed.', 'loyal-security' ),
+					{ sources: h( 'strong', null, Object.values( importSources ).filter( ( s ) => s.detected ).map( ( s ) => s.name ).join( ', ' ) ) }
+				)
 			),
-			h( Button, { variant: 'primary', disabled: importBusy, onClick: runCompetitorImport }, importBusy ? 'Importing…' : 'Import IP lists' )
+			h( Button, { variant: 'primary', disabled: importBusy, onClick: runCompetitorImport }, importBusy ? __( 'Importing…', 'loyal-security' ) : __( 'Import IP lists', 'loyal-security' ) )
 		),
 		importResults && h(
 			Card,
-			{ title: '📦 Import results' },
+			{ title: __( '📦 Import results', 'loyal-security' ) },
 			h( 'table', { className: 'ts-table' },
-				h( 'thead', null, h( 'tr', null, h( 'th', null, 'Source' ), h( 'th', null, 'Found' ), h( 'th', null, 'Blocked imported' ), h( 'th', null, 'Whitelisted' ) ) ),
+				h( 'thead', null, h( 'tr', null, h( 'th', null, __( 'Source', 'loyal-security' ) ), h( 'th', null, __( 'Found', 'loyal-security' ) ), h( 'th', null, __( 'Blocked imported', 'loyal-security' ) ), h( 'th', null, __( 'Whitelisted', 'loyal-security' ) ) ) ),
 				h( 'tbody', null, Object.keys( importResults ).map( ( slug ) => {
 					const r = importResults[ slug ];
 					const name = ( importSources && importSources[ slug ] && importSources[ slug ].name ) || slug;
 					return h( 'tr', { key: slug },
 						h( 'td', null, name ),
-						h( 'td', null, r.error ? h( Badge, { tone: 'danger' }, 'Error' ) : r.found ),
+						h( 'td', null, r.error ? h( Badge, { tone: 'danger' }, __( 'Error', 'loyal-security' ) ) : r.found ),
 						h( 'td', null, r.imported || 0 ),
 						h( 'td', null, r.whitelisted || 0 )
 					);
@@ -299,61 +314,68 @@ export function FirewallPanel() {
 		h(
 			Card,
 			{
-				title: '🏷️ Trust Badge',
+				title: __( '🏷️ Trust Badge', 'loyal-security' ),
 				actions: settings !== null && h( Toggle, {
 					checked: trustBadgeEnabled,
 					onChange: ( v ) => toggleSetting( 'trust_badge_enabled', v ),
-					label: trustBadgeEnabled ? 'Enabled' : 'Disabled',
+					label: trustBadgeEnabled ? __( 'Enabled', 'loyal-security' ) : __( 'Disabled', 'loyal-security' ),
 				} ),
 			},
 			h( 'p', { style: { marginTop: 0 } },
-				'Show visitors this site is actively protected, with a real, live 30-day attack count. Costs nothing, and every site that displays it is a bit of free word-of-mouth for the plugin.'
+				__( 'Show visitors this site is actively protected, with a real, live 30-day attack count. Costs nothing, and every site that displays it is a bit of free word-of-mouth for the plugin.', 'loyal-security' )
 			),
 			! trustBadgeEnabled && h( 'p', { className: 'ts-hint', style: { marginTop: 0 } },
-				'Off by default. Once enabled it appears on its own as a floating badge — like a cookie notice — no shortcode needed.'
+				__( 'Off by default. Once enabled it appears on its own as a floating badge — like a cookie notice — no shortcode needed.', 'loyal-security' )
 			),
 			trustBadgeEnabled && h( Fragment, null,
 				settingRow(
-					'Show as floating badge',
-					'Appears automatically in the corner of every public page. Turn this off to place it yourself instead, using the shortcode below.',
+					__( 'Show as floating badge', 'loyal-security' ),
+					__( 'Appears automatically in the corner of every public page. Turn this off to place it yourself instead, using the shortcode below.', 'loyal-security' ),
 					trustBadgeFloating,
 					( v ) => toggleSetting( 'trust_badge_floating', v )
 				),
 				trustBadgeFloating && h( 'div', { style: { display: 'flex', gap: '16px', flexWrap: 'wrap', marginTop: '4px' } },
-					field( 'Position', h( 'select', {
+					field( __( 'Position', 'loyal-security' ), h( 'select', {
 						id: 'ts-badge-position', name: 'trust_badge_position', value: trustBadgePosition,
 						onChange: ( e ) => toggleSetting( 'trust_badge_position', e.target.value ),
 					},
-						h( 'option', { value: 'bottom-right' }, 'Bottom right' ),
-						h( 'option', { value: 'bottom-left' }, 'Bottom left' )
+						h( 'option', { value: 'bottom-right' }, __( 'Bottom right', 'loyal-security' ) ),
+						h( 'option', { value: 'bottom-left' }, __( 'Bottom left', 'loyal-security' ) )
 					), 'ts-badge-position' ),
-					field( 'Appearance', h( 'select', {
+					field( __( 'Appearance', 'loyal-security' ), h( 'select', {
 						id: 'ts-badge-style', name: 'trust_badge_style', value: trustBadgeStyle,
 						onChange: ( e ) => toggleSetting( 'trust_badge_style', e.target.value ),
 					},
-						h( 'option', { value: 'dark' }, 'Dark' ),
-						h( 'option', { value: 'light' }, 'Light' )
+						h( 'option', { value: 'dark' }, __( 'Dark', 'loyal-security' ) ),
+						h( 'option', { value: 'light' }, __( 'Light', 'loyal-security' ) )
 					), 'ts-badge-style' )
 				)
 			),
 			h( 'p', { className: 'ts-hint', style: { marginTop: '14px', marginBottom: '4px' } },
 				trustBadgeEnabled && trustBadgeFloating
-					? 'Want it in a specific spot instead of floating? Place it yourself with this shortcode:'
-					: 'Place it yourself with this shortcode:'
+					? __( 'Want it in a specific spot instead of floating? Place it yourself with this shortcode:', 'loyal-security' )
+					: __( 'Place it yourself with this shortcode:', 'loyal-security' )
 			),
 			h( 'div', { style: { display: 'flex', gap: '8px', alignItems: 'center', opacity: trustBadgeEnabled ? 1 : 0.5 } },
 				h( 'code', { style: { flex: '1 1 auto', background: 'var(--ts-bg)', padding: '8px 10px', borderRadius: '6px', fontSize: '13px' } }, '[loyal_security_badge]' ),
 				h( Button, {
 					variant: 'ghost',
 					onClick: () => {
-						try { navigator.clipboard.writeText( '[loyal_security_badge]' ); store.toast( 'Shortcode copied.', 'success' ); }
-						catch ( e ) { store.toast( 'Copy failed — select the text manually.', 'error' ); }
+						const failed = () => store.toast( __( 'Copy failed — select the text manually.', 'loyal-security' ), 'error' );
+						try {
+							navigator.clipboard.writeText( '[loyal_security_badge]' )
+								.then( () => store.toast( __( 'Shortcode copied.', 'loyal-security' ), 'success' ) )
+								.catch( failed );
+						} catch ( e ) { failed(); }
 					},
-				}, 'Copy' )
+				}, __( 'Copy', 'loyal-security' ) )
 			),
 			h( 'p', { className: 'ts-hint', style: { marginBottom: 0 } },
-				'Paste it into any widget, page, or post. Add ', h( 'code', null, 'style="light"' ), ' for a light-background version: ',
-				h( 'code', null, '[loyal_security_badge style="light"]' )
+				interpolate(
+					/* translators: <attr /> is style="light"; <shortcode /> is the full shortcode. Both stay in English. */
+					__( 'Paste it into any widget, page, or post. Add <attr /> for a light-background version: <shortcode />', 'loyal-security' ),
+					{ attr: h( 'code', null, 'style="light"' ), shortcode: h( 'code', null, '[loyal_security_badge style="light"]' ) }
+				)
 			)
 		),
 
@@ -361,70 +383,70 @@ export function FirewallPanel() {
 		h(
 			Card,
 			{
-				title: '🔥 Web Application Firewall',
+				title: __( '🔥 Web Application Firewall', 'loyal-security' ),
 				actions: settings !== null && h(
 					Toggle,
 					{
 						checked: firewallEnabled,
 						onChange: ( v ) => toggleSetting( 'enabled', v ),
-						label: firewallEnabled ? 'Active' : 'Disabled',
+						label: firewallEnabled ? __( 'Active', 'loyal-security' ) : __( 'Disabled', 'loyal-security' ),
 					}
 				),
 			},
 			h( 'p', null,
 				firewallEnabled
-					? 'The firewall is actively protecting your site. Toggle off to temporarily disable all WAF checks.'
-					: h( 'strong', { style: { color: '#dc2626' } }, '⚠️ Firewall is disabled. Your site is not protected by the Loyal Security firewall.' )
+					? __( 'The firewall is actively protecting your site. Toggle off to temporarily disable all WAF checks.', 'loyal-security' )
+					: h( 'strong', { style: { color: '#dc2626' } }, __( '⚠️ Firewall is disabled. Your site is not protected by the Loyal Security firewall.', 'loyal-security' ) )
 			)
 		),
 
 		h(
 			Card,
 			{
-				title: '🔐 Login Protection & Access Rules',
-				actions: h( Button, { variant: 'primary', onClick: () => setLoginProtectionModalOpen( true ) }, 'Manage' ),
+				title: __( '🔐 Login Protection & Access Rules', 'loyal-security' ),
+				actions: h( Button, { variant: 'primary', onClick: () => setLoginProtectionModalOpen( true ) }, __( 'Manage', 'loyal-security' ) ),
 			},
 			h( 'p', { className: 'ts-hint', style: { marginTop: 0 } },
-				'Audit mode, admin bypass rules, and brute-force lockout thresholds for the login form.'
+				__( 'Audit mode, admin bypass rules, and brute-force lockout thresholds for the login form.', 'loyal-security' )
 			),
 			settings && h( 'div', { style: { display: 'flex', gap: '10px', flexWrap: 'wrap' } },
-				h( Badge, { tone: settings.detection_only ? 'warning' : 'success' }, settings.detection_only ? 'Audit mode: On' : 'Blocking: Active' ),
-				h( Badge, { tone: 'neutral' }, 'Lockout after ' + ( settings.bruteforce_max ?? 5 ) + ' attempts' ),
-				h( Badge, { tone: settings.bruteforce_escalation_enabled !== false ? 'success' : 'neutral' }, 'Escalating lockouts: ' + ( settings.bruteforce_escalation_enabled !== false ? 'On' : 'Off' ) )
+				h( Badge, { tone: settings.detection_only ? 'warning' : 'success' }, settings.detection_only ? __( 'Audit mode: On', 'loyal-security' ) : __( 'Blocking: Active', 'loyal-security' ) ),
+				h( Badge, { tone: 'neutral' }, sprintf( /* translators: %s: number of failed attempts. */ _n( 'Lockout after %s attempt', 'Lockout after %s attempts', settings.bruteforce_max ?? 5, 'loyal-security' ), settings.bruteforce_max ?? 5 ) ),
+				h( Badge, { tone: settings.bruteforce_escalation_enabled !== false ? 'success' : 'neutral' }, settings.bruteforce_escalation_enabled !== false ? __( 'Escalating lockouts: On', 'loyal-security' ) : __( 'Escalating lockouts: Off', 'loyal-security' ) )
 			)
 		),
 
 		h( Modal, {
 			open: loginProtectionModalOpen,
 			onClose: () => setLoginProtectionModalOpen( false ),
-			title: 'Login Protection & Access Rules',
+			title: __( 'Login Protection & Access Rules', 'loyal-security' ),
 			icon: '🔐',
 			size: 'lg',
 		},
 
 		h(
 			Card,
-			{ title: 'Protection mode' },
+			{ title: __( 'Protection mode', 'loyal-security' ) },
 			settings === null
 				? h( Spinner, null )
 				: h(
 					Fragment,
 					null,
 					settingRow(
-						'Audit mode (log-only)',
-						'Detects and logs attacks but never blocks them. Use this for a few days to confirm no false positives before enabling full protection.',
+						__( 'Audit mode (log-only)', 'loyal-security' ),
+						__( 'Detects and logs attacks but never blocks them. Use this for a few days to confirm no false positives before enabling full protection.', 'loyal-security' ),
 						!! settings.detection_only,
 						( v ) => toggleSetting( 'detection_only', v )
 					),
 					settingRow(
-						'Auto-whitelist admin IPs on login',
-						'Adds your IP to the bypass list the moment you log in as an administrator, preventing accidental self-lockout from DDoS burst or rate-limit bans.',
+						__( 'Auto-whitelist admin IPs on login', 'loyal-security' ),
+						__( 'Adds your IP to the bypass list the moment you log in as an administrator, preventing accidental self-lockout from DDoS burst or rate-limit bans.', 'loyal-security' ),
 						settings.auto_whitelist_admins !== false,
 						( v ) => toggleSetting( 'auto_whitelist_admins', v )
 					),
 					settingRow(
-						'Skip heuristic checks for logged-in admins',
-						'Bypasses bot, geo, rate-limit, and signature checks for users with admin rights. Active IP bans still apply.',
+						__( 'Skip heuristic checks for logged-in admins', 'loyal-security' ),
+						__( 'Bypasses bot, geo, rate-limit, and signature checks for users with admin rights. Active IP bans still apply.', 'loyal-security' ),
 						settings.whitelist_admins !== false,
 						( v ) => toggleSetting( 'whitelist_admins', v )
 					)
@@ -433,7 +455,7 @@ export function FirewallPanel() {
 
 		h(
 			Card,
-			{ title: '🔐 Login Protection' },
+			{ title: __( '🔐 Login Protection', 'loyal-security' ) },
 			settings === null
 				? h( Spinner, null )
 				: h(
@@ -441,30 +463,30 @@ export function FirewallPanel() {
 					null,
 					h( NumberRow, {
 						id: 'firewall.bruteforce_max',
-						label: 'Failed attempts before lockout',
-						hint: 'How many failed logins from one IP within the window below trigger a lockout.',
+						label: __( 'Failed attempts before lockout', 'loyal-security' ),
+						hint: __( 'How many failed logins from one IP within the window below trigger a lockout.', 'loyal-security' ),
 						value: settings.bruteforce_max ?? 5,
 						onCommit: ( v ) => toggleSetting( 'bruteforce_max', v ),
 					} ),
 					h( NumberRow, {
 						id: 'firewall.bruteforce_window',
-						label: 'Window',
-						hint: 'How far back failed attempts are counted toward the threshold above.',
+						label: __( 'Window', 'loyal-security' ),
+						hint: __( 'How far back failed attempts are counted toward the threshold above.', 'loyal-security' ),
 						value: settings.bruteforce_window ?? 600,
-						suffix: 'seconds',
+						suffix: __( 'seconds', 'loyal-security' ),
 						onCommit: ( v ) => toggleSetting( 'bruteforce_window', v ),
 					} ),
 					h( NumberRow, {
 						id: 'firewall.bruteforce_lockout',
-						label: 'Base lockout',
-						hint: 'How long a first-time lockout lasts. Repeat offenders get progressively longer bans below.',
+						label: __( 'Base lockout', 'loyal-security' ),
+						hint: __( 'How long a first-time lockout lasts. Repeat offenders get progressively longer bans below.', 'loyal-security' ),
 						value: settings.bruteforce_lockout ?? 1800,
-						suffix: 'seconds',
+						suffix: __( 'seconds', 'loyal-security' ),
 						onCommit: ( v ) => toggleSetting( 'bruteforce_lockout', v ),
 					} ),
 					settingRow(
-						'Escalating lockouts for repeat offenders',
-						'Each time the same IP earns another lockout within the escalation window, the ban duration multiplies instead of staying flat.',
+						__( 'Escalating lockouts for repeat offenders', 'loyal-security' ),
+						__( 'Each time the same IP earns another lockout within the escalation window, the ban duration multiplies instead of staying flat.', 'loyal-security' ),
 						settings.bruteforce_escalation_enabled !== false,
 						( v ) => toggleSetting( 'bruteforce_escalation_enabled', v )
 					),
@@ -473,26 +495,26 @@ export function FirewallPanel() {
 						null,
 						h( NumberRow, {
 							id: 'firewall.bruteforce_escalation_multiplier',
-							label: 'Escalation multiplier',
-							hint: 'Each repeat lockout is this many times longer than the last, up to the cap below.',
+							label: __( 'Escalation multiplier', 'loyal-security' ),
+							hint: __( 'Each repeat lockout is this many times longer than the last, up to the cap below.', 'loyal-security' ),
 							value: settings.bruteforce_escalation_multiplier ?? 2,
 							suffix: '×',
 							onCommit: ( v ) => toggleSetting( 'bruteforce_escalation_multiplier', v ),
 						} ),
 						h( NumberRow, {
 							id: 'firewall.bruteforce_escalation_cap',
-							label: 'Maximum lockout',
-							hint: 'Escalation never pushes a temporary lockout past this length.',
+							label: __( 'Maximum lockout', 'loyal-security' ),
+							hint: __( 'Escalation never pushes a temporary lockout past this length.', 'loyal-security' ),
 							value: settings.bruteforce_escalation_cap ?? 86400,
-							suffix: 'seconds',
+							suffix: __( 'seconds', 'loyal-security' ),
 							onCommit: ( v ) => toggleSetting( 'bruteforce_escalation_cap', v ),
 						} ),
 						h( NumberRow, {
 							id: 'firewall.bruteforce_escalation_window',
-							label: 'Escalation memory',
-							hint: 'How far back past lockouts still count as repeat offenses. Older lockouts age out and stop escalating the next one.',
+							label: __( 'Escalation memory', 'loyal-security' ),
+							hint: __( 'How far back past lockouts still count as repeat offenses. Older lockouts age out and stop escalating the next one.', 'loyal-security' ),
 							value: settings.bruteforce_escalation_window ?? 604800,
-							suffix: 'seconds',
+							suffix: __( 'seconds', 'loyal-security' ),
 							onCommit: ( v ) => toggleSetting( 'bruteforce_escalation_window', v ),
 						} )
 					)
@@ -503,51 +525,58 @@ export function FirewallPanel() {
 		h(
 			Card,
 			{
-				title: '🤖 Bot Management',
-				actions: h( Button, { variant: 'primary', onClick: () => setBotModalOpen( true ) }, 'Manage bot rules' ),
+				title: __( '🤖 Bot Management', 'loyal-security' ),
+				actions: h( Button, { variant: 'primary', onClick: () => setBotModalOpen( true ) }, __( 'Manage bot rules', 'loyal-security' ) ),
 			},
 			h( 'p', { className: 'ts-hint', style: { marginTop: 0 } },
-				'Trusted crawlers, blocked signatures, the verified-bot rate tier and faceted-search abuse protection, all in one place.'
+				__( 'Trusted crawlers, blocked signatures, the verified-bot rate tier and faceted-search abuse protection, all in one place.', 'loyal-security' )
 			),
 			h( 'div', { style: { display: 'flex', gap: '10px', flexWrap: 'wrap' } },
-				h( Badge, { tone: 'success' }, botTrustedCount + ' trusted' ),
-				h( Badge, { tone: botBlockedCount ? 'danger' : 'neutral' }, botBlockedCount + ' blocked' ),
-				null !== botFacetedOn && h( Badge, { tone: botFacetedOn ? 'success' : 'neutral' }, 'Faceted-search: ' + ( botFacetedOn ? 'On' : 'Off' ) )
+				h( Badge, { tone: 'success' }, sprintf( /* translators: %s: number of trusted bots. */ __( '%s trusted', 'loyal-security' ), botTrustedCount ) ),
+				h( Badge, { tone: botBlockedCount ? 'danger' : 'neutral' }, sprintf( /* translators: %s: number of blocked bots. */ __( '%s blocked', 'loyal-security' ), botBlockedCount ) ),
+				null !== botFacetedOn && h( Badge, { tone: botFacetedOn ? 'success' : 'neutral' }, botFacetedOn ? __( 'Faceted-search: On', 'loyal-security' ) : __( 'Faceted-search: Off', 'loyal-security' ) )
 			),
 			botBlocks7dCount > 0 && h( 'p', { className: 'ts-hint', style: { marginTop: '12px', marginBottom: 0 } },
-				'This site blocked ', h( 'strong', null, botBlocks7dCount ), ' bot request' + ( 1 === botBlocks7dCount ? '' : 's' ) + ' in the last 7 days.'
+				interpolate(
+					sprintf(
+						/* translators: %s: number of blocked bot requests. */
+						_n( 'This site blocked <strong>%s</strong> bot request in the last 7 days.', 'This site blocked <strong>%s</strong> bot requests in the last 7 days.', botBlocks7dCount, 'loyal-security' ),
+						botBlocks7dCount
+					),
+					{ strong: h( 'strong' ) }
+				)
 			)
 		),
 
 		h( Modal, {
 			open: botModalOpen,
 			onClose: () => setBotModalOpen( false ),
-			title: 'Bot Management',
+			title: __( 'Bot Management', 'loyal-security' ),
 			icon: '🤖',
 			size: 'lg',
 		},
 		h( ProGate, {
 			feature: 'firewall.cloudflare',
-			title: 'Cloudflare Edge Sync',
+			title: __( 'Cloudflare Edge Sync', 'loyal-security' ),
 			bullets: [
-				'Push blocked bot signatures to Cloudflare Custom Rules — rejected at the edge, before they reach your server.',
-				'Works alongside the origin firewall below; your own Cloudflare dashboard rules are never touched.',
+				__( 'Push blocked bot signatures to Cloudflare Custom Rules — rejected at the edge, before they reach your server.', 'loyal-security' ),
+				__( 'Works alongside the origin firewall below; your own Cloudflare dashboard rules are never touched.', 'loyal-security' ),
 			],
 		} ),
 		h(
 			Card,
-			{ title: '🤖 Verified Bots' },
+			{ title: __( '🤖 Verified Bots', 'loyal-security' ) },
 			settings === null
 				? h( Spinner, null )
 				: h(
 					Fragment,
 					null,
 					h( 'p', { className: 'ts-hint', style: { marginTop: 0 } },
-						'A request claiming to be Googlebot, Bingbot, or another known crawler is checked with forward-confirmed reverse DNS — never live, in the request path; verification runs in the background and a claim is treated as an ordinary visitor until confirmed. A verified bot gets the more generous rate tier below instead of the everyday visitor limit.'
+						__( 'A request claiming to be Googlebot, Bingbot, or another known crawler is checked with forward-confirmed reverse DNS — never live, in the request path; verification runs in the background and a claim is treated as an ordinary visitor until confirmed. A verified bot gets the more generous rate tier below instead of the everyday visitor limit.', 'loyal-security' )
 					),
 					settingRow(
-						'Enable verified-bot rate tier',
-						'When off, known-bot user agents are still never blocked outright (see the bad-agent list above), they just get no rate-limit concession.',
+						__( 'Enable verified-bot rate tier', 'loyal-security' ),
+						__( 'When off, known-bot user agents are still never blocked outright (see the bot list below), they just get no rate-limit concession.', 'loyal-security' ),
 						settings.bot_verify_enabled !== false,
 						( v ) => toggleSetting( 'bot_verify_enabled', v )
 					),
@@ -556,26 +585,26 @@ export function FirewallPanel() {
 						null,
 						h( NumberRow, {
 							id: 'firewall.bot_verify_requests',
-							label: 'Verified-bot request limit',
-							hint: 'Requests allowed per window for a confirmed bot — separate from, and typically higher than, the everyday visitor limit.',
+							label: __( 'Verified-bot request limit', 'loyal-security' ),
+							hint: __( 'Requests allowed per window for a confirmed bot — separate from, and typically higher than, the everyday visitor limit.', 'loyal-security' ),
 							value: settings.bot_verify_requests ?? 600,
-							suffix: 'requests',
+							suffix: __( 'requests', 'loyal-security' ),
 							onCommit: ( v ) => toggleSetting( 'bot_verify_requests', v ),
 						} ),
 						h( NumberRow, {
 							id: 'firewall.bot_verify_window',
-							label: 'Window',
-							hint: 'The time window the request limit above applies over.',
+							label: __( 'Window', 'loyal-security' ),
+							hint: __( 'The time window the request limit above applies over.', 'loyal-security' ),
 							value: settings.bot_verify_window ?? 60,
-							suffix: 'seconds',
+							suffix: __( 'seconds', 'loyal-security' ),
 							onCommit: ( v ) => toggleSetting( 'bot_verify_window', v ),
 						} ),
 						h( NumberRow, {
 							id: 'firewall.bot_verify_ttl_days',
-							label: 'Re-verify after',
-							hint: 'How long a verified verdict is trusted before that IP is checked again.',
+							label: __( 'Re-verify after', 'loyal-security' ),
+							hint: __( 'How long a verified verdict is trusted before that IP is checked again.', 'loyal-security' ),
 							value: settings.bot_verify_ttl_days ?? 30,
-							suffix: 'days',
+							suffix: __( 'days', 'loyal-security' ),
 							onCommit: ( v ) => toggleSetting( 'bot_verify_ttl_days', v ),
 						} )
 					)
@@ -584,24 +613,24 @@ export function FirewallPanel() {
 
 		h(
 			Card,
-			{ title: '🚫 Blocked Bot Groups' },
+			{ title: __( '🚫 Blocked Bot Groups', 'loyal-security' ) },
 			settings === null
 				? h( Spinner, null )
 				: h(
 					Fragment,
 					null,
 					h( 'p', { className: 'ts-hint', style: { marginTop: 0 } },
-						'Vulnerability scanners and attack tools (sqlmap, Nikto, WPScan and similar) are always blocked. The two groups below are off by default because legitimate services use them.'
+						__( 'Vulnerability scanners and attack tools (sqlmap, Nikto, WPScan and similar) are always blocked. The two groups below are off by default because legitimate services use them.', 'loyal-security' )
 					),
 					settingRow(
-						'Block generic HTTP clients (curl, python-requests, Go)',
-						'Payment webhooks, shipping and accounting integrations, uptime checks and server cron jobs often use these clients. Turn this on only if nothing on your site receives such calls.',
+						__( 'Block generic HTTP clients (curl, python-requests, Go)', 'loyal-security' ),
+						__( 'Payment webhooks, shipping and accounting integrations, uptime checks and server cron jobs often use these clients. Turn this on only if nothing on your site receives such calls.', 'loyal-security' ),
 						!! settings.block_http_clients,
 						( v ) => toggleSetting( 'block_http_clients', v )
 					),
 					settingRow(
-						'Block SEO crawlers (Ahrefs, Semrush, Majestic, Moz, Petal)',
-						'These crawlers can be heavy, but SEO tools you use on your own site rely on them, and Petal is a search engine.',
+						__( 'Block SEO crawlers (Ahrefs, Semrush, Majestic, Moz, Petal)', 'loyal-security' ),
+						__( 'These crawlers can be heavy, but SEO tools you use on your own site rely on them, and Petal is a search engine.', 'loyal-security' ),
 						!! settings.block_seo_crawlers,
 						( v ) => toggleSetting( 'block_seo_crawlers', v )
 					)
@@ -610,61 +639,61 @@ export function FirewallPanel() {
 
 		h(
 			Card,
-			{ title: '📋 Bot Rules', actions: botRules ? h( Badge, { tone: 'neutral' }, botRules.length ) : null },
+			{ title: __( '📋 Bot Rules', 'loyal-security' ), actions: botRules ? h( Badge, { tone: 'neutral' }, botRules.length ) : null },
 			h( 'p', { className: 'ts-hint', style: { marginTop: 0 } },
-				'Every trusted crawler and every bot you have blocked or added by hand, in one list. Builtin entries can be disabled but not removed; anything you add here can be fully removed.'
+				__( 'Every trusted crawler and every bot you have blocked or added by hand, in one list. Built-in entries can be disabled but not removed; anything you add here can be fully removed.', 'loyal-security' )
 			),
 			h( 'div', { className: 'ts-banform' },
-				field( 'Signature (UA substring)', h( 'input', {
+				field( __( 'Signature (UA substring)', 'loyal-security' ), h( 'input', {
 					id: 'ts-bot-signature', name: 'bot_signature', type: 'text',
-					value: botForm.signature, placeholder: 'e.g. mycustombot',
+					value: botForm.signature, placeholder: __( 'e.g. mycustombot', 'loyal-security' ),
 					onChange: ( e ) => setBotForm( { ...botForm, signature: e.target.value } ),
 				} ), 'ts-bot-signature' ),
-				field( 'Type', h( 'select', {
+				field( __( 'Type', 'loyal-security' ), h( 'select', {
 					id: 'ts-bot-type', name: 'bot_type', value: botForm.type,
 					onChange: ( e ) => setBotForm( { ...botForm, type: e.target.value } ),
 				},
-					h( 'option', { value: 'verified' }, 'Verified / trusted' ),
-					h( 'option', { value: 'blocked' }, 'Blocked' )
+					h( 'option', { value: 'verified' }, __( 'Verified / trusted', 'loyal-security' ) ),
+					h( 'option', { value: 'blocked' }, __( 'Blocked', 'loyal-security' ) )
 				), 'ts-bot-type' ),
 				'verified' === botForm.type && field(
-					'Trusted DNS suffix (optional)',
+					__( 'Trusted DNS suffix (optional)', 'loyal-security' ),
 					h( 'input', {
 						id: 'ts-bot-suffix', name: 'bot_trusted_suffix', type: 'text',
-						value: botForm.trustedSuffix, placeholder: 'e.g. googlebot.com',
+						value: botForm.trustedSuffix, placeholder: __( 'e.g. googlebot.com', 'loyal-security' ),
 						onChange: ( e ) => setBotForm( { ...botForm, trustedSuffix: e.target.value } ),
 					} ),
 					'ts-bot-suffix'
 				),
 				'verified' === botForm.type && h( 'p', { className: 'ts-hint', style: { marginTop: '-8px' } },
-					'Without a suffix this bot is still always trusted (never blocked), it just never earns the verified-bot rate tier above, since nothing confirms the claim. With one, a matching IP is forward-confirmed by reverse DNS the same way Googlebot/Bingbot are.'
+					__( 'Without a suffix this bot is still always trusted (never blocked), it just never earns the verified-bot rate tier above, since nothing confirms the claim. With one, a matching IP is forward-confirmed by reverse DNS the same way Googlebot/Bingbot are.', 'loyal-security' )
 				),
-				field( 'Note (optional)', h( 'input', {
+				field( __( 'Note (optional)', 'loyal-security' ), h( 'input', {
 					id: 'ts-bot-note', name: 'bot_note', type: 'text',
-					value: botForm.note, placeholder: 'Why you added this',
+					value: botForm.note, placeholder: __( 'Why you added this', 'loyal-security' ),
 					onChange: ( e ) => setBotForm( { ...botForm, note: e.target.value } ),
 				} ), 'ts-bot-note' ),
-				h( Button, { variant: 'primary', disabled: botBusy, onClick: addBotRule }, botBusy ? 'Adding…' : 'Add bot rule' )
+				h( Button, { variant: 'primary', disabled: botBusy, onClick: addBotRule }, botBusy ? __( 'Adding…', 'loyal-security' ) : __( 'Add bot rule', 'loyal-security' ) )
 			)
 		),
 
 		h(
 			Card,
-			{ title: 'All Bot Rules' },
+			{ title: __( 'All Bot Rules', 'loyal-security' ) },
 			! botRules
 				? ( botRulesError ? h( LoadError, { message: botRulesError, onRetry: loadBotRules } ) : h( Spinner, null ) )
 				: ( botRules.length
 					? h( 'div', { className: 'ts-table-wrap' }, h( 'table', { className: 'ts-table' },
 							h( 'thead', null, h( 'tr', null,
-								h( 'th', null, 'Signature' ), h( 'th', null, 'Type' ), h( 'th', null, 'Origin' ),
-								h( 'th', null, 'Trusted suffix' ), h( 'th', null, 'Rate limit' ), h( 'th', null, 'Note' ),
-								h( 'th', null, 'Enabled' ), h( 'th', null, '' )
+								h( 'th', null, __( 'Signature', 'loyal-security' ) ), h( 'th', null, __( 'Type', 'loyal-security' ) ), h( 'th', null, __( 'Origin', 'loyal-security' ) ),
+								h( 'th', null, __( 'Trusted suffix', 'loyal-security' ) ), h( 'th', null, __( 'Rate limit', 'loyal-security' ) ), h( 'th', null, __( 'Note', 'loyal-security' ) ),
+								h( 'th', null, __( 'Enabled', 'loyal-security' ) ), h( 'th', null, '' )
 							) ),
 							h( 'tbody', null, botRules.map( ( r ) =>
 								h( 'tr', { key: r.id },
 									h( 'td', null, h( 'code', null, r.signature ) ),
-									h( 'td', null, h( Badge, { tone: 'verified' === r.type ? 'success' : 'danger' }, r.type ) ),
-									h( 'td', null, h( Badge, { tone: 'builtin' === r.origin ? 'neutral' : 'info' }, r.origin ) ),
+									h( 'td', null, h( Badge, { tone: 'verified' === r.type ? 'success' : 'danger' }, 'verified' === r.type ? __( 'Verified', 'loyal-security' ) : __( 'Blocked', 'loyal-security' ) ) ),
+									h( 'td', null, h( Badge, { tone: 'builtin' === r.origin ? 'neutral' : 'info' }, 'builtin' === r.origin ? __( 'Built-in', 'loyal-security' ) : __( 'Custom', 'loyal-security' ) ) ),
 									h( 'td', { className: 'ts-muted' }, r.trusted_suffix || '—' ),
 									h( 'td', null, 'verified' === r.type ? h( BotRateCell, { rule: r, onSaved: loadBotRules } ) : '—' ),
 									h( 'td', { className: 'ts-muted' }, r.note || '—' ),
@@ -673,37 +702,37 @@ export function FirewallPanel() {
 										disabled: botToggling === r.id,
 										onChange: ( v ) => toggleBotRule( r, v ),
 									} ) ),
-									h( 'td', null, 'custom' === r.origin && h( Button, { variant: 'ghost', onClick: () => removeBotRule( r ) }, 'Remove' ) )
+									h( 'td', null, 'custom' === r.origin && h( Button, { variant: 'ghost', onClick: () => removeBotRule( r ) }, __( 'Remove', 'loyal-security' ) ) )
 								)
 							) )
 					  ) )
-					: h( EmptyState, { icon: '🤖', title: 'No bot rules', hint: 'Add one above.' } ) )
+					: h( EmptyState, { icon: '🤖', title: __( 'No bot rules', 'loyal-security' ), hint: __( 'Add one above.', 'loyal-security' ) } ) )
 		),
 
 		h( ProGate, {
 			feature: 'sentinel.ai',
-			title: 'AI Bot Suggestions',
+			title: __( 'AI Bot Suggestions', 'loyal-security' ),
 			bullets: [
-				'Sentinel AI reviews recent bot/crawler traffic and suggests which signatures to trust or block.',
-				'Runs automatically in the background (and on demand) — every suggestion is a one-click Accept/Reject.',
-				'Never touches a signature the site already trusts, like Googlebot or Bingbot.',
+				__( 'Sentinel AI reviews recent bot/crawler traffic and suggests which signatures to trust or block.', 'loyal-security' ),
+				__( 'Runs automatically in the background (and on demand) — every suggestion is a one-click Accept/Reject.', 'loyal-security' ),
+				__( 'Never touches a signature the site already trusts, like Googlebot or Bingbot.', 'loyal-security' ),
 			],
 		} ),
 
 		h(
 			Card,
-			{ title: '🧩 Faceted-Search Abuse Protection' },
+			{ title: __( '🧩 Faceted-Search Abuse Protection', 'loyal-security' ) },
 			settings === null
 				? h( Spinner, null )
 				: h(
 					Fragment,
 					null,
 					h( 'p', { className: 'ts-hint', style: { marginTop: 0 } },
-						'Tracks how many DIFFERENT filter/search combinations one IP requests on the same page — catches a bot walking every combination on a shop or archive page even when each individual combination is only requested once, which a plain request-rate limit would miss entirely.'
+						__( 'Tracks how many DIFFERENT filter/search combinations one IP requests on the same page — catches a bot walking every combination on a shop or archive page even when each individual combination is only requested once, which a plain request-rate limit would miss entirely.', 'loyal-security' )
 					),
 					settingRow(
-						'Enable faceted-search abuse protection',
-						'Legitimate browsing (a shopper clicking through a few filters) stays well under the default threshold — this targets enumeration, not normal use.',
+						__( 'Enable faceted-search abuse protection', 'loyal-security' ),
+						__( 'Legitimate browsing (a shopper clicking through a few filters) stays well under the default threshold — this targets enumeration, not normal use.', 'loyal-security' ),
 						settings.query_cardinality_enabled !== false,
 						( v ) => toggleSetting( 'query_cardinality_enabled', v )
 					),
@@ -712,18 +741,18 @@ export function FirewallPanel() {
 						null,
 						h( NumberRow, {
 							id: 'firewall.query_cardinality_max',
-							label: 'Distinct combinations before blocking',
-							hint: 'How many different filter/query combinations one IP can request within the window below before it is treated as abuse.',
+							label: __( 'Distinct combinations before blocking', 'loyal-security' ),
+							hint: __( 'How many different filter/query combinations one IP can request within the window below before it is treated as abuse.', 'loyal-security' ),
 							value: settings.query_cardinality_max ?? 120,
-							suffix: 'combinations',
+							suffix: __( 'combinations', 'loyal-security' ),
 							onCommit: ( v ) => toggleSetting( 'query_cardinality_max', v ),
 						} ),
 						h( NumberRow, {
 							id: 'firewall.query_cardinality_window',
-							label: 'Window',
-							hint: 'The time window the combination count above is tracked over.',
+							label: __( 'Window', 'loyal-security' ),
+							hint: __( 'The time window the combination count above is tracked over.', 'loyal-security' ),
 							value: settings.query_cardinality_window ?? 600,
-							suffix: 'seconds',
+							suffix: __( 'seconds', 'loyal-security' ),
 							onCommit: ( v ) => toggleSetting( 'query_cardinality_window', v ),
 						} )
 					)
@@ -734,33 +763,37 @@ export function FirewallPanel() {
 		h(
 			Card,
 			{
-				title: 'Firewall mode',
+				title: __( 'Firewall mode', 'loyal-security' ),
 				actions: h( Fragment, null,
 					stats && stats.patch_gap > 0 && h( Badge, {
 						tone: 'warning',
-						title: 'Installed plugins currently shielded by an early virtual patch (patch-gap protection)',
-					}, '🛡️ ' + stats.patch_gap + ' patch-gap protected' ),
-					h( Badge, { tone: mode === 'optimized' ? 'success' : 'info' }, mode === 'optimized' ? 'Optimized' : 'Standard' )
+						title: __( 'Installed plugins currently shielded by an early virtual patch (patch-gap protection)', 'loyal-security' ),
+					}, sprintf( /* translators: %s: number of shielded plugins. */ __( '🛡️ %s patch-gap protected', 'loyal-security' ), stats.patch_gap ) ),
+					h( Badge, { tone: mode === 'optimized' ? 'success' : 'info' }, mode === 'optimized' ? __( 'Optimized', 'loyal-security' ) : __( 'Standard', 'loyal-security' ) )
 				),
 			},
 			h( 'p', null,
 				mode === 'optimized'
-					? 'The standalone firewall runs before WordPress loads (best protection & performance).'
-					: 'The firewall runs inside WordPress. Run the Setup Wizard to enable Optimized Mode.'
+					? __( 'The standalone firewall runs before WordPress loads (best protection & performance).', 'loyal-security' )
+					: __( 'The firewall runs inside WordPress. Run the Setup Wizard to enable Optimized Mode.', 'loyal-security' )
 			),
 			stats && stats.patch_gap > 0 && h( 'p', { className: 'ts-notice ts-notice--info' },
-				'🛡️ ' + stats.patch_gap + ' installed plugin' + ( stats.patch_gap === 1 ? ' is' : 's are' )
-					+ ' shielded by early virtual patching. See ',
-				h( 'a', { href: '#/threatintel' }, 'Threat Intelligence' ),
-				' for details, and update those plugins when convenient.'
+				interpolate(
+					sprintf(
+						/* translators: %s: number of plugins. */
+						_n( '🛡️ %s installed plugin is shielded by early virtual patching. See <a>Threat Intelligence</a> for details, and update it when convenient.', '🛡️ %s installed plugins are shielded by early virtual patching. See <a>Threat Intelligence</a> for details, and update those plugins when convenient.', stats.patch_gap, 'loyal-security' ),
+						stats.patch_gap
+					),
+					{ a: h( 'a', { href: '#/threatintel' } ) }
+				)
 			),
-			h( 'a', { href: '#/wizard', className: 'ts-btn ts-btn--primary' }, 'Open Setup Wizard' )
+			h( 'a', { href: '#/wizard', className: 'ts-btn ts-btn--primary' }, __( 'Open Setup Wizard', 'loyal-security' ) )
 		),
 
 		h(
 			Card,
 			{
-				title: '🛡️ Virtual Patches',
+				title: __( '🛡️ Virtual Patches', 'loyal-security' ),
 				actions: h( 'div', { className: 'ts-tabs' },
 					patchTabs( suggestions, virtualPatches ).map( ( t ) =>
 						h( 'button', {
@@ -776,16 +809,16 @@ export function FirewallPanel() {
 			// Spinner whenever its list is still null) with no message or retry.
 			patchError && h( 'div', { className: 'ts-notice ts-notice--danger', style: { marginBottom: '12px', display: 'flex', gap: '10px', alignItems: 'center' } },
 				h( 'span', null, '⚠️ ' + patchError ),
-				h( Button, { variant: 'ghost', onClick: () => { loadSuggestions(); loadVirtualPatches(); } }, 'Retry' )
+				h( Button, { variant: 'ghost', onClick: () => { loadSuggestions(); loadVirtualPatches(); } }, __( 'Retry', 'loyal-security' ) )
 			),
 			patchTab === 'suggested' && renderPatchList( suggestions, pendingOnly, suggestionItem,
-				{ icon: '✅', title: 'No suggestions yet', hint: 'The scanner drafts a virtual-patch rule automatically when it finds a vulnerable request handler (not a planted malware file) in an installed plugin.' } ),
+				{ icon: '✅', title: __( 'No suggestions yet', 'loyal-security' ), hint: __( 'The scanner drafts a virtual-patch rule automatically when it finds a vulnerable request handler (not a planted malware file) in an installed plugin.', 'loyal-security' ) } ),
 			patchTab === 'active' && renderPatchList( virtualPatches, ( r ) => r.enabled, virtualPatchItem,
-				{ icon: '🌿', title: 'No active virtual patches', hint: 'Approve a suggestion from the Suggested tab, or re-enable one from Disabled.' } ),
+				{ icon: '🌿', title: __( 'No active virtual patches', 'loyal-security' ), hint: __( 'Approve a suggestion from the Suggested tab, or re-enable one from Disabled.', 'loyal-security' ) } ),
 			patchTab === 'disabled' && renderPatchList( virtualPatches, ( r ) => ! r.enabled, virtualPatchItem,
-				{ icon: '✅', title: 'Nothing disabled', hint: 'Rules you turn off from the Active tab appear here — re-enable any time.' } ),
+				{ icon: '✅', title: __( 'Nothing disabled', 'loyal-security' ), hint: __( 'Rules you turn off from the Active tab appear here — re-enable any time.', 'loyal-security' ) } ),
 			patchTab === 'dismissed' && renderPatchList( suggestions, dismissedOnly, suggestionItem,
-				{ icon: '🌿', title: 'Nothing dismissed', hint: 'Suggestions you dismiss from the Suggested tab appear here.' } )
+				{ icon: '🌿', title: __( 'Nothing dismissed', 'loyal-security' ), hint: __( 'Suggestions you dismiss from the Suggested tab appear here.', 'loyal-security' ) } )
 		),
 		consentPromptFor && h( ConsentModal, {
 			onResolved: ( accepted ) => {
@@ -800,7 +833,7 @@ export function FirewallPanel() {
 			{ className: 'ts-grid ts-grid--cols' },
 			h(
 				Card,
-				{ title: 'Blocks by type (7 days)' },
+				{ title: __( 'Blocks by type (7 days)', 'loyal-security' ) },
 				! stats ? ( statsError ? h( LoadError, { message: statsError, onRetry: loadStats } ) : h( Spinner, null ) )
 					: ( stats.by_type && stats.by_type.length
 						? h( 'ul', { className: 'ts-modlist' }, stats.by_type.map( ( r ) =>
@@ -808,11 +841,11 @@ export function FirewallPanel() {
 									h( 'span', { className: 'ts-evt', title: r.event_type }, h( 'span', { className: 'ts-evt__icon', 'aria-hidden': 'true' }, eventTypeMeta( r.event_type ).icon ), h( 'span', null, eventTypeMeta( r.event_type ).label ) ),
 									h( Badge, { tone: 'warning' }, r.c )
 								) ) )
-						: h( EmptyState, { icon: '🌿', title: 'No blocks', hint: 'No firewall activity in the last 7 days.' } ) )
+						: h( EmptyState, { icon: '🌿', title: __( 'No blocks', 'loyal-security' ), hint: __( 'No firewall activity in the last 7 days.', 'loyal-security' ) } ) )
 			),
 			h(
 				Card,
-				{ title: 'Top offending IPs (7 days)' },
+				{ title: __( 'Top offending IPs (7 days)', 'loyal-security' ) },
 				! stats ? ( statsError ? h( LoadError, { message: statsError, onRetry: loadStats } ) : h( Spinner, null ) )
 					: ( stats.top_ips && stats.top_ips.length
 						? h( 'ul', { className: 'ts-modlist' }, stats.top_ips.map( ( r ) =>
@@ -821,74 +854,74 @@ export function FirewallPanel() {
 									h( 'span', null,
 										h( Badge, { tone: 'danger' }, r.c ),
 										' ',
-										h( Button, { variant: 'ghost', onClick: () => addBanQuick( r.ip ) }, 'Ban' )
+										h( Button, { variant: 'ghost', onClick: () => addBanQuick( r.ip ) }, __( 'Ban', 'loyal-security' ) )
 									)
 								) ) )
-						: h( EmptyState, { icon: '🌿', title: 'Nothing here', hint: 'No offenders recorded.' } ) )
+						: h( EmptyState, { icon: '🌿', title: __( 'Nothing here', 'loyal-security' ), hint: __( 'No offenders recorded.', 'loyal-security' ) } ) )
 			)
 		),
 
 		h(
 			Card,
-			{ title: 'Add IP ban' },
+			{ title: __( 'Add IP ban', 'loyal-security' ) },
 			h( 'div', { className: 'ts-banform' },
-				field( 'IP or CIDR', h( 'input', { id: 'ts-ban-ip', name: 'ban_ip', type: 'text', value: form.ip, placeholder: '203.0.113.5 or 203.0.113.0/24', onChange: ( e ) => setForm( { ...form, ip: e.target.value } ) } ), 'ts-ban-ip' ),
-				field( 'Reason', h( 'input', { id: 'ts-ban-reason', name: 'ban_reason', type: 'text', value: form.reason, onChange: ( e ) => setForm( { ...form, reason: e.target.value } ) } ), 'ts-ban-reason' ),
-				field( 'Type', h( 'select', { id: 'ts-ban-type', name: 'ban_type', value: form.type, onChange: ( e ) => setForm( { ...form, type: e.target.value } ) },
-					h( 'option', { value: 'temporary' }, 'Temporary' ),
-					h( 'option', { value: 'permanent' }, 'Permanent' )
+				field( __( 'IP or CIDR', 'loyal-security' ), h( 'input', { id: 'ts-ban-ip', name: 'ban_ip', type: 'text', value: form.ip, placeholder: __( '203.0.113.5 or 203.0.113.0/24', 'loyal-security' ), onChange: ( e ) => setForm( { ...form, ip: e.target.value } ) } ), 'ts-ban-ip' ),
+				field( __( 'Reason', 'loyal-security' ), h( 'input', { id: 'ts-ban-reason', name: 'ban_reason', type: 'text', value: form.reason, onChange: ( e ) => setForm( { ...form, reason: e.target.value } ) } ), 'ts-ban-reason' ),
+				field( __( 'Type', 'loyal-security' ), h( 'select', { id: 'ts-ban-type', name: 'ban_type', value: form.type, onChange: ( e ) => setForm( { ...form, type: e.target.value } ) },
+					h( 'option', { value: 'temporary' }, __( 'Temporary', 'loyal-security' ) ),
+					h( 'option', { value: 'permanent' }, __( 'Permanent', 'loyal-security' ) )
 				), 'ts-ban-type' ),
 				// Basic view: a plain duration picker (this is the field most likely to confuse a
 				// non-technical owner — "3600" means nothing without doing the seconds math).
 				// Advanced view keeps the raw seconds field power users actually want precise
 				// control over.
-				form.type === 'temporary' && viewMode !== 'advanced' && field( 'Ban duration', h( 'select', {
+				form.type === 'temporary' && viewMode !== 'advanced' && field( __( 'Ban duration', 'loyal-security' ), h( 'select', {
 					id: 'ts-ban-duration', name: 'ban_duration', value: String( form.ttl ),
 					onChange: ( e ) => setForm( { ...form, ttl: Number( e.target.value ) } ),
 				},
-					h( 'option', { value: '3600' }, '1 hour' ),
-					h( 'option', { value: '86400' }, '1 day' ),
-					h( 'option', { value: '604800' }, '1 week' )
+					h( 'option', { value: '3600' }, __( '1 hour', 'loyal-security' ) ),
+					h( 'option', { value: '86400' }, __( '1 day', 'loyal-security' ) ),
+					h( 'option', { value: '604800' }, __( '1 week', 'loyal-security' ) )
 				), 'ts-ban-duration' ),
-				form.type === 'temporary' && viewMode === 'advanced' && field( 'TTL (seconds)', h( 'input', { id: 'ts-ban-ttl', name: 'ban_ttl', type: 'number', value: form.ttl, onChange: ( e ) => setForm( { ...form, ttl: Number( e.target.value ) } ) } ), 'ts-ban-ttl' ),
-				h( Button, { variant: 'primary', disabled: busy, onClick: addBan }, busy ? 'Adding…' : 'Add ban' )
+				form.type === 'temporary' && viewMode === 'advanced' && field( __( 'TTL (seconds)', 'loyal-security' ), h( 'input', { id: 'ts-ban-ttl', name: 'ban_ttl', type: 'number', value: form.ttl, onChange: ( e ) => setForm( { ...form, ttl: Number( e.target.value ) } ) } ), 'ts-ban-ttl' ),
+				h( Button, { variant: 'primary', disabled: busy, onClick: addBan }, busy ? __( 'Adding…', 'loyal-security' ) : __( 'Add ban', 'loyal-security' ) )
 			)
 		),
 
 		h(
 			Card,
-			{ title: 'Active bans', actions: bans ? h( Badge, { tone: 'neutral' }, bans.total ) : null },
+			{ title: __( 'Active bans', 'loyal-security' ), actions: bans ? h( Badge, { tone: 'neutral' }, bans.total ) : null },
 			! bans ? ( bansError ? h( LoadError, { message: bansError, onRetry: loadBans } ) : h( Spinner, null ) )
 				: ( bans.items && bans.items.length
 					? h( 'table', { className: 'ts-table' },
 							h( 'thead', null, h( 'tr', null,
-								h( 'th', null, 'IP / CIDR' ), h( 'th', null, 'Reason' ), h( 'th', null, 'Type' ),
-								h( 'th', null, 'Source' ), h( 'th', null, 'Expires' ), h( 'th', null, '' )
+								h( 'th', null, __( 'IP / CIDR', 'loyal-security' ) ), h( 'th', null, __( 'Reason', 'loyal-security' ) ), h( 'th', null, __( 'Type', 'loyal-security' ) ),
+								h( 'th', null, __( 'Source', 'loyal-security' ) ), h( 'th', null, __( 'Expires', 'loyal-security' ) ), h( 'th', null, '' )
 							) ),
 							h( 'tbody', null, bans.items.map( ( b ) =>
 								h( 'tr', { key: b.id },
 									h( 'td', null, b.cidr || b.ip ),
 									h( 'td', null, b.reason ),
-									h( 'td', null, h( Badge, { tone: b.type === 'permanent' ? 'danger' : 'warning' }, b.type ) ),
-									h( 'td', null, b.source ),
+									h( 'td', null, h( Badge, { tone: b.type === 'permanent' ? 'danger' : 'warning' }, b.type === 'permanent' ? __( 'Permanent', 'loyal-security' ) : __( 'Temporary', 'loyal-security' ) ) ),
+									h( 'td', null, BAN_SOURCE_LABELS[ b.source ] || b.source ),
 									h( 'td', null, b.expires_at || '—' ),
-									h( 'td', null, h( Button, { variant: 'ghost', onClick: () => removeBan( b.ip ) }, 'Remove' ) )
+									h( 'td', null, h( Button, { variant: 'ghost', onClick: () => removeBan( b.ip ) }, __( 'Remove', 'loyal-security' ) ) )
 								) ) )
 					  )
-					: h( EmptyState, { icon: '✅', title: 'No active bans', hint: 'No IPs are currently blocked.' } ) ),
+					: h( EmptyState, { icon: '✅', title: __( 'No active bans', 'loyal-security' ), hint: __( 'No IPs are currently blocked.', 'loyal-security' ) } ) ),
 				bans && bans.total > BANS_PER_PAGE && h( 'div', { className: 'ts-pager', style: { display: 'flex', gap: '10px', alignItems: 'center', marginTop: '10px' } },
-					h( Button, { variant: 'ghost', disabled: bansOffset <= 0, onClick: () => loadBans( Math.max( 0, bansOffset - BANS_PER_PAGE ) ) }, '← Prev' ),
+					h( Button, { variant: 'ghost', disabled: bansOffset <= 0, onClick: () => loadBans( Math.max( 0, bansOffset - BANS_PER_PAGE ) ) }, __( '← Prev', 'loyal-security' ) ),
 					h( 'span', { className: 'ts-muted' },
-						( bansOffset + 1 ) + '–' + Math.min( bansOffset + BANS_PER_PAGE, bans.total ) + ' of ' + bans.total
+						sprintf( /* translators: 1: first item shown, 2: last item shown, 3: total number of items. */ __( '%1$s–%2$s of %3$s', 'loyal-security' ), bansOffset + 1, Math.min( bansOffset + BANS_PER_PAGE, bans.total ), bans.total )
 					),
-					h( Button, { variant: 'ghost', disabled: bansOffset + BANS_PER_PAGE >= bans.total, onClick: () => loadBans( bansOffset + BANS_PER_PAGE ) }, 'Next →' )
+					h( Button, { variant: 'ghost', disabled: bansOffset + BANS_PER_PAGE >= bans.total, onClick: () => loadBans( bansOffset + BANS_PER_PAGE ) }, __( 'Next →', 'loyal-security' ) )
 				)
 		)
 	);
 
 	function addBanQuick( ip ) {
-		setForm( { ip, reason: 'Repeat offender', type: 'temporary', ttl: 3600 } );
-		store.toast( 'IP filled into the ban form below.', 'info' );
+		setForm( { ip, reason: __( 'Repeat offender', 'loyal-security' ), type: 'temporary', ttl: 3600 } );
+		store.toast( __( 'IP filled into the ban form below.', 'loyal-security' ), 'info' );
 	}
 
 	// One auto-drafted virtual-patch suggestion (see PatchSuggester). Never applied on its
@@ -908,26 +941,40 @@ export function FirewallPanel() {
 
 		return h( 'li', { key: f.id, className: 'ts-modlist__item ts-patch-suggestion' },
 			h( 'div', { className: 'ts-patch-suggestion__box' },
-				h( Badge, { tone: 'high' === s.confidence ? 'success' : 'warning' }, s.confidence + ' confidence' ),
+				h( Badge, { tone: 'high' === s.confidence ? 'success' : 'warning' }, 'high' === s.confidence ? __( 'High confidence', 'loyal-security' ) : __( 'Low confidence', 'loyal-security' ) ),
 				// Identical rules drafted from several sink lines arrive collapsed into one
 				// queue item (see ScannerModule::dedupe_suggestions) — show how many it covers.
-				f.duplicate_count > 1 && h( Fragment, null, ' ', h( Badge, { tone: 'neutral' }, '×' + f.duplicate_count + ' findings' ) ),
+				f.duplicate_count > 1 && h( Fragment, null, ' ', h( Badge, { tone: 'neutral' }, sprintf( /* translators: %s: number of findings. */ _n( '×%s finding', '×%s findings', f.duplicate_count, 'loyal-security' ), f.duplicate_count ) ) ),
 				' ',
 				h( 'span', { className: 'ts-muted', title: f.path }, rule.slug ),
 				h( 'div', { style: { margin: '4px 0' } },
 					rule.require_auth
-						? h( Fragment, null, 'Requires ', h( 'code', null, rule.require_cap || 'login' ), ' on ', h( 'code', null, rule.path_regex || rule.slug + ' (route not resolved — plugin-wide)' ) )
-						: h( Fragment, null, 'Blocks param ', h( 'code', null, rule.param ), ' on ', h( 'code', null, rule.path_regex || rule.slug + ' (route not resolved — plugin-wide)' ) )
+						? interpolate(
+							/* translators: <cap /> is a capability such as "login"; <route /> is a URL pattern or plugin slug. */
+							__( 'Requires <cap /> on <route />', 'loyal-security' ),
+							{ cap: h( 'code', null, rule.require_cap || 'login' ), route: h( 'code', null, rule.path_regex || sprintf( /* translators: %s: plugin slug. */ __( '%s (route not resolved — plugin-wide)', 'loyal-security' ), rule.slug ) ) }
+						)
+						: rule.param
+							? interpolate(
+								/* translators: <param /> is a request parameter name; <route /> is a URL pattern or plugin slug. */
+								__( 'Blocks param <param /> on <route />', 'loyal-security' ),
+								{ param: h( 'code', null, rule.param ), route: h( 'code', null, rule.path_regex || sprintf( /* translators: %s: plugin slug. */ __( '%s (route not resolved — plugin-wide)', 'loyal-security' ), rule.slug ) ) }
+							)
+							: interpolate(
+								/* translators: <route /> is a URL pattern or plugin slug. */
+								__( 'Blocks requests on <route />', 'loyal-security' ),
+								{ route: h( 'code', null, rule.path_regex || sprintf( /* translators: %s: plugin slug. */ __( '%s (route not resolved — plugin-wide)', 'loyal-security' ), rule.slug ) ) }
+							)
 				),
 				h( 'div', { className: 'ts-muted' }, s.reason ),
 				h( 'div', { style: { marginTop: '8px' } },
-					status === 'rejected' ? h( Badge, { tone: 'neutral' }, 'Dismissed' )
+					status === 'rejected' ? h( Badge, { tone: 'neutral' }, __( 'Dismissed', 'loyal-security' ) )
 						: status === 'submitted' ? h( Fragment, null,
-							h( Badge, { tone: 'success' }, 'Applied locally — live now' ), ' ',
-							h( Badge, { tone: 'success' }, 'Submitted to cloud' )
+							h( Badge, { tone: 'success' }, __( 'Applied locally — live now', 'loyal-security' ) ), ' ',
+							h( Badge, { tone: 'success' }, __( 'Submitted to cloud', 'loyal-security' ) )
 						)
 						: status === 'approved' ? h( Fragment, null,
-							h( Badge, { tone: 'success' }, 'Applied locally — live now' ),
+							h( Badge, { tone: 'success' }, __( 'Applied locally — live now', 'loyal-security' ) ),
 							' ',
 							h( Button, {
 								variant: 'default',
@@ -937,13 +984,15 @@ export function FirewallPanel() {
 								// failing) → retry submit_cloud directly, no need to ask again.
 								// Consent not yet given → same consent-prompt flow as before.
 								onClick: () => ( consentGiven ? patchAction( f, 'submit_cloud' ) : setConsentPromptFor( f ) ),
-								title: 'Shares this rule with LicenseKit so it can be reviewed and redistributed to other sites running the same plugin.' + ( consentGiven ? '' : ' Asks for anonymous data-sharing consent first.' ),
-							}, patchBusy === busyKey( 'submit_cloud' ) ? 'Submitting…' : ( consentGiven ? 'Retry Submit to Cloud' : 'Submit to Cloud' ) )
+								title: consentGiven
+								? __( 'Shares this rule with LicenseKit so it can be reviewed and redistributed to other sites running the same plugin.', 'loyal-security' )
+								: __( 'Shares this rule with LicenseKit so it can be reviewed and redistributed to other sites running the same plugin. Asks for anonymous data-sharing consent first.', 'loyal-security' ),
+							}, patchBusy === busyKey( 'submit_cloud' ) ? __( 'Submitting…', 'loyal-security' ) : ( consentGiven ? __( 'Retry Submit to Cloud', 'loyal-security' ) : __( 'Submit to Cloud', 'loyal-security' ) ) )
 						)
 						: h( Fragment, null,
-							h( Button, { variant: 'primary', disabled: !! patchBusy, onClick: () => patchAction( f, 'approve' ) }, patchBusy === busyKey( 'approve' ) ? 'Applying…' : 'Apply locally' ),
+							h( Button, { variant: 'primary', disabled: !! patchBusy, onClick: () => patchAction( f, 'approve' ) }, patchBusy === busyKey( 'approve' ) ? __( 'Applying…', 'loyal-security' ) : __( 'Apply locally', 'loyal-security' ) ),
 							' ',
-							h( Button, { variant: 'ghost', disabled: !! patchBusy, onClick: () => patchAction( f, 'reject' ) }, 'Dismiss' )
+							h( Button, { variant: 'ghost', disabled: !! patchBusy, onClick: () => patchAction( f, 'reject' ) }, __( 'Dismiss', 'loyal-security' ) )
 						)
 				)
 			)
@@ -970,9 +1019,13 @@ export function FirewallPanel() {
 	// (and out of prepend/waf-config.php + the merged Standard-Mode ruleset) so it can be
 	// re-enabled later without having to re-approve the original suggestion.
 	function virtualPatchItem( rule ) {
+		const where = rule.path_regex
+			|| ( rule.slug ? sprintf( /* translators: %s: plugin slug. */ __( '%s (plugin-wide)', 'loyal-security' ), rule.slug ) : __( 'every request', 'loyal-security' ) );
 		const scope = rule.require_auth
-			? 'Requires ' + ( rule.require_cap || 'login' ) + ' on ' + ( rule.path_regex || rule.slug + ' (plugin-wide)' )
-			: 'Blocks param ' + rule.param + ' on ' + ( rule.path_regex || rule.slug + ' (plugin-wide)' );
+			? sprintf( /* translators: 1: capability such as "login", 2: URL pattern, or plugin slug followed by "(plugin-wide)". */ __( 'Requires %1$s on %2$s', 'loyal-security' ), rule.require_cap || 'login', where )
+			: rule.param
+				? sprintf( /* translators: 1: request parameter name, 2: URL pattern, or plugin slug followed by "(plugin-wide)". */ __( 'Blocks param %1$s on %2$s', 'loyal-security' ), rule.param, where )
+				: sprintf( /* translators: %s: URL pattern, or plugin slug followed by "(plugin-wide)". */ __( 'Blocks requests on %s', 'loyal-security' ), where );
 		const busy = ( a ) => patchBusy === 'vp-' + a + ':' + rule.id;
 		const finding = findingForRule( rule.id );
 		const cloudStatus = finding ? ( finding.patch_status || 'approved' ) : null;
@@ -981,14 +1034,14 @@ export function FirewallPanel() {
 		// an approved scanner suggestion) can be permanently removed; the other two can only be
 		// toggled on/off (see FirewallModule::set_virtual_patch_disabled()).
 		const origin = rule.origin || 'local';
-		const originLabel = { local: 'Local', bundled: 'Bundled', feed: 'Cloud feed' }[ origin ] || origin;
+		const originLabel = { local: __( 'Local', 'loyal-security' ), bundled: __( 'Bundled', 'loyal-security' ), feed: __( 'Cloud feed', 'loyal-security' ) }[ origin ] || origin;
 
 		return h( 'li', { key: rule.id, className: 'ts-modlist__item ts-patch-suggestion' },
 			h( 'div', { className: 'ts-patch-suggestion__box' },
-				h( Badge, { tone: rule.enabled ? 'success' : 'neutral' }, rule.enabled ? 'Enabled' : 'Disabled' ),
+				h( Badge, { tone: rule.enabled ? 'success' : 'neutral' }, rule.enabled ? __( 'Enabled', 'loyal-security' ) : __( 'Disabled', 'loyal-security' ) ),
 				' ',
 				h( Badge, { tone: 'neutral' }, originLabel ),
-				rule.require_auth && h( Fragment, null, ' ', h( Badge, { tone: 'info' }, 'Auth gate' ) ),
+				rule.require_auth && h( Fragment, null, ' ', h( Badge, { tone: 'info' }, __( 'Auth gate', 'loyal-security' ) ) ),
 				' ',
 				h( 'span', { className: 'ts-muted' }, rule.slug ),
 				h( 'div', { style: { margin: '4px 0' } }, scope ),
@@ -998,20 +1051,22 @@ export function FirewallPanel() {
 						checked: !! rule.enabled,
 						disabled: busy( 'toggle' ),
 						onChange: ( enabled ) => toggleVirtualPatch( rule, enabled ),
-						label: rule.enabled ? 'Enabled' : 'Disabled',
+						label: rule.enabled ? __( 'Enabled', 'loyal-security' ) : __( 'Disabled', 'loyal-security' ),
 					} ),
 					'local' === origin
-						? h( Button, { variant: 'ghost', disabled: !! patchBusy, onClick: () => deleteVirtualPatch( rule ) }, busy( 'delete' ) ? 'Removing…' : 'Remove' )
-						: h( 'span', { className: 'ts-muted', title: 'bundled' === origin ? 'Ships with the plugin — can be disabled but not removed.' : 'Synced from the cloud patches feed — can be disabled but not removed.' }, 'Not removable' ),
-					'submitted' === cloudStatus && h( Badge, { tone: 'success' }, 'Submitted to cloud' ),
+						? h( Button, { variant: 'ghost', disabled: !! patchBusy, onClick: () => deleteVirtualPatch( rule ) }, busy( 'delete' ) ? __( 'Removing…', 'loyal-security' ) : __( 'Remove', 'loyal-security' ) )
+						: h( 'span', { className: 'ts-muted', title: 'bundled' === origin ? __( 'Ships with the plugin — can be disabled but not removed.', 'loyal-security' ) : __( 'Synced from the cloud patches feed — can be disabled but not removed.', 'loyal-security' ) }, __( 'Not removable', 'loyal-security' ) ),
+					'submitted' === cloudStatus && h( Badge, { tone: 'success' }, __( 'Submitted to cloud', 'loyal-security' ) ),
 					'approved' === cloudStatus && h( Fragment, null,
-						h( Badge, { tone: 'neutral' }, 'Not submitted to cloud' ),
+						h( Badge, { tone: 'neutral' }, __( 'Not submitted to cloud', 'loyal-security' ) ),
 						h( Button, {
 							variant: 'default',
 							disabled: !! patchBusy,
 							onClick: () => ( consentGiven ? patchAction( finding, 'submit_cloud' ) : setConsentPromptFor( finding ) ),
-							title: 'Shares this rule with LicenseKit so it can be reviewed and redistributed to other sites running the same plugin.' + ( consentGiven ? '' : ' Asks for anonymous data-sharing consent first.' ),
-						}, patchBusy === 'patch:submit_cloud:' + finding.id ? 'Submitting…' : ( consentGiven ? 'Retry Submit to Cloud' : 'Submit to Cloud' ) )
+							title: consentGiven
+								? __( 'Shares this rule with LicenseKit so it can be reviewed and redistributed to other sites running the same plugin.', 'loyal-security' )
+								: __( 'Shares this rule with LicenseKit so it can be reviewed and redistributed to other sites running the same plugin. Asks for anonymous data-sharing consent first.', 'loyal-security' ),
+						}, patchBusy === 'patch:submit_cloud:' + finding.id ? __( 'Submitting…', 'loyal-security' ) : ( consentGiven ? __( 'Retry Submit to Cloud', 'loyal-security' ) : __( 'Submit to Cloud', 'loyal-security' ) ) )
 					)
 				)
 			)
@@ -1039,10 +1094,10 @@ function patchTabs( suggestions, virtualPatches ) {
 	const count = ( list, pred ) => ( list ? list.filter( pred ).length : null );
 	const label = ( name, n ) => name + ( null === n ? '' : ` (${ n })` );
 	return [
-		{ key: 'suggested', label: label( 'Suggested', count( suggestions, pendingOnly ) ) },
-		{ key: 'active', label: label( 'Active', count( virtualPatches, ( r ) => r.enabled ) ) },
-		{ key: 'disabled', label: label( 'Disabled', count( virtualPatches, ( r ) => ! r.enabled ) ) },
-		{ key: 'dismissed', label: label( 'Dismissed', count( suggestions, dismissedOnly ) ) },
+		{ key: 'suggested', label: label( __( 'Suggested', 'loyal-security' ), count( suggestions, pendingOnly ) ) },
+		{ key: 'active', label: label( __( 'Active', 'loyal-security' ), count( virtualPatches, ( r ) => r.enabled ) ) },
+		{ key: 'disabled', label: label( __( 'Disabled', 'loyal-security' ), count( virtualPatches, ( r ) => ! r.enabled ) ) },
+		{ key: 'dismissed', label: label( __( 'Dismissed', 'loyal-security' ), count( suggestions, dismissedOnly ) ) },
 	];
 }
 
@@ -1104,7 +1159,7 @@ function BotRateCell( { rule, onSaved } ) {
 		setBusy( true );
 		try {
 			await api.post( '/firewall/bot-rules/rate-limit', { signature: rule.signature, requests: req, window: win } );
-			store.toast( 'Rate limit updated for ' + rule.signature + '.', 'success' );
+			store.toast( sprintf( /* translators: %s: bot signature (user-agent text). */ __( 'Rate limit updated for %s.', 'loyal-security' ), rule.signature ), 'success' );
 			onSaved();
 		} catch ( e ) {
 			store.toast( e.message, 'error' );
@@ -1117,7 +1172,7 @@ function BotRateCell( { rule, onSaved } ) {
 		setBusy( true );
 		try {
 			await api.post( '/firewall/bot-rules/rate-limit', { signature: rule.signature, clear: true } );
-			store.toast( rule.signature + ' reset to the shared default.', 'success' );
+			store.toast( sprintf( /* translators: %s: bot signature (user-agent text). */ __( 'Rate limit for %s reset to the shared default.', 'loyal-security' ), rule.signature ), 'success' );
 			onSaved();
 		} catch ( e ) {
 			store.toast( e.message, 'error' );
@@ -1140,10 +1195,10 @@ function BotRateCell( { rule, onSaved } ) {
 			onChange: ( e ) => setWindowSec( e.target.value ), onBlur: save,
 			style: { width: '50px' },
 		} ),
-		h( 'span', { className: 'ts-muted', style: { fontSize: '11px' } }, 's' ),
+		h( 'span', { className: 'ts-muted', style: { fontSize: '11px' } }, _x( 's', 'abbreviation for seconds', 'loyal-security' ) ),
 		rule.rate_limit_custom && h( Button, {
 			variant: 'ghost', disabled: busy, onClick: resetToDefault,
-			title: 'Reset to the shared default tier',
+			title: __( 'Reset to the shared default tier', 'loyal-security' ),
 		}, '↺' )
 	);
 }
@@ -1158,7 +1213,7 @@ function NumberRow( { id, label, hint, value, suffix, onCommit } ) {
 	useEffect( () => { setLocal( String( value ) ); }, [ value ] );
 
 	const commit = () => {
-		const n = Math.max( 0, parseInt( local, 10 ) || 0 );
+		const n = Math.max( 1, parseInt( local, 10 ) || 1 );
 		setLocal( String( n ) );
 		if ( n !== value ) onCommit( n );
 	};
@@ -1177,7 +1232,7 @@ function NumberRow( { id, label, hint, value, suffix, onCommit } ) {
 				id,
 				name: id,
 				type: 'number',
-				min: '0',
+				min: '1',
 				value: local,
 				onChange: ( e ) => setLocal( e.target.value ),
 				onBlur: commit,

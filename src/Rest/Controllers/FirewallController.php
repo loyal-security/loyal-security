@@ -231,10 +231,14 @@ class FirewallController extends AbstractController {
 
 	public function add_ban( WP_REST_Request $request ) {
 		$ip     = trim( (string) $request->get_param( 'ip' ) );
-		$reason = (string) ( $request->get_param( 'reason' ) ?: 'Manual ban' );
+		$reason = (string) ( $request->get_param( 'reason' ) ?: __( 'Manual ban', 'loyal-security' ) );
 		$type   = 'permanent' === $request->get_param( 'type' ) ? 'permanent' : 'temporary';
 		$ttl    = (int) ( $request->get_param( 'ttl' ) ?: 3600 );
 		$cidr   = '';
+
+		if ( 'temporary' === $type && $ttl < 1 ) {
+			return $this->fail( 'loyalsec_bad_ttl', __( 'The ban duration must be a positive number of seconds.', 'loyal-security' ), 422 );
+		}
 
 		if ( false !== strpos( $ip, '/' ) ) {
 			[ $subnet, $bits ] = array_pad( explode( '/', $ip, 2 ), 2, null );

@@ -32,6 +32,7 @@ import { TelemetryPanel } from './TelemetryPanel.js';
 import { ConsentModal } from './ConsentModal.js';
 import { fetchTier, ProPanel } from './ProGate.js';
 import { api } from '../api.js';
+import { __, interpolate } from '../i18n.js';
 
 /**
  * Screens provided by the separate Loyal Security Pro plugin. The free plugin ships no Pro
@@ -40,48 +41,51 @@ import { api } from '../api.js';
  */
 const PRO_SCREENS = {
 	emergency: {
-		title: 'Under Attack Mode',
-		description: 'A one-click emergency shield for a site under active attack.',
-		bullets: [ 'Aggressive rate limits and a bot challenge wall', 'Locks down login, the REST API and XML-RPC', 'Switches itself off after the duration you choose' ],
+		title: __( 'Under Attack Mode', 'loyal-security' ),
+		description: __( 'A one-click emergency shield for a site under active attack.', 'loyal-security' ),
+		bullets: [ __( 'Aggressive rate limits and a bot challenge wall', 'loyal-security' ), __( 'Locks down login, the REST API and XML-RPC', 'loyal-security' ), __( 'Switches itself off after the duration you choose', 'loyal-security' ) ],
 	},
 	agency: {
-		title: 'Agency & Hub',
-		description: 'Tools for agencies that run security across many sites.',
-		bullets: [ 'White-label dashboard under your own brand', 'Security Manager roles with scoped access', 'Hub & satellite view of a whole fleet of sites', 'Multisite network support' ],
+		title: __( 'Agency & Hub', 'loyal-security' ),
+		description: __( 'Tools for agencies that run security across many sites.', 'loyal-security' ),
+		bullets: [ __( 'White-label dashboard under your own brand', 'loyal-security' ), __( 'Security Manager roles with scoped access', 'loyal-security' ), __( 'Hub & satellite view of a whole fleet of sites', 'loyal-security' ), __( 'Multisite network support', 'loyal-security' ) ],
 	},
 	reporting: {
-		title: 'Reporting',
-		description: 'Scheduled and client-ready security reports.',
-		bullets: [ 'Weekly security digest by email', 'Printable, client-ready security report' ],
+		title: __( 'Reporting', 'loyal-security' ),
+		description: __( 'Scheduled and client-ready security reports.', 'loyal-security' ),
+		bullets: [ __( 'Weekly security digest by email', 'loyal-security' ), __( 'Printable, client-ready security report', 'loyal-security' ) ],
 	},
 	'threat-hunting': {
-		title: 'Threat Hunting',
-		description: 'Find attackers who spread their activity across many requests and IP addresses.',
-		bullets: [ 'Correlated incident chains from the audit log', 'IP flows that group addresses used by the same actor', 'One timeline per actor across every IP' ],
+		title: __( 'Threat Hunting', 'loyal-security' ),
+		description: __( 'Find attackers who spread their activity across many requests and IP addresses.', 'loyal-security' ),
+		bullets: [ __( 'Correlated incident chains from the audit log', 'loyal-security' ), __( 'IP flows that group addresses used by the same actor', 'loyal-security' ), __( 'One timeline per actor across every IP', 'loyal-security' ) ],
 	},
 	uptime: {
-		title: 'Uptime Monitor',
-		description: 'External uptime checks with downtime alerts.',
-		bullets: [ 'Checks the site from outside every few minutes', '30-day uptime history', 'Alerts when the site goes down and when it comes back' ],
+		title: __( 'Uptime Monitor', 'loyal-security' ),
+		description: __( 'External uptime checks with downtime alerts.', 'loyal-security' ),
+		bullets: [ __( 'Checks the site from outside every few minutes', 'loyal-security' ), __( '30-day uptime history', 'loyal-security' ), __( 'Alerts when the site goes down and when it comes back', 'loyal-security' ) ],
 	},
 	compliance: {
-		title: 'Compliance',
-		description: 'Maps the protections you have switched on to common compliance frameworks.',
-		bullets: [ 'PCI-DSS, GDPR and SOC 2 control checklists', 'Pass/fail per control with guidance', 'Printable report' ],
+		title: __( 'Compliance', 'loyal-security' ),
+		description: __( 'Maps the protections you have switched on to common compliance frameworks.', 'loyal-security' ),
+		bullets: [ __( 'PCI-DSS, GDPR and SOC 2 control checklists', 'loyal-security' ), __( 'Pass/fail per control with guidance', 'loyal-security' ), __( 'Printable report', 'loyal-security' ) ],
 	},
 	'rest-inventory': {
-		title: 'REST Inventory',
-		description: 'Every REST API route on the site, grouped by the plugin or theme that registered it.',
-		bullets: [ 'Spot routes you did not expect', 'Per-route rate limits' ],
+		title: __( 'REST Inventory', 'loyal-security' ),
+		description: __( 'Every REST API route on the site, grouped by the plugin or theme that registered it.', 'loyal-security' ),
+		bullets: [ __( 'Spot routes you did not expect', 'loyal-security' ), __( 'Per-route rate limits', 'loyal-security' ) ],
 	},
 	sentinel: {
-		title: 'Sentinel AI',
-		description: 'An AI security analyst that reviews suspicious activity and recommends — or takes — a response.',
-		bullets: [ 'Plain-language verdicts on suspicious actors', 'Review, autonomous or shadow response modes', 'Every action reversible from the incident feed' ],
+		title: __( 'Sentinel AI', 'loyal-security' ),
+		description: __( 'An AI security analyst that reviews suspicious activity and recommends — or takes — a response.', 'loyal-security' ),
+		bullets: [ __( 'Plain-language verdicts on suspicious actors', 'loyal-security' ), __( 'Review, autonomous or shadow response modes', 'loyal-security' ), __( 'Every action reversible from the incident feed', 'loyal-security' ) ],
 	},
 };
 
 const proScreen = ( route ) => ( props ) => h( ProPanel, { route, ...PRO_SCREENS[ route ], ...props } );
+
+/** Screens that display a country (the audit log column, live traffic, Pro's threat hunting). */
+const COUNTRY_ROUTES = [ 'logs', 'live-traffic', 'threat-hunting' ];
 
 /** Route key -> component. Extend as panels are built. */
 const PANELS = {
@@ -112,11 +116,11 @@ function Placeholder( { route } ) {
 	const meta = ROUTES.find( ( r ) => r.key === route );
 	return h(
 		Card,
-		{ title: meta ? meta.label : 'Coming soon' },
+		{ title: meta ? meta.label : __( 'Coming soon', 'loyal-security' ) },
 		h( EmptyState, {
 			icon: meta ? meta.icon : '🚧',
-			title: 'Panel under construction',
-			hint: 'This module ships in a later build phase.',
+			title: __( 'Panel under construction', 'loyal-security' ),
+			hint: __( 'This module ships in a later build phase.', 'loyal-security' ),
 		} )
 	);
 }
@@ -175,7 +179,7 @@ export function App() {
 				h(
 					'header',
 					{ className: 'ts-topbar' },
-					h( 'h1', null, meta ? meta.label : ( ( window.LoyalSecurity && window.LoyalSecurity.brand_name ) || 'Loyal Security' ) )
+					h( 'h1', null, meta ? meta.label : ( ( window.LoyalSecurity && window.LoyalSecurity.brand_name ) || __( 'Loyal Security', 'loyal-security' ) ) )
 				),
 				h(
 					'div',
@@ -185,13 +189,19 @@ export function App() {
 				),
 				// Countries shown on these screens come from Cloudflare when the site is behind it,
 				// otherwise from the bundled DB-IP Lite table. Its licence (CC BY 4.0, see
-				// data/geo/NOTICE.txt) asks for this link on pages that display or use its results.
-				h(
-					'footer',
-					{ className: 'ts-footer-credit' },
-					'Country data: ',
-					h( 'a', { href: 'https://db-ip.com', target: '_blank', rel: 'noopener noreferrer' }, 'IP Geolocation by DB-IP' )
-				)
+				// data/geo/NOTICE.txt) asks for this link on pages that display its results, so it
+				// appears only on the screens that show a country.
+				COUNTRY_ROUTES.includes( route ) &&
+					h(
+						'footer',
+						{ className: 'ts-footer-credit' },
+						// The link text is DB-IP's required attribution wording, so it stays as is.
+						interpolate(
+							/* translators: <link /> is the "IP Geolocation by DB-IP" attribution link. */
+							__( 'Country data: <link />', 'loyal-security' ),
+							{ link: h( 'a', { href: 'https://db-ip.com', target: '_blank', rel: 'noopener noreferrer' }, 'IP Geolocation by DB-IP' ) }
+						)
+					)
 			),
 			h( Toasts, null ),
 			showConsent &&

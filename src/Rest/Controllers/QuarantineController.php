@@ -73,7 +73,7 @@ class QuarantineController extends AbstractController {
 
 		$path       = (string) $request->get_param( 'path' );
 		$finding_id = (int) $request->get_param( 'finding_id' );
-		$reason     = (string) ( $request->get_param( 'reason' ) ?: 'Manual quarantine' );
+		$reason     = (string) ( $request->get_param( 'reason' ) ?: __( 'Manual quarantine', 'loyal-security' ) );
 
 		// Resolve path from a scan finding when provided.
 		if ( $finding_id && '' === $path ) {
@@ -82,7 +82,8 @@ class QuarantineController extends AbstractController {
 				$finding = $scanner->get_finding( $finding_id );
 				if ( $finding ) {
 					$path   = (string) $finding['path'];
-					$reason = 'Finding #' . $finding_id . ': ' . $finding['rule'];
+					/* translators: 1: finding ID, 2: detection rule ID. */
+					$reason = sprintf( __( 'Finding #%1$d: %2$s', 'loyal-security' ), $finding_id, $finding['rule'] );
 				}
 			}
 		}
@@ -114,7 +115,7 @@ class QuarantineController extends AbstractController {
 		}
 		$res = $incident->restore_file( (int) $request->get_param( 'id' ) );
 		return empty( $res['ok'] )
-			? $this->fail( 'loyalsec_restore_failed', $res['message'] ?? 'Failed.', 500 )
+			? $this->fail( 'loyalsec_restore_failed', $res['message'] ?? __( 'Failed.', 'loyal-security' ), 500 )
 			: $this->ok( $res );
 	}
 

@@ -22,6 +22,7 @@ use LoyalSecurity\Modules\Scanner\ScannerModule;
 use LoyalSecurity\Modules\Backup\BackupModule;
 use LoyalSecurity\Modules\Auth\AuthModule;
 use LoyalSecurity\Modules\Audit\EventCatalog;
+use LoyalSecurity\Modules\Audit\LogRepository;
 
 /**
  * Manage the Loyal Security plugin from the command line.
@@ -31,6 +32,7 @@ use LoyalSecurity\Modules\Audit\EventCatalog;
  *     wp loyal-security status
  *     wp loyal-security scan --quick
  *     wp loyal-security firewall list
+ *     wp loyal-security logs stats
  *     wp loyal-security backup create
  *     wp loyal-security twofa reset admin
  */
@@ -212,6 +214,75 @@ class LoyalSecurityCommand extends WP_CLI_Command {
 
 		$format = isset( $assoc_args['format'] ) ? (string) $assoc_args['format'] : 'table';
 		WP_CLI\Utils\format_items( $format, $rows, array( 'created_at', 'event_type', 'ip', 'request_uri' ) );
+	}
+
+	/**
+	 * Show the audit log's size, or prune it now (age + row cap, in batches).
+	 *
+	 * ## OPTIONS
+	 *
+	 * <subcommand>
+	 * : "stats" or "prune".
+	 * ---
+	 * options:
+	 *   - stats
+	 *   - prune
+	 * ---
+	 *
+	 * [--budget=<seconds>]
+	 * : prune only: stop after this many seconds (the rest continues from WP-Cron).
+	 * ---
+	 * default: 60
+	 * ---
+	 *
+	 * [--format=<format>]
+	 * : stats only: table, json, csv, or yaml.
+	 * ---
+	 * default: table
+	 * ---
+	 *
+	 * ## EXAMPLES
+	 *
+	 *     wp loyal-security logs stats
+	 *     wp loyal-security logs prune --budget=300
+	 *
+	 * @when after_wp_load
+	 *
+	 * @param array<int,string>    $args       Positional args.
+	 * @param array<string,string> $assoc_args Associative args.
+	 */
+	public function logs( $args, $assoc_args ): void {
+		$sub  = $args[0] ?? '';
+		$repo = new LogRepository();
+
+		if ( 'stats' === $sub ) {
+			$s    = $repo->stats( true );
+			$rows = array(
+				array( 'field' => 'Events stored', 'value' => (string) $s['rows'] ),
+				array( 'field' => 'Table size (approx.)', 'value' => null === $s['bytes'] ? 'unknown' : size_format( $s['bytes'], 1 ) ),
+				array( 'field' => 'Oldest event (UTC)', 'value' => (string) ( $s['oldest'] ?? '-' ) ),
+				array( 'field' => 'Retention (days)', 'value' => (string) $s['retention_days'] ),
+				array( 'field' => 'Max events', 'value' => 0 === $s['max_rows'] ? 'no limit' : (string) $s['max_rows'] ),
+				array( 'field' => 'Clear in progress', 'value' => $s['clearing'] ? 'yes' : 'no' ),
+			);
+			$format = isset( $assoc_args['format'] ) ? (string) $assoc_args['format'] : 'table';
+			WP_CLI\Utils\format_items( $format, $rows, array( 'field', 'value' ) );
+			return;
+		}
+
+		if ( 'prune' === $sub ) {
+			$budget = max( 1, min( 3600, (int) ( $assoc_args['budget'] ?? 60 ) ) );
+			$res    = $repo->prune( (float) $budget );
+			$msg    = sprintf( 'Deleted %d by age, %d over the row cap, %d from a pending clear.', $res['age'], $res['cap'], $res['cleared'] );
+			if ( $res['done'] ) {
+				WP_CLI::success( $msg );
+			} else {
+				WP_CLI::warning( $msg . ' Time budget used up; WP-Cron continues in a minute (or run this again).' );
+			}
+			return;
+		}
+
+		WP_CLI::error( "Unknown subcommand '{$sub}'. Try: wp loyal-security logs stats|prune" );
 	}
 
 	/**

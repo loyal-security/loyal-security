@@ -25,7 +25,11 @@ class Quarantine {
 	}
 
 	private function dir(): string {
-		$dir = BanStore::storage_dir() . '/quarantine';
+		$storage = BanStore::storage_dir();
+		if ( '' === $storage ) {
+			return ''; // Never fall back to a "/quarantine" path at the filesystem root.
+		}
+		$dir = $storage . '/quarantine';
 		if ( ! is_dir( $dir ) ) {
 			wp_mkdir_p( $dir );
 		}
@@ -51,9 +55,13 @@ class Quarantine {
 			return array( 'ok' => false, 'message' => __( 'Refusing to quarantine plugin files.', 'loyal-security' ) );
 		}
 
+		$qdir = $this->dir();
+		if ( '' === $qdir ) {
+			return array( 'ok' => false, 'message' => __( 'Could not resolve private storage directory.', 'loyal-security' ) );
+		}
 		$hash  = Filesystem::sha256( $path );
 		$size  = (int) filesize( $path );
-		$store = trailingslashit( $this->dir() ) . gmdate( 'YmdHis' ) . '_' . wp_generate_password( 8, false, false ) . '.quarantine';
+		$store = trailingslashit( $qdir ) . gmdate( 'YmdHis' ) . '_' . wp_generate_password( 8, false, false ) . '.quarantine';
 
 		if ( ! Filesystem::move( $path, $store ) ) {
 			return array( 'ok' => false, 'message' => __( 'Could not move the file (check permissions).', 'loyal-security' ) );

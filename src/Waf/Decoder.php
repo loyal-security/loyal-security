@@ -42,10 +42,17 @@ class Decoder {
 			$this->add( $out, $html );
 		}
 
-		// Strip null bytes and collapse comment-style obfuscation for a normalized view.
+		// Strip null bytes and collapse comment-style obfuscation for a normalized view. Both
+		// C-style /* */ and HTML <!-- --> comments are removed, because attackers split a keyword
+		// or tag across either kind to dodge a literal match (e.g. `<scr<!-- -->ipt>` → `<script>`,
+		// `UN/*x*/ION SEL/*y*/ECT` → `UNION SELECT`). Added as an EXTRA candidate, so the original
+		// bytes are still scored too; a benign value with no comment is unchanged and not re-added.
 		$normal = str_replace( array( "\0", "\r" ), '', $decoded );
 		$normal = preg_replace( '#/\*.*?\*/#s', '', $normal );
-		if ( null !== $normal && $normal !== $decoded ) {
+		if ( is_string( $normal ) ) {
+			$normal = preg_replace( '#<!--.*?-->#s', '', $normal );
+		}
+		if ( is_string( $normal ) && $normal !== $decoded ) {
 			$this->add( $out, $normal );
 		}
 

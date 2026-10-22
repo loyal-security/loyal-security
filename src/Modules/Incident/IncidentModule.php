@@ -255,14 +255,17 @@ class IncidentModule extends AbstractModule {
 
 		$message = $kept > 0
 			? sprintf(
-				/* translators: 1: cleared count, 2: remaining count */
-				__( 'Verified against WordPress.org: cleared %1$d false positive(s); %2$d file(s) still differ from the official copy and were kept for review.', 'loyal-security' ),
-				$cleared,
+				/* translators: %d: number of false positives cleared. */
+				_n( 'Verified against WordPress.org: cleared %d false positive.', 'Verified against WordPress.org: cleared %d false positives.', $cleared, 'loyal-security' ),
+				$cleared
+			) . ' ' . sprintf(
+				/* translators: %d: number of files. */
+				_n( '%d file still differs from the official copy and was kept for review.', '%d files still differ from the official copy and were kept for review.', $kept, 'loyal-security' ),
 				$kept
 			)
 			: sprintf(
-				/* translators: %d: cleared count */
-				__( 'Verified clean against WordPress.org — cleared %d false positive(s). This plugin matches the official copy exactly.', 'loyal-security' ),
+				/* translators: %d: number of false positives cleared. */
+				_n( 'Verified clean against WordPress.org — cleared %d false positive. This plugin matches the official copy exactly.', 'Verified clean against WordPress.org — cleared %d false positives. This plugin matches the official copy exactly.', $cleared, 'loyal-security' ),
 				$cleared
 			);
 
@@ -516,8 +519,8 @@ class IncidentModule extends AbstractModule {
 			JobStore::complete(
 				$job_id,
 				sprintf(
-					/* translators: 1: count, 2: human-readable size */
-					__( 'Cleared %1$d backup(s), freed %2$s.', 'loyal-security' ),
+					/* translators: 1: number of backups, 2: disk space freed, e.g. 12 MB. */
+					_n( 'Cleared %1$d backup, freed %2$s.', 'Cleared %1$d backups, freed %2$s.', (int) $res['deleted'], 'loyal-security' ),
 					(int) $res['deleted'],
 					(string) $res['freed_human']
 				),

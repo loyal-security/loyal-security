@@ -42,7 +42,8 @@ class PasswordPolicy {
 		$min    = (int) $this->settings->get( 'auth', 'pw_min_length', 12 );
 
 		if ( strlen( $password ) < $min ) {
-			$errors[] = sprintf( /* translators: min length */ __( 'Password must be at least %d characters.', 'loyal-security' ), $min );
+			/* translators: %d: minimum password length. */
+			$errors[] = sprintf( _n( 'Password must be at least %d character.', 'Password must be at least %d characters.', $min, 'loyal-security' ), $min );
 		}
 		if ( $this->settings->get( 'auth', 'pw_mixed_case', true ) && ( ! preg_match( '/[a-z]/', $password ) || ! preg_match( '/[A-Z]/', $password ) ) ) {
 			$errors[] = __( 'Password must include both upper and lower case letters.', 'loyal-security' );

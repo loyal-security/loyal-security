@@ -111,7 +111,24 @@ class RestApiGuard {
 		$route     = isset( $_SERVER['REQUEST_URI'] ) ? (string) strtok( sanitize_text_field( wp_unslash( (string) $_SERVER['REQUEST_URI'] ) ), '?' ) : '';
 		$namespace = $this->namespace_of_uri( $route );
 
-		if ( null !== $this->logger ) {
+		$tally = get_option( self::OPT_LEARNING, array() );
+		if ( ! is_array( $tally ) ) {
+			$tally = array();
+		}
+		$now = time();
+
+		// One audit row per namespace per hour is enough to learn from (the tally below keeps
+		// the full count); one per request let anonymous REST traffic fill the log.
+		if ( '' === $namespace ) {
+			// The REST index has no tally entry; a transient marks the hour instead.
+			$log = ! get_transient( 'loyalsec_rest_learning_root' );
+			if ( $log ) {
+				set_transient( 'loyalsec_rest_learning_root', 1, HOUR_IN_SECONDS );
+			}
+		} else {
+			$log = ( $now - (int) ( $tally[ $namespace ]['logged'] ?? 0 ) ) >= HOUR_IN_SECONDS;
+		}
+		if ( null !== $this->logger && $log ) {
 			$this->logger->log(
 				EventCatalog::REST_LEARNING,
 				array( 'namespace' => $namespace, 'route' => $route, 'ip' => \LoyalSecurity\Modules\Firewall\IpResolver::request_ip() ) // phpcs:ignore WordPress.Security.NonceVerification
@@ -121,17 +138,14 @@ class RestApiGuard {
 		if ( '' === $namespace ) {
 			return;
 		}
-
-		$tally = get_option( self::OPT_LEARNING, array() );
-		if ( ! is_array( $tally ) ) {
-			$tally = array();
-		}
-		$now = time();
 		if ( isset( $tally[ $namespace ] ) && is_array( $tally[ $namespace ] ) ) {
 			$tally[ $namespace ]['count']     = (int) $tally[ $namespace ]['count'] + 1;
 			$tally[ $namespace ]['last_seen'] = $now;
 		} else {
 			$tally[ $namespace ] = array( 'count' => 1, 'last_seen' => $now );
+		}
+		if ( $log ) {
+			$tally[ $namespace ]['logged'] = $now;
 		}
 
 		// LRU-trim: keep the most recently seen namespaces if the tally grows past the cap.

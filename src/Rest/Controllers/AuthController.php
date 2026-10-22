@@ -182,7 +182,7 @@ class AuthController extends AbstractController {
 		$code = (string) $request->get_param( 'code' );
 		$res  = $m->twofa()->confirm_enroll( get_current_user_id(), $code );
 		if ( empty( $res['ok'] ) ) {
-			return $this->fail( 'loyalsec_2fa_confirm', $res['message'] ?? 'Failed.', 422 );
+			return $this->fail( 'loyalsec_2fa_confirm', $res['message'] ?? __( 'Failed.', 'loyal-security' ), 422 );
 		}
 		$this->logger()->log( EventCatalog::TWOFA_ENROLLED, array( 'user_id' => get_current_user_id() ) );
 		return $this->ok( $res );
@@ -282,15 +282,62 @@ class AuthController extends AbstractController {
 	 * Current custom-login-URL status for the settings UI.
 	 */
 	public function login_url_status( WP_REST_Request $request ) {
-		$settings = $this->container->make( 'settings' );
-		$enabled  = (bool) $settings->get( 'auth', 'login_url_enabled', false );
-		$slug     = (string) $settings->get( 'auth', 'login_url_slug', '' );
-		return $this->ok( array(
-			'enabled' => $enabled,
-			'slug'    => $slug,
-			'applied' => ( new LoginUrlInstaller() )->is_applied(),
-			'url'     => ( $enabled && '' !== $slug ) ? home_url( '/' . $slug ) : '',
-		) );
+		$settings  = $this->container->make( 'settings' );
+		$enabled   = (bool) $settings->get( 'auth', 'login_url_enabled', false );
+		$slug      = (string) $settings->get( 'auth', 'login_url_slug', '' );
+		$installer = new LoginUrlInstaller();
+		$nginx     = LoginUrlInstaller::is_nginx();
+		$data      = array(
+			'enabled'        => $enabled,
+			'slug'           => $slug,
+			'applied'        => $installer->is_applied(),
+			'url'            => ( $enabled && '' !== $slug ) ? home_url( '/' . $slug ) : '',
+			'server'         => $nginx ? 'nginx' : 'other',
+			'nginx_variant'  => LoginUrlInstaller::default_nginx_variant(),
+			'nginx_filename' => LoginUrlInstaller::NGINX_FILENAME,
+			'recovery'       => LoginUrlInstaller::RECOVERY_DEFINE,
+		);
+
+		// Pre-save step on Nginx: the complete rules for a proposed slug, both variants.
+		$proposed = $request->get_param( 'slug' );
+		if ( null !== $proposed && '' !== (string) $proposed ) {
+			$checked = $this->validated_login_slug( (string) $proposed );
+			if ( is_wp_error( $checked ) ) {
+				return $checked;
+			}
+			$data['proposed']    = $checked;
+			$data['nginx_rules'] = array();
+			foreach ( LoginUrlInstaller::NGINX_VARIANTS as $variant ) {
+				$data['nginx_rules'][ $variant ] = $installer->nginx_rules( $checked, $variant );
+			}
+		} elseif ( $enabled && '' !== $slug && $nginx ) {
+			$data['nginx_rules'] = array();
+			foreach ( LoginUrlInstaller::NGINX_VARIANTS as $variant ) {
+				$data['nginx_rules'][ $variant ] = $installer->nginx_rules( $slug, $variant );
+			}
+		}
+
+		return $this->ok( $data );
+	}
+
+	/**
+	 * The slug rules shared by the pre-save rules preview and the save itself.
+	 *
+	 * @param string $raw Submitted slug.
+	 * @return string|WP_Error
+	 */
+	private function validated_login_slug( string $raw ) {
+		$slug = sanitize_title( $raw );
+		if ( '' === $slug || strlen( $slug ) < 3 || strlen( $slug ) > 64 || ! preg_match( '/^[a-z0-9-]+$/', $slug ) ) {
+			return $this->fail( 'loyalsec_login_url_invalid', __( 'Choose a slug of 3–64 letters, numbers, or hyphens.', 'loyal-security' ), 422 );
+		}
+		if ( in_array( $slug, self::RESERVED_SLUGS, true ) ) {
+			return $this->fail( 'loyalsec_login_url_reserved', __( 'That slug is reserved — choose another.', 'loyal-security' ), 422 );
+		}
+		if ( function_exists( 'get_page_by_path' ) && get_page_by_path( $slug, OBJECT, get_post_types( array( 'public' => true ) ) ) ) {
+			return $this->fail( 'loyalsec_login_url_collision', __( 'That slug is already used by a page/post on this site — choose another.', 'loyal-security' ), 422 );
+		}
+		return $slug;
 	}
 
 	/**
@@ -309,15 +356,13 @@ class AuthController extends AbstractController {
 			return $this->ok( array( 'enabled' => false ) );
 		}
 
-		$slug = sanitize_title( (string) $request->get_param( 'slug' ) );
-		if ( '' === $slug || strlen( $slug ) < 3 || strlen( $slug ) > 64 || ! preg_match( '/^[a-z0-9-]+$/', $slug ) ) {
-			return $this->fail( 'loyalsec_login_url_invalid', __( 'Choose a slug of 3–64 letters, numbers, or hyphens.', 'loyal-security' ), 422 );
+		$slug = $this->validated_login_slug( (string) $request->get_param( 'slug' ) );
+		if ( is_wp_error( $slug ) ) {
+			return $slug;
 		}
-		if ( in_array( $slug, self::RESERVED_SLUGS, true ) ) {
-			return $this->fail( 'loyalsec_login_url_reserved', __( 'That slug is reserved — choose another.', 'loyal-security' ), 422 );
-		}
-		if ( function_exists( 'get_page_by_path' ) && get_page_by_path( $slug, OBJECT, get_post_types( array( 'public' => true ) ) ) ) {
-			return $this->fail( 'loyalsec_login_url_collision', __( 'That slug is already used by a page/post on this site — choose another.', 'loyal-security' ), 422 );
+		$variant = sanitize_key( (string) $request->get_param( 'nginx_variant' ) );
+		if ( ! in_array( $variant, LoginUrlInstaller::NGINX_VARIANTS, true ) ) {
+			$variant = LoginUrlInstaller::default_nginx_variant();
 		}
 
 		$installer = new LoginUrlInstaller();
@@ -333,7 +378,7 @@ class AuthController extends AbstractController {
 				$res['message'],
 				array(
 					'status'        => 500,
-					'nginx_snippet' => $installer->nginx_snippet( $slug ),
+					'nginx_snippet' => $installer->nginx_rules( $slug, $variant ),
 				)
 			);
 		}
@@ -342,21 +387,25 @@ class AuthController extends AbstractController {
 		$url = home_url( '/' . $slug );
 		$this->logger()->log( EventCatalog::LOGIN_URL_ENABLED, array( 'slug' => $slug ) );
 
+		// Sent exactly once, and only here: after the self-test passed and the setting is saved.
+		$nginx_rules = LoginUrlInstaller::is_nginx() ? $installer->nginx_rules( $slug, $variant ) : '';
 		$admin_email = get_option( 'admin_email' );
+		$mailed      = false;
 		if ( $admin_email ) {
-			wp_mail(
-				$admin_email,
-				__( '[Loyal Security] Your custom login URL', 'loyal-security' ),
-				sprintf(
-					/* translators: 1: site name, 2: new login URL */
-					__( "Loyal Security enabled a custom login URL on %1\$s.\n\nNew login page: %2\$s\n\nThe original /wp-login.php now returns a 404 for the plain login form. Keep this email — if the site becomes unreachable, an administrator with file access can add define('LOYALSEC_DISABLE_LOGIN_URL', true); to wp-config.php to restore the original URL immediately.", 'loyal-security' ),
-					get_bloginfo( 'name' ),
-					$url
-				)
-			);
+			$mail   = $installer->confirmation_email( (string) get_bloginfo( 'name' ), $url, $slug, $nginx_rules );
+			$mailed = (bool) wp_mail( $admin_email, $mail['subject'], $mail['body'] );
 		}
 
-		return $this->ok( array( 'enabled' => true, 'slug' => $slug, 'url' => $url, 'nginx_snippet' => $installer->nginx_snippet( $slug ) ) );
+		return $this->ok( array(
+			'enabled'       => true,
+			'slug'          => $slug,
+			'url'           => $url,
+			'server'        => '' !== $nginx_rules ? 'nginx' : 'other',
+			'nginx_variant' => $variant,
+			'nginx_snippet' => $installer->nginx_rules( $slug, $variant ),
+			'recovery'      => LoginUrlInstaller::RECOVERY_DEFINE,
+			'mailed'        => $mailed,
+		) );
 	}
 
 	/**
@@ -368,7 +417,8 @@ class AuthController extends AbstractController {
 		/** @var \LoyalSecurity\Core\Settings $settings */
 		$settings = $this->container->make( 'settings' );
 		$module   = $this->module();
-		if ( ! $module ) {
+		// Nobody is pending while enforcement is switched off, whatever roles are listed.
+		if ( ! $module || ! $settings->get( 'auth', 'force_2fa', false ) ) {
 			return $this->ok( array() );
 		}
 

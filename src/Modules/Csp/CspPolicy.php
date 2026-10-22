@@ -64,6 +64,28 @@ class CspPolicy {
 	 *                       for any script that calls eval()/new Function(), so it's opt-in
 	 *                       rather than always-on.
 	 */
+	/**
+	 * Whether a string is ONE CSP source expression: a quoted keyword/nonce/hash ('self',
+	 * 'unsafe-inline', 'sha256-…'), a scheme (https:, data:), `*`, or a host with optional
+	 * scheme, port and path. Whitespace, `;` and `,` are never allowed: they would split the
+	 * value into several sources or start a new directive.
+	 *
+	 * @param mixed $value Candidate source.
+	 */
+	public static function is_valid_source( $value ): bool {
+		if ( ! is_string( $value ) || '' === $value || strlen( $value ) > 255 ) {
+			return false;
+		}
+		return 1 === preg_match( "~^(?:'[A-Za-z0-9+/=_-]+'|[a-z][a-z0-9+.-]*:|\\*|(?:[a-z][a-z0-9+.-]*://)?(?:\\*\\.)?[A-Za-z0-9.-]+(?::(?:[0-9]+|\\*))?(?:/[^\\s;,']*)?)$~i", $value );
+	}
+
+	/**
+	 * Whether a directive name looks like a CSP directive (letters and hyphens only).
+	 */
+	public static function is_valid_directive( string $directive ): bool {
+		return 1 === preg_match( '/^[a-z][a-z-]*$/', $directive );
+	}
+
 	public static function build( array $settings, string $nonce = '', bool $strict_eval = false ): string {
 		$directives = self::BASE;
 
@@ -79,8 +101,10 @@ class CspPolicy {
 		}
 
 		foreach ( (array) ( $settings['custom_directives'] ?? array() ) as $directive => $values ) {
-			if ( is_array( $values ) ) {
-				$directives[ $directive ] = self::merge_values( $directives[ $directive ] ?? array(), $values );
+			// A stored value that is not one valid source (e.g. "a; script-src *") never reaches
+			// the header, whichever path stored it.
+			if ( is_array( $values ) && self::is_valid_directive( (string) $directive ) ) {
+				$directives[ $directive ] = self::merge_values( $directives[ $directive ] ?? array(), array_values( array_filter( $values, array( self::class, 'is_valid_source' ) ) ) );
 			}
 		}
 

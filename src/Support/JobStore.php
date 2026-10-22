@@ -36,7 +36,7 @@ class JobStore {
 				'type'    => $type,
 				'status'  => 'queued',
 				'pct'     => 0,
-				'step'    => 'Queued…',
+				'step'    => __( 'Queued…', 'loyal-security' ),
 				'steps'   => [],
 				'result'  => null,
 				'error'   => null,

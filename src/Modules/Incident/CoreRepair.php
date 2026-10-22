@@ -127,9 +127,12 @@ class CoreRepair {
 
 		$out['ok'] = true;
 		$out['message'] = sprintf(
-			/* translators: 1: files restored, 2: files removed */
-			__( 'Core repaired: %1$d file(s) restored, %2$d foreign file(s) removed.', 'loyal-security' ),
-			count( $out['replaced'] ),
+			/* translators: %d: number of files restored. */
+			_n( 'Core repaired: %d file restored.', 'Core repaired: %d files restored.', count( $out['replaced'] ), 'loyal-security' ),
+			count( $out['replaced'] )
+		) . ' ' . sprintf(
+			/* translators: %d: number of files removed. */
+			_n( '%d foreign file removed.', '%d foreign files removed.', count( $out['removed'] ), 'loyal-security' ),
 			count( $out['removed'] )
 		);
 		return $out;

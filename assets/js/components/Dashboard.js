@@ -8,6 +8,7 @@ import { Card, Spinner, Badge, Button, EmptyState, ScrollPanel } from './ui.js';
 import { ActivityItem } from './ActivityItem.js';
 import { useStore } from '../store.js';
 import { useIsPro } from './ProGate.js';
+import { __, sprintf, interpolate } from '../i18n.js';
 
 export function Dashboard() {
 	const store = useStore();
@@ -41,15 +42,15 @@ export function Dashboard() {
 	}, [] );
 
 	if ( loading && ! status ) {
-		return h( 'div', { className: 'ts-loading' }, h( Spinner, null ), h( 'span', null, 'Loading security status…' ) );
+		return h( 'div', { className: 'ts-loading' }, h( Spinner, null ), h( 'span', null, __( 'Loading security status…', 'loyal-security' ) ) );
 	}
 
 	if ( error ) {
 		return h(
 			Card,
-			{ title: 'Unable to load status' },
+			{ title: __( 'Unable to load status', 'loyal-security' ) },
 			h( 'p', { className: 'ts-error' }, error ),
-			h( Button, { onClick: load, variant: 'primary' }, 'Retry' )
+			h( Button, { onClick: load, variant: 'primary' }, __( 'Retry', 'loyal-security' ) )
 		);
 	}
 
@@ -66,26 +67,26 @@ export function Dashboard() {
 		/* ---- Plan banner ------------------------------------------------- */
 		h( 'div', { className: 'ts-plan-banner ts-plan-banner--' + tier },
 			h( 'div', { className: 'ts-plan-banner__left' },
-				h( 'span', { className: 'ts-plan-badge' }, isPro ? '⭐ Pro' : '🆓 Free Plan' ),
+				h( 'span', { className: 'ts-plan-badge' }, isPro ? __( '⭐ Pro', 'loyal-security' ) : __( '🆓 Free Plan', 'loyal-security' ) ),
 				isPro
-					? h( 'span', { className: 'ts-plan-banner__text' }, 'Loyal Security Pro is active. Thank you for your support!' )
-					: h( 'span', { className: 'ts-plan-banner__text' }, 'Everything that protects this site is included. The separate Loyal Security Pro plugin adds automation, hourly threat-intelligence updates and agency tools.' )
+					? h( 'span', { className: 'ts-plan-banner__text' }, __( 'Loyal Security Pro is active. Thank you for your support!', 'loyal-security' ) )
+					: h( 'span', { className: 'ts-plan-banner__text' }, __( 'Everything that protects this site is included. The separate Loyal Security Pro plugin adds automation, hourly threat-intelligence updates and agency tools.', 'loyal-security' ) )
 			),
-			! isPro && h( 'a', { href: upgradeUrl, className: 'ts-plan-banner__cta' }, 'About Pro →' )
+			! isPro && h( 'a', { href: upgradeUrl, className: 'ts-plan-banner__cta' }, __( 'About Pro →', 'loyal-security' ) )
 		),
 
 		/* ---- Pro teaser --------------------------------------------------- */
 		! isPro && h(
 			Card,
 			{
-				title: 'What Pro adds',
-				actions: h( Button, { variant: 'primary', onClick: () => { window.location.hash = '#/upgrade'; } }, 'See Pro' ),
+				title: __( 'What Pro adds', 'loyal-security' ),
+				actions: h( Button, { variant: 'primary', onClick: () => { window.location.hash = '#/upgrade'; } }, __( 'See Pro', 'loyal-security' ) ),
 			},
 			h( 'ul', { className: 'ts-reclist' },
-				h( 'li', { className: 'ts-reclist__item' }, h( 'strong', null, 'Under Attack Mode' ), ' - one-click emergency lockdown when you are actively being targeted' ),
-				h( 'li', { className: 'ts-reclist__item' }, h( 'strong', null, 'Sentinel AI' ), ' - correlates attack signals into one verdict instead of a hundred raw log lines' ),
-				h( 'li', { className: 'ts-reclist__item' }, h( 'strong', null, 'Daily scans & auto-quarantine' ), ' - infected files isolated the moment they are found, not on your next login' ),
-				h( 'li', { className: 'ts-reclist__item' }, h( 'strong', null, 'Agency tooling' ), ' - white-label branding, staff roles, and a hub dashboard for managing client sites' )
+				h( 'li', { className: 'ts-reclist__item' }, interpolate( __( '<strong>Under Attack Mode</strong> - one-click emergency lockdown when you are actively being targeted', 'loyal-security' ), { strong: h( 'strong' ) } ) ),
+				h( 'li', { className: 'ts-reclist__item' }, interpolate( __( '<strong>Sentinel AI</strong> - correlates attack signals into one verdict instead of a hundred raw log lines', 'loyal-security' ), { strong: h( 'strong' ) } ) ),
+				h( 'li', { className: 'ts-reclist__item' }, interpolate( __( '<strong>Daily scans & auto-quarantine</strong> - infected files isolated the moment they are found, not on your next login', 'loyal-security' ), { strong: h( 'strong' ) } ) ),
+				h( 'li', { className: 'ts-reclist__item' }, interpolate( __( '<strong>Agency tooling</strong> - white-label branding, staff roles, and a hub dashboard for managing client sites', 'loyal-security' ), { strong: h( 'strong' ) } ) )
 			)
 		),
 
@@ -97,16 +98,16 @@ export function Dashboard() {
 		h(
 			Card,
 			{
-				title: '🚀 Setup Wizard',
-				actions: h( Button, { variant: 'ghost', onClick: () => { window.location.hash = '#/onboarding'; } }, 'Open full wizard →' ),
+				title: __( '🚀 Setup Wizard', 'loyal-security' ),
+				actions: h( Button, { variant: 'ghost', onClick: () => { window.location.hash = '#/onboarding'; } }, __( 'Open full wizard →', 'loyal-security' ) ),
 			},
 			h( 'p', { className: 'ts-muted', style: { marginTop: 0 } },
-				'Switch presets any time — this only changes what gets pre-checked next, nothing is applied until you confirm.'
+				__( 'Switch presets any time — this only changes what gets pre-checked next, nothing is applied until you confirm.', 'loyal-security' )
 			),
 			h( 'div', { className: 'ts-actions-row' },
-				h( Button, { variant: 'default', onClick: () => { window.location.hash = '#/onboarding?type=blog'; } }, 'Blog / content site' ),
-				h( Button, { variant: 'default', onClick: () => { window.location.hash = '#/onboarding?type=store'; } }, 'Store / eCommerce' ),
-				h( Button, { variant: 'default', onClick: () => { window.location.hash = '#/onboarding?type=agency'; } }, 'Agency-managed site' )
+				h( Button, { variant: 'default', onClick: () => { window.location.hash = '#/onboarding?type=blog'; } }, __( 'Blog / content site', 'loyal-security' ) ),
+				h( Button, { variant: 'default', onClick: () => { window.location.hash = '#/onboarding?type=store'; } }, __( 'Store / eCommerce', 'loyal-security' ) ),
+				h( Button, { variant: 'default', onClick: () => { window.location.hash = '#/onboarding?type=agency'; } }, __( 'Agency-managed site', 'loyal-security' ) )
 			)
 		),
 
@@ -119,26 +120,26 @@ export function Dashboard() {
 				{ className: 'ts-score ts-score--' + gradeTone },
 				h( 'div', { className: 'ts-score__num' }, s.score ?? '—' ),
 				h( 'div', { className: 'ts-score__meta' },
-					h( 'div', { className: 'ts-score__grade' }, 'Grade ' + ( s.grade || '?' ) ),
-					h( 'div', { className: 'ts-score__sub' }, 'Security score' ),
+					h( 'div', { className: 'ts-score__grade' }, sprintf( /* translators: %s: letter grade of the security score, A to F. */ __( 'Grade %s', 'loyal-security' ), s.grade || '?' ) ),
+					h( 'div', { className: 'ts-score__sub' }, __( 'Security score', 'loyal-security' ) ),
 					null != s.score_trend && h( 'div', {
 						className: 'ts-score__trend' + ( s.score_trend > 0 ? ' is-up' : s.score_trend < 0 ? ' is-down' : ' is-flat' ),
-						title: 'Compared to 7 days ago',
-					}, s.score_trend > 0 ? ( '▲ +' + s.score_trend ) : ( s.score_trend < 0 ? ( '▼ ' + s.score_trend ) : '– steady' ) )
+						title: __( 'Compared to 7 days ago', 'loyal-security' ),
+					}, s.score_trend > 0 ? ( '▲ +' + s.score_trend ) : ( s.score_trend < 0 ? ( '▼ ' + s.score_trend ) : __( '– steady', 'loyal-security' ) ) )
 				)
 			),
 			// Counter tiles.
 			h(
 				'div',
 				{ className: 'ts-tiles' },
-				tile( '', counters.waf_blocks_24h ?? 0, 'WAF blocks (24h)' ),
-				tile( '', counters.active_bans ?? 0, 'Active bans' ),
-				tile( '', counters.open_findings ?? 0, 'Open findings' ),
-				tile( '', counters.quarantined ?? 0, 'Quarantined' ),
-				tile( '', counters.failed_logins_24h ?? 0, 'Failed logins (24h)' ),
+				tile( '', counters.waf_blocks_24h ?? 0, __( 'WAF blocks (24h)', 'loyal-security' ) ),
+				tile( '', counters.active_bans ?? 0, __( 'Active bans', 'loyal-security' ) ),
+				tile( '', counters.open_findings ?? 0, __( 'Open findings', 'loyal-security' ) ),
+				tile( '', counters.quarantined ?? 0, __( 'Quarantined', 'loyal-security' ) ),
+				tile( '', counters.failed_logins_24h ?? 0, __( 'Failed logins (24h)', 'loyal-security' ) ),
 				// Only surfaced when at least one installed plugin is in a patch gap, so the row
 				// stays quiet otherwise. Clickable through to Threat Intelligence for detail.
-				( counters.patch_gap ?? 0 ) > 0 && tile( '🛡️', counters.patch_gap, 'Patch-gap shielded', 'threatintel' )
+				( counters.patch_gap ?? 0 ) > 0 && tile( '🛡️', counters.patch_gap, __( 'Patch-gap shielded', 'loyal-security' ), 'threatintel' )
 			)
 		),
 		h(
@@ -146,7 +147,7 @@ export function Dashboard() {
 			{ className: 'ts-grid ts-grid--cols' },
 			h(
 				Card,
-				{ title: 'Recommendations' },
+				{ title: __( 'Recommendations', 'loyal-security' ) },
 				( s.recommendations && s.recommendations.length )
 					? h( 'ul', { className: 'ts-reclist' }, s.recommendations.map( ( r, i ) => {
 							// Recommendations may be plain strings (legacy) or { text, action, route, highlight }.
@@ -158,14 +159,14 @@ export function Dashboard() {
 								h( 'span', null, text ),
 								route && h( Button, { variant: 'primary', onClick: () => {
 									window.location.hash = '#/' + route + ( highlight ? '?highlight=' + encodeURIComponent( highlight ) : '' );
-								} }, action || 'Fix' )
+								} }, action || __( 'Fix', 'loyal-security' ) )
 							);
 						} ) )
-					: h( EmptyState, { icon: '✅', title: 'All clear', hint: 'No outstanding recommendations.' } )
+					: h( EmptyState, { icon: '✅', title: __( 'All clear', 'loyal-security' ), hint: __( 'No outstanding recommendations.', 'loyal-security' ) } )
 			),
 			h(
 				Card,
-				{ title: 'Module health' },
+				{ title: __( 'Module health', 'loyal-security' ) },
 				h(
 					ScrollPanel,
 					null,
@@ -177,7 +178,7 @@ export function Dashboard() {
 								'li',
 								{ key: m.id, className: 'ts-modlist__item' },
 								h( 'span', null, m.title ),
-								h( Badge, { tone: m.enabled ? 'success' : 'neutral' }, m.enabled ? 'Enabled' : 'Off' )
+								h( Badge, { tone: m.enabled ? 'success' : 'neutral' }, m.enabled ? __( 'Enabled', 'loyal-security' ) : __( 'Off', 'loyal-security' ) )
 							)
 						)
 					)
@@ -187,13 +188,14 @@ export function Dashboard() {
 		tiTier === 'free' && h(
 			Card,
 			{
-				title: '🌐 Hourly threat-intelligence updates',
-				actions: h( Button, { variant: 'primary', onClick: () => { window.location.hash = '#/threatintel'; } }, 'Learn more' ),
+				title: __( '🌐 Hourly threat-intelligence updates', 'loyal-security' ),
+				actions: h( Button, { variant: 'primary', onClick: () => { window.location.hash = '#/threatintel'; } }, __( 'Learn more', 'loyal-security' ) ),
 			},
 			h( 'p', { style: { margin: 0 } },
-				'This site receives firewall, malware and vulnerability updates twice a day. A ',
-				h( 'strong', null, 'Pro' ),
-				' subscription to the feed service delivers them every hour.'
+				interpolate(
+					__( 'This site receives firewall, malware and vulnerability updates twice a day. A <strong>Pro</strong> subscription to the feed service delivers them every hour.', 'loyal-security' ),
+					{ strong: h( 'strong' ) }
+				)
 			)
 		),
 		h(
@@ -201,7 +203,7 @@ export function Dashboard() {
 			{ className: 'ts-grid ts-grid--cols' },
 			h(
 				Card,
-				{ title: 'Recent critical activity', actions: h( 'a', { href: '#/logs', className: 'ts-card__link' }, 'View all →' ) },
+				{ title: __( 'Recent critical activity', 'loyal-security' ), actions: h( 'a', { href: '#/logs', className: 'ts-card__link' }, __( 'View all →', 'loyal-security' ) ) },
 				( s.recent_events && s.recent_events.length )
 					? h(
 							ScrollPanel,
@@ -212,7 +214,7 @@ export function Dashboard() {
 								s.recent_events.map( ( ev ) => h( ActivityItem, { key: ev.id, event: ev } ) )
 							)
 					  )
-					: h( EmptyState, { icon: '🌿', title: 'All quiet', hint: 'No attacks or critical events recorded yet — that’s a good sign.' } )
+					: h( EmptyState, { icon: '🌿', title: __( 'All quiet', 'loyal-security' ), hint: __( 'No attacks or critical events recorded yet — that’s a good sign.', 'loyal-security' ) } )
 			),
 			h( LoginTimeline, null )
 		)
@@ -231,7 +233,7 @@ function tile( icon, value, label, route ) {
 			{
 				type: 'button',
 				className: 'ts-tile ts-tile--link',
-				title: 'View details',
+				title: __( 'View details', 'loyal-security' ),
 				onClick: () => { window.location.hash = '#/' + route; },
 			},
 			...inner
@@ -263,7 +265,7 @@ function LoginTimeline() {
 	} else if ( items === null ) {
 		body = h( 'div', { className: 'ts-loading' }, h( Spinner, null ) );
 	} else if ( ! items.length ) {
-		body = h( EmptyState, { icon: '🔐', title: 'No login activity', hint: 'No recent sign-in attempts recorded yet.' } );
+		body = h( EmptyState, { icon: '🔐', title: __( 'No login activity', 'loyal-security' ), hint: __( 'No recent sign-in attempts recorded yet.', 'loyal-security' ) } );
 	} else {
 		body = h( ScrollPanel, null, h( 'ul', { className: 'ts-feed' },
 			items.slice( 0, 10 ).map( ( ev, i ) => {
@@ -271,11 +273,11 @@ function LoginTimeline() {
 				return h( 'li', { key: i, className: 'ts-login-row', style: { display: 'flex', alignItems: 'center', gap: '8px' } },
 					h( 'span', {
 						className: 'ts-login-dot',
-						title: ok ? 'Successful login' : 'Failed / blocked',
+						title: ok ? __( 'Successful login', 'loyal-security' ) : __( 'Failed / blocked', 'loyal-security' ),
 						role: 'img',
 						// Not color-only: give assistive tech (and color-blind users, via the
 						// title tooltip) an explicit label for the success/failure state.
-						'aria-label': ok ? 'Successful login' : 'Failed or blocked login',
+						'aria-label': ok ? __( 'Successful login', 'loyal-security' ) : __( 'Failed or blocked login', 'loyal-security' ),
 						style: {
 							flex: '0 0 auto',
 							width: '9px',
@@ -292,7 +294,7 @@ function LoginTimeline() {
 		) );
 	}
 
-	return h( Card, { title: 'Recent Login Activity', className: 'ts-login-timeline' }, body );
+	return h( Card, { title: __( 'Recent Login Activity', 'loyal-security' ), className: 'ts-login-timeline' }, body );
 }
 
 /** Render an ISO/SQL timestamp as a compact relative "time ago" string. */
@@ -303,11 +305,11 @@ function timeAgo( ts ) {
 	const then = new Date( ( ( s ) => ( /T[\d:.]+$/.test( s ) ? s + 'Z' : s ) )( ( '' + ts ).replace( ' ', 'T' ) ) ).getTime();
 	if ( isNaN( then ) ) return ts;
 	const secs = Math.max( 0, Math.floor( ( Date.now() - then ) / 1000 ) );
-	if ( secs < 60 ) return secs + 's ago';
+	if ( secs < 60 ) return sprintf( /* translators: %s: number of seconds (compact form). */ __( '%ss ago', 'loyal-security' ), secs );
 	const mins = Math.floor( secs / 60 );
-	if ( mins < 60 ) return mins + 'm ago';
+	if ( mins < 60 ) return sprintf( /* translators: %s: number of minutes (compact form). */ __( '%sm ago', 'loyal-security' ), mins );
 	const hrs = Math.floor( mins / 60 );
-	if ( hrs < 24 ) return hrs + 'h ago';
+	if ( hrs < 24 ) return sprintf( /* translators: %s: number of hours (compact form). */ __( '%sh ago', 'loyal-security' ), hrs );
 	const days = Math.floor( hrs / 24 );
-	return days + 'd ago';
+	return sprintf( /* translators: %s: number of days (compact form). */ __( '%sd ago', 'loyal-security' ), days );
 }

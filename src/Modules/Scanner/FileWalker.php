@@ -54,12 +54,19 @@ class FileWalker {
 	 * @return string[] Normalized paths without a trailing slash.
 	 */
 	private function skip_paths(): array {
-		$storage = \LoyalSecurity\Modules\Firewall\BanStore::storage_dir();
-		if ( '' === $storage ) {
+		$root = \LoyalSecurity\Support\Storage::root();
+		if ( '' === $root ) {
 			return array();
 		}
-		$storage = untrailingslashit( wp_normalize_path( $storage ) );
-		return array( $storage . '/waf-kernel', $storage . '/feed', $storage . '/backups', $storage . '/quarantine' );
+		$root  = untrailingslashit( wp_normalize_path( $root ) );
+		$skips = array( $root . '/waf-kernel', $root . '/feed' );
+		$data  = \LoyalSecurity\Modules\Firewall\BanStore::storage_dir();
+		if ( '' !== $data ) {
+			$data    = untrailingslashit( wp_normalize_path( $data ) );
+			$skips[] = $data . '/backups';
+			$skips[] = $data . '/quarantine';
+		}
+		return $skips;
 	}
 
 	/**

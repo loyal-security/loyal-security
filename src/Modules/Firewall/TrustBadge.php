@@ -112,7 +112,7 @@ class TrustBadge {
 		$label = $blocked > 0
 			? sprintf(
 				/* translators: %s: number of blocked attacks in the last 30 days, formatted with thousands separator. */
-				__( '%s attacks blocked (30d)', 'loyal-security' ),
+				_n( '%s attack blocked (30d)', '%s attacks blocked (30d)', $blocked, 'loyal-security' ),
 				number_format_i18n( $blocked )
 			)
 			: __( 'Actively monitored', 'loyal-security' );

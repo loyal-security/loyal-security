@@ -80,6 +80,8 @@ class Assets {
 			'telemetry'   => $this->telemetry_state(),
 			'tier'        => $tier,
 			'brand_name'  => \LoyalSecurity\Support\Brand::name(),
+			// Role slug => WordPress's own translated role name, for the 2FA role lists.
+			'roles'       => array_map( 'translate_user_role', wp_roles()->get_names() ),
 			'upgrade_url'  => admin_url( 'admin.php?page=loyal-security' ) . '#/upgrade',
 			'checkout_url' => 'https://licensekit.loyalsecuritywp.com/register',
 			'pricing_url'  => 'https://licensekit.loyalsecuritywp.com/pricing',
@@ -113,6 +115,7 @@ class Assets {
 		$dir  = LOYALSEC_PATH . 'assets/js/';
 		$base = LOYALSEC_URL . 'assets/js/';
 		$deps = array();
+		$rels = array();
 		foreach ( array_merge( (array) glob( $dir . '*.js' ), (array) glob( $dir . 'components/*.js' ) ) as $file ) {
 			$rel = ltrim( str_replace( '\\', '/', substr( (string) $file, strlen( $dir ) ) ), '/' );
 			if ( '' === $rel || in_array( $rel, self::CLASSIC_SCRIPTS, true ) ) {
@@ -121,7 +124,10 @@ class Assets {
 			$id = $base . $rel;
 			wp_register_script_module( $id, $id, array(), $ver . '.' . (int) filemtime( (string) $file ) );
 			$deps[] = $id;
+			$rels[] = $rel;
 		}
+
+		$this->add_module_translations( $rels );
 
 		wp_enqueue_script_module( self::ENTRY_MODULE, $base . 'app.js', $deps, $ver . '.' . (int) filemtime( $dir . 'app.js' ) );
 
@@ -132,6 +138,50 @@ class Assets {
 			add_action( 'admin_print_footer_scripts', array( $modules, 'print_import_map' ), 9 );
 			add_action( 'admin_print_footer_scripts', array( $modules, 'print_enqueued_script_modules' ) );
 		}
+	}
+
+	/**
+	 * Hand the dashboard modules' translations to wp.i18n before the modules run.
+	 *
+	 * wp_set_script_translations() only works for classic scripts, and the dashboard is made of
+	 * script modules. Translations for JavaScript come as one JSON file per source file, named
+	 * after the md5 of the file's path inside the plugin (that is how translate.wordpress.org
+	 * language packs ship them). load_script_textdomain() finds that file for a classic handle,
+	 * so each module is registered under a throwaway classic handle just for the lookup, then
+	 * deregistered: it is never enqueued. The JSON found is printed after the `loyalsec-app`
+	 * script, which depends on wp-i18n and runs before the (deferred) modules, so strings in
+	 * module-level constants are translated too.
+	 *
+	 * @param string[] $rels Module paths relative to assets/js/, e.g. `components/App.js`.
+	 */
+	private function add_module_translations( array $rels ): void {
+		$chunks = array();
+		foreach ( $rels as $rel ) {
+			$handle = 'loyalsec-i18n-' . md5( $rel );
+			wp_register_script( $handle, LOYALSEC_URL . 'assets/js/' . $rel, array(), LOYALSEC_VERSION, true );
+			$json = load_script_textdomain( $handle, 'loyal-security', LOYALSEC_PATH . 'languages' );
+			wp_deregister_script( $handle );
+			if ( is_string( $json ) && '' !== $json ) {
+				$chunks[] = $json;
+			}
+		}
+		if ( ! $chunks ) {
+			return;
+		}
+
+		// Same shape as the inline script wp_set_script_translations() prints, once per file.
+		// setLocaleData() merges into the domain's existing data, so the files add up.
+		wp_add_inline_script(
+			'loyalsec-app',
+			'( function ( domain, files ) {' .
+				'files.forEach( function ( t ) {' .
+					'var data = t.locale_data[ domain ] || t.locale_data.messages;' .
+					'data[""].domain = domain;' .
+					'wp.i18n.setLocaleData( data, domain );' .
+				'} );' .
+			'} )( "loyal-security", [' . implode( ',', $chunks ) . '] );',
+			'after'
+		);
 	}
 
 	/**

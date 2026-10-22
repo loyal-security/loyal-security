@@ -138,6 +138,9 @@ class AuthModule extends AbstractModule {
 		// Custom login URL — only once a slug is actually configured (the installer's
 		// self-test + auto-rollback runs when the admin saves it; see LoginUrlController).
 		$slug = (string) $this->setting( 'login_url_slug', '' );
+		if ( class_exists( LoginUrlGuard::class ) ) {
+			LoginUrlGuard::register_probe(); // Answers the save-time self-test only; see the method.
+		}
 		if ( class_exists( LoginUrlGuard::class ) && $this->setting( 'login_url_enabled', false ) && '' !== $slug ) {
 			( new LoginUrlGuard( $slug, $this->logger() ) )->register();
 		}

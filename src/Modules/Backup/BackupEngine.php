@@ -58,14 +58,14 @@ class BackupEngine {
 			wp_raise_memory_limit( 'admin' );
 		}
 
-		$p( 5, 'Getting ready…' );
+		$p( 5, __( 'Getting ready…', 'loyal-security' ) );
 
 		list( $id, $dir ) = $this->store->allocate();
 		if ( '' === $dir ) {
 			return array( 'ok' => false, 'message' => __( 'Could not create the backup directory.', 'loyal-security' ) );
 		}
 
-		$p( 10, 'Scanning files to back up…' );
+		$p( 10, __( 'Scanning files to back up…', 'loyal-security' ) );
 
 		$zip_path   = $dir . '/files.zip';
 		$file_count = $this->zip_site( $zip_path, $include_uploads, $p );
@@ -77,7 +77,7 @@ class BackupEngine {
 		$db_included = false;
 		$db_bytes    = 0;
 		if ( 'full' === $scope ) {
-			$p( 78, 'Exporting database…' );
+			$p( 78, __( 'Exporting database…', 'loyal-security' ) );
 			// Stream straight to disk (paged, one statement at a time) — never hold the whole
 			// dump in memory, which OOMs on any sizeable database.
 			$db_bytes = ( new DatabaseDump() )->export_to_file( $dir . '/database.sql' );
@@ -87,7 +87,7 @@ class BackupEngine {
 			}
 		}
 
-		$p( 92, 'Saving backup record…' );
+		$p( 92, __( 'Saving backup record…', 'loyal-security' ) );
 
 		Filesystem::chmod( $zip_path, 0600 );
 
@@ -139,7 +139,8 @@ class BackupEngine {
 		}
 
 		$root         = untrailingslashit( wp_normalize_path( \LoyalSecurity\Support\Paths::root() ) );
-		$storage      = wp_normalize_path( \LoyalSecurity\Modules\Firewall\BanStore::storage_dir() );
+		// The whole storage root (private data, firewall bundle, feed, recovery state).
+		$storage      = wp_normalize_path( \LoyalSecurity\Support\Storage::root() );
 		$uploads_dir  = '';
 		$uploads      = wp_upload_dir();
 		if ( empty( $uploads['error'] ) ) {
@@ -197,14 +198,16 @@ class BackupEngine {
 				// upfront, so we cap at 75 and let the surrounding milestones cover the rest.
 				if ( $progress && $count >= $next_report ) {
 					$pct = min( 75, 15 + (int) ( $count / 10 ) );
-					$progress( $pct, 'Archiving files… ' . number_format( $count ) . ' so far' );
+					/* translators: %s: number of files archived so far. */
+					$progress( $pct, sprintf( __( 'Archiving files… %s so far', 'loyal-security' ), number_format_i18n( $count ) ) );
 					$next_report += 100;
 				}
 			}
 		}
 
 		if ( $progress ) {
-			$progress( 77, 'Files archived — ' . number_format( $count ) . ' files' );
+			/* translators: %s: number of files. */
+			$progress( 77, sprintf( _n( 'Files archived — %s file', 'Files archived — %s files', $count, 'loyal-security' ), number_format_i18n( $count ) ) );
 		}
 
 		// The actual archive write happens at close() — on disk-full (or any write failure) it

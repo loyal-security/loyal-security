@@ -9,6 +9,7 @@
  */
 import { h, useState, useEffect, useRef } from '../el.js';
 import { api } from '../api.js';
+import { __ } from '../i18n.js';
 
 /**
  * @param {string|null} jobId
@@ -91,7 +92,7 @@ export function JobProgress( { job, title } ) {
 			err   && h( 'span', { className: 'ts-job-icon ts-job-icon--err'  }, '✗' ),
 			h( 'span', {
 				className: 'ts-job-progress__step' + ( err ? ' ts-job-progress__step--err' : '' ),
-			}, job ? job.step : 'Starting…' ),
+			}, job ? job.step : __( 'Starting…', 'loyal-security' ) ),
 			h( 'span', { className: 'ts-job-progress__pct' }, pct + '%' )
 		),
 
@@ -99,8 +100,7 @@ export function JobProgress( { job, title } ) {
 		stale && h(
 			'p',
 			{ className: 'ts-job-progress__warn' },
-			'⚠️ The job is taking longer than expected to start. ' +
-			'If your host uses an alternative cron scheduler, the backup will still complete on the next page load.'
+			__( '⚠️ The job is taking longer than expected to start. If your host uses an alternative cron scheduler, the backup will still complete on the next page load.', 'loyal-security' )
 		),
 
 		// Activity feed: past steps.

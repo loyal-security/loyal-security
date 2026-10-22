@@ -76,6 +76,7 @@ final class EventCatalog {
 	public const BACKUP_CREATED   = 'incident.backup.created';
 	public const BACKUP_RESTORED  = 'incident.backup.restored';
 	public const BACKUP_STORAGE_HIGH = 'incident.backup.storage_high';
+	public const BACKUP_INCOMPLETE_REMOVED = 'incident.backup.incomplete_removed';
 	public const CLEANUP_STARTED   = 'incident.cleanup.started';
 	public const CLEANUP_COMPLETED = 'incident.cleanup.completed';
 	public const CLEANUP_NEEDS_REVIEW = 'incident.cleanup.manual_review';
@@ -166,6 +167,27 @@ final class EventCatalog {
 	/* Hardening. */
 	public const HONEYPOT_HIT      = 'hardening.honeypot_hit';
 
+	/* The audit log itself. */
+	public const AUDIT_LOG_CLEARED    = 'audit.log.cleared';
+	public const AUDIT_EVENTS_DROPPED = 'audit.log.dropped';
+
+	/**
+	 * The translated, capitalised name of a severity, for display (emails, the notification
+	 * centre). severity_label() stays the English key, which is also stored and filtered on.
+	 */
+	public static function severity_display( int $severity ): string {
+		switch ( $severity ) {
+			case self::SEV_CRITICAL:
+				return __( 'Critical', 'loyal-security' );
+			case self::SEV_WARNING:
+				return __( 'Warning', 'loyal-security' );
+			case self::SEV_NOTICE:
+				return __( 'Notice', 'loyal-security' );
+			default:
+				return __( 'Info', 'loyal-security' );
+		}
+	}
+
 	/**
 	 * Map a severity constant to a label.
 	 */
@@ -250,6 +272,8 @@ final class EventCatalog {
 			self::SENTINEL_VERDICT,
 			self::SENTINEL_ACTION_REVERSED,
 			self::SENTINEL_RATE_LIMITED,
+			self::AUDIT_LOG_CLEARED,
+			self::AUDIT_EVENTS_DROPPED,
 		);
 		$notice   = array(
 			self::SENTINEL_CASE_OPENED,

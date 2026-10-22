@@ -10,6 +10,7 @@
  */
 import { h, useState, useEffect, useRef } from '../el.js';
 import { api } from '../api.js';
+import { __, sprintf } from '../i18n.js';
 
 /** Window event other screens send after completing a setup step. */
 export const SETUP_CHANGED_EVENT = 'loyalsec:setup-changed';
@@ -71,14 +72,14 @@ export function OnboardingBanner() {
 			h(
 				'div',
 				{ className: 'ts-onboarding__head' },
-				h( 'h3', { className: 'ts-onboarding__title' }, '✅ Loyal Security is set up' ),
+				h( 'h3', { className: 'ts-onboarding__title' }, __( '✅ Loyal Security is set up', 'loyal-security' ) ),
 				h(
 					'button',
-					{ type: 'button', className: 'ts-onboarding__dismiss', onClick: dismiss, 'aria-label': 'Dismiss' },
+					{ type: 'button', className: 'ts-onboarding__dismiss', onClick: dismiss, 'aria-label': __( 'Dismiss', 'loyal-security' ) },
 					'×'
 				)
 			),
-			h( 'p', { className: 'ts-onboarding__hint' }, 'Every setup step is complete. Your site is protected; check the Dashboard for its security score and recent activity.' )
+			h( 'p', { className: 'ts-onboarding__hint' }, __( 'Every setup step is complete. Your site is protected; check the Dashboard for its security score and recent activity.', 'loyal-security' ) )
 		);
 	}
 
@@ -106,10 +107,10 @@ export function OnboardingBanner() {
 		h(
 			'div',
 			{ className: 'ts-onboarding__head' },
-			h( 'h3', { className: 'ts-onboarding__title' }, 'Finish setting up Loyal Security' ),
+			h( 'h3', { className: 'ts-onboarding__title' }, __( 'Finish setting up Loyal Security', 'loyal-security' ) ),
 			h(
 				'button',
-				{ type: 'button', className: 'ts-onboarding__dismiss', onClick: dismiss, 'aria-label': 'Dismiss' },
+				{ type: 'button', className: 'ts-onboarding__dismiss', onClick: dismiss, 'aria-label': __( 'Dismiss', 'loyal-security' ) },
 				'×'
 			)
 		),
@@ -120,7 +121,7 @@ export function OnboardingBanner() {
 				className: 'ts-onboarding__bar',
 				style: { width: data.percent + '%' },
 			} ),
-			h( 'span', { className: 'ts-onboarding__percent' }, data.percent + '% complete' )
+			h( 'span', { className: 'ts-onboarding__percent' }, sprintf( /* translators: %s: percentage of setup steps completed. */ __( '%s%% complete', 'loyal-security' ), data.percent ) )
 		),
 		next &&
 			h(
@@ -129,13 +130,13 @@ export function OnboardingBanner() {
 				h(
 					'div',
 					null,
-					h( 'strong', null, 'Next: ' + next.label ),
+					h( 'strong', null, sprintf( /* translators: %s: name of the next setup step. */ __( 'Next: %s', 'loyal-security' ), next.label ) ),
 					h( 'p', { className: 'ts-onboarding__hint' }, next.description )
 				),
 				h(
 					'button',
 					{ type: 'button', className: 'ts-btn ts-btn--primary', onClick: () => go( next.action_url ) },
-					'Go'
+					__( 'Go', 'loyal-security' )
 				)
 			)
 	);

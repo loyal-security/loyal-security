@@ -9,8 +9,8 @@ namespace LoyalSecurity\Setup;
 
 defined( 'ABSPATH' ) || exit;
 
-use LoyalSecurity\Modules\Firewall\BanStore;
 use LoyalSecurity\Support\Filesystem;
+use LoyalSecurity\Support\Storage;
 
 /**
  * The WAF kernel classes (`src/Waf/*.php`), `src/Support/Ip.php`, and the two bundled rule data
@@ -23,7 +23,7 @@ use LoyalSecurity\Support\Filesystem;
  * inside the plugin directory).
  *
  * This class breaks that coupling: it copies the *content* of those files to a relocated bundle
- * under the private uploads storage directory ({@see BanStore::storage_dir()}) — never inside
+ * under the uploads storage root ({@see Storage::root()}) — never inside
  * `wp-content/plugins/loyal-security/`, so Plugin Check's scan (which only covers the plugin's
  * own folder) never sees them — rewriting each file's direct-access guard from the plain
  * single-constant form (used by the in-plugin master copies, loaded only by Standard Mode after
@@ -47,8 +47,10 @@ class WafKernelBundler {
 	 * is unavailable.
 	 */
 	public function deploy_dir(): string {
-		$storage = BanStore::storage_dir();
-		return '' === $storage ? '' : trailingslashit( $storage ) . 'waf-kernel';
+		// The storage root, not the private data folder: `auto_prepend_file` points at this
+		// fixed path, and the bundle only holds PHP that prints nothing when requested.
+		$root = Storage::root();
+		return '' === $root ? '' : trailingslashit( $root ) . 'waf-kernel';
 	}
 
 	/**

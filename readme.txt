@@ -4,7 +4,7 @@ Tags: security, firewall, malware scanner, waf, two factor authentication
 Requires at least: 6.6
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 1.5.1
+Stable tag: 1.5.4
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -272,8 +272,8 @@ under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) and converted to
 lookup format (details in `data/geo/NOTICE.txt`). The table is updated with each plugin release,
 and looking an address up never contacts any outside service.
 
-The plugin's admin screens, and notification emails that include a country, link to DB-IP as its
-licence asks. The page a visitor sees when a country rule blocks them can show the same link: turn
+The admin screens that show a country (the audit log, Live Traffic and Pro's Threat Hunting), and
+notification emails that include a country, link to DB-IP as its licence asks. The page a visitor sees when a country rule blocks them can show the same link: turn
 on "geo credit on block page" in the Firewall settings. It is off by default because a plugin may
 not add links to your public site without your consent.
 
@@ -292,6 +292,49 @@ add its address under Firewall → Trusted proxies.
 4. Live Traffic monitor — real-time request feed with user-agent classification.
 
 == Changelog ==
+
+= 1.5.4 =
+* New: Author archive pages can be sent to your home page, to a page you choose, or made to answer "not found" -- and a name that does not exist gets the same answer as one that does.
+* New: "Hide author names" shows your site name instead of the login name in bylines, feeds and author blocks, whatever your theme does. Names stay visible in the dashboard.
+* New: Optional Strict-Transport-Security, Cross-Origin-Opener-Policy and Cross-Origin-Resource-Policy headers. All three are off by default, and each explains what to check before you switch it on.
+* New: Custom login URL on Nginx: the exact server rules to copy or download before saving, a recovery note, and a confirmation email.
+* New: Audit log controls -- a row limit, a storage summary with a "Clear audit log" button, a Site Health section, and `wp loyal-security logs stats|prune`.
+* New: Storage limits on everything the plugin keeps, and a free-space check before a backup starts.
+* New: The Attack Surface Scan now tests whether sensitive files can actually be downloaded, instead of assuming the server rules are in force.
+* Security: On Nginx and other servers that ignore `.htaccess`, the plugin's own data folder was reachable over the web. It now lives in a private folder with an unguessable name, and existing data is moved there automatically when you update. Recommended for all users.
+* Security: Firewall signatures updated after an independent penetration test, closing gaps across injection, file-inclusion and cross-site-scripting checks. Everyday content -- code snippets, technical writing, order notes -- is deliberately left alone.
+* Security: The firewall inspects more of each request, and blocks more known vulnerability scanners and fuzzers. Legitimate services and integrations are unaffected.
+* Security: Forwarded addresses are read more strictly, so a visitor can no longer claim an address that is not theirs. If your site sits behind more than one proxy, add each of them under Trusted proxies.
+* Security: The server rules cover more sensitive files, including the ones that disclose each installed plugin's and theme's exact version.
+* Fix: Visitors' real addresses are detected correctly behind Azure App Service and other proxies that add a port to the forwarded address.
+* Fix: The Attack Surface Scan no longer reports files as protected on servers that ignore `.htaccess`. Those findings now say they can't be verified and show the Nginx rules to add.
+* Fix: The server rules now cover dot files and dot folders, which the scan previously reported as handled.
+* Fix: The server rules no longer block two WordPress core files that the site itself may request, which could stop images loading on older multisite networks.
+* Fix: "Relocate debug.log" now works when debug logging is already switched on in wp-config.php, and the scan reports a log left in a public place.
+* Fix: The login URL save test checks the path the plugin actually receives, so a server rule with the wrong setting can no longer lock you out.
+* Fix: `LOYALSEC_DISABLE_LOGIN_URL` in wp-config.php fully restores the normal login, including the login form's own links.
+* Fix: The server rules button is labelled "Apply all server rules" and lists what it covers.
+* Fix: When a trusted proxy's forwarded header can't be read, the notice says so and shows the value, instead of asking you to trust a proxy that is already trusted.
+* Fix: Dashboard screens use your profile language, not the site language, and several missing translations were added.
+
+= 1.5.3 =
+* New: Loyal Security is now fully translatable. Every screen, message, event name and email can be translated, and translations from translate.wordpress.org load automatically.
+* Fix: Saving any settings screen no longer erases the firewall's list of automatically trusted administrator addresses.
+* Fix: Core and plugin integrity findings are no longer reported as "file missing" and no longer clear themselves after the next scan.
+* Fix: The two-factor roll-out list is empty unless two-factor is required for a role.
+* Fix: Ban durations, lockout limits and similar number fields no longer accept zero or negative values.
+* Fix: Content Security Policy custom sources are checked when saved, so a typo (a space, a semicolon) can no longer break the whole header.
+* Fix: Applying the wp-config.php hardening repeatedly no longer adds a blank line each time, and the switches show the new values right after Apply on servers with OPcache.
+* Fix: Security headers already set by WordPress or another plugin are no longer sent a second time with a different value (two X-Frame-Options values make browsers refuse the site's own frames, such as the Customizer preview).
+* Fix: The setup wizard no longer shows a server error for an invalid IP address, and its success screen lays out correctly.
+* Fix: In WordPress Playground and on other hosts where automatic deployment isn't possible, Optimized Mode explains why and what to do instead.
+* Fix: Event names, ban sources and scan status read as plain words everywhere instead of internal codes, and "Last scan" shows the right status.
+
+= 1.5.2 =
+* Fix: The malware scanner no longer reports legitimate third-party plugins as malware.
+* Fix: Loading spinners and progress bars animate again in current browsers.
+* Fix: The IP geolocation credit (DB-IP) now appears only on the screens that show a country.
+* Fix: Small layout fixes: round count badges and spacing in the Module health and Recent Login Activity lists.
 
 = 1.5.1 =
 * Fix: The firewall no longer blocks everyday text. Order notes, addresses, contact-form messages and reviews with ordinary words such as "select", "drop it from", "#5 and 6" or "-- or call me" were scored as SQL injection, and the same text was counted twice, so WooCommerce checkouts, payment webhooks and even GDPR requests could be refused. Each rule now counts once per request and matches real SQL syntax only. Detection of real attacks improved at the same time.
@@ -386,6 +429,15 @@ add its address under Firewall → Trusted proxies.
 * Fix: `Tested up to` bumped to the current WordPress release.
 
 == Upgrade Notice ==
+
+= 1.5.4 =
+Security update, recommended for all users. On Nginx and similar servers the plugin's data folder was reachable over the web and is now moved automatically. Also updates the firewall signatures, hardens forwarded-address handling, and adds author-privacy options.
+
+= 1.5.3 =
+Makes the plugin fully translatable and fixes settings saves that erased trusted addresses, false "file missing" integrity findings and duplicate security headers. Recommended for all users.
+
+= 1.5.2 =
+Reduces malware scanner false alarms and fixes the loading spinners. Recommended for all users.
 
 = 1.5.1 =
 Stops firewall false positives on checkouts, forms, webhooks and editors' posts, and no longer blocks common integrations and SEO tools by default. Recommended for all users.

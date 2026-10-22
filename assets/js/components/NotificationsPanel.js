@@ -11,37 +11,38 @@ import { h, useState, useEffect, Fragment } from '../el.js';
 import { api } from '../api.js';
 import { Card, Button, Badge, Spinner, Toggle, EmptyState, severityTone, ConfirmDialog, Modal } from './ui.js';
 import { useStore } from '../store.js';
-import { eventTypeMeta, relativeTime } from '../events.js';
+import { eventTypeMeta, relativeTime, severityLabel } from '../events.js';
 import { ProGate } from './ProGate.js';
+import { __, sprintf } from '../i18n.js';
 
 const CATEGORIES = [
-	[ 'waf',           'Firewall / WAF' ],
-	[ 'auth',          'Authentication' ],
-	[ 'scan',          'Scanner' ],
-	[ 'integrity',     'Integrity (FIM)' ],
-	[ 'incident',      'Incident response' ],
-	[ 'hardening',     'Hardening' ],
-	[ 'settings',      'Settings changes' ],
-	[ 'wp',            'WordPress lifecycle' ],
+	[ 'waf',           __( 'Firewall / WAF', 'loyal-security' ) ],
+	[ 'auth',          __( 'Authentication', 'loyal-security' ) ],
+	[ 'scan',          __( 'Scanner', 'loyal-security' ) ],
+	[ 'integrity',     __( 'Integrity (FIM)', 'loyal-security' ) ],
+	[ 'incident',      __( 'Incident response', 'loyal-security' ) ],
+	[ 'hardening',     __( 'Hardening', 'loyal-security' ) ],
+	[ 'settings',      __( 'Settings changes', 'loyal-security' ) ],
+	[ 'wp',            __( 'WordPress lifecycle', 'loyal-security' ) ],
 ];
 
 const SEVERITY_OPTIONS = [
-	{ value: 10, label: 'Info (all events)' },
-	{ value: 20, label: 'Notice and above' },
-	{ value: 30, label: 'Warning and above' },
-	{ value: 40, label: 'Critical only' },
+	{ value: 10, label: __( 'Info (all events)', 'loyal-security' ) },
+	{ value: 20, label: __( 'Notice and above', 'loyal-security' ) },
+	{ value: 30, label: __( 'Warning and above', 'loyal-security' ) },
+	{ value: 40, label: __( 'Critical only', 'loyal-security' ) },
 ];
 
 /** Severity choices for the incident-routing integrations (PagerDuty / OpsGenie). */
 const CHANNEL_META = {
-	email:     { icon: '📧', label: 'Email' },
-	webhook:   { icon: '🔗', label: 'Webhook' },
-	pagerduty: { icon: '📟', label: 'PagerDuty' },
-	opsgenie:  { icon: '🚨', label: 'OpsGenie' },
+	email:     { icon: '📧', label: __( 'Email', 'loyal-security' ) },
+	webhook:   { icon: '🔗', label: __( 'Webhook', 'loyal-security' ) },
+	pagerduty: { icon: '📟', label: __( 'PagerDuty', 'loyal-security' ) },
+	opsgenie:  { icon: '🚨', label: __( 'OpsGenie', 'loyal-security' ) },
 };
 
 function channelMeta( channel ) {
-	return CHANNEL_META[ channel ] || { icon: '•', label: channel || 'Channel' };
+	return CHANNEL_META[ channel ] || { icon: '•', label: channel || __( 'Channel', 'loyal-security' ) };
 }
 
 function SectionHeader( { title, badge } ) {
@@ -102,7 +103,7 @@ export function NotificationsPanel() {
 		setSettings( next );
 		try {
 			await api.post( '/settings/notifications', next );
-			store.toast( 'Notification settings saved.', 'success' );
+			store.toast( __( 'Notification settings saved.', 'loyal-security' ), 'success' );
 		} catch ( e ) {
 			store.toast( e.message, 'error' );
 			load(); // rollback optimistic update
@@ -119,7 +120,8 @@ export function NotificationsPanel() {
 		setBusy( 'email' );
 		try {
 			const res = await api.post( '/notifications/test-email', {} );
-			store.toast( `Test email sent to ${ res.sent_to }.`, 'success' );
+			store.toast( sprintf( /* translators: %s: email address. */ __( 'Test email sent to %s.', 'loyal-security' ), res.sent_to ), 'success' );
+			load();
 		} catch ( e ) {
 			store.toast( e.message, 'error' );
 		} finally {
@@ -136,7 +138,7 @@ export function NotificationsPanel() {
 		try {
 			const res = await api.post( '/notifications/mute', { type } );
 			setMutedList( res.muted );
-			store.toast( `Muted “${ type }”. You won’t be alerted about this again.`, 'success' );
+			store.toast( sprintf( /* translators: %s: event name, e.g. Attack blocked. */ __( 'Muted “%s”. You won’t be alerted about this again.', 'loyal-security' ), eventTypeMeta( type ).label ), 'success' );
 		} catch ( e ) {
 			store.toast( e.message, 'error' );
 		}
@@ -146,7 +148,7 @@ export function NotificationsPanel() {
 		try {
 			const res = await api.post( '/notifications/unmute', { type } );
 			setMutedList( res.muted );
-			store.toast( `Un-muted “${ type }”.`, 'success' );
+			store.toast( sprintf( /* translators: %s: event name, e.g. Attack blocked. */ __( 'Un-muted “%s”.', 'loyal-security' ), eventTypeMeta( type ).label ), 'success' );
 		} catch ( e ) {
 			store.toast( e.message, 'error' );
 		}
@@ -157,9 +159,9 @@ export function NotificationsPanel() {
 	}
 
 	const TABS = [
-		{ key: 'settings', label: 'Settings' },
-		{ key: 'history',  label: 'History' + ( status && status.history_count ? ` (${ status.history_count })` : '' ) },
-		{ key: 'muted',    label: 'Muted' + ( muted.length ? ` (${ muted.length })` : '' ) },
+		{ key: 'settings', label: __( 'Settings', 'loyal-security' ) },
+		{ key: 'history',  label: status && status.history_count ? sprintf( /* translators: %s: number of sent notifications. */ __( 'History (%s)', 'loyal-security' ), status.history_count ) : __( 'History', 'loyal-security' ) },
+		{ key: 'muted',    label: muted.length ? sprintf( /* translators: %s: number of muted event types. */ __( 'Muted (%s)', 'loyal-security' ), muted.length ) : __( 'Muted', 'loyal-security' ) },
 	];
 
 	return h(
@@ -214,26 +216,26 @@ function renderSettings( { settings, status, busy, save, toggleCat, testEmail, c
 		h(
 			Card,
 			{
-				title: '🔔 Notifications',
+				title: __( '🔔 Notifications', 'loyal-security' ),
 				actions: h(
 					Toggle,
 					{
 						checked: !! settings.enabled,
 						onChange: ( v ) => save( { enabled: v } ),
-						label: settings.enabled ? 'Enabled' : 'Disabled',
+						label: settings.enabled ? __( 'Enabled', 'loyal-security' ) : __( 'Disabled', 'loyal-security' ),
 					}
 				),
 			},
 			h(
 				'p',
 				{ className: 'ts-notif-intro' },
-				'Receive real-time email alerts when security events are detected.'
+				__( 'Receive real-time email alerts when security events are detected.', 'loyal-security' )
 			),
 			status && h(
 				'div',
 				{ className: 'ts-notif-counters' },
 				h( Badge, { tone: emailSent >= throttleMax2 && throttleMax2 > 0 ? 'warning' : 'neutral' },
-					`Email: ${ emailSent } / ${ throttleMax2 > 0 ? throttleMax2 : '∞' } sent (current window)`
+					sprintf( /* translators: 1: emails sent, 2: maximum per window (or ∞). */ __( 'Email: %1$s / %2$s sent (current window)', 'loyal-security' ), emailSent, throttleMax2 > 0 ? throttleMax2 : '∞' )
 				)
 			)
 		),
@@ -242,22 +244,22 @@ function renderSettings( { settings, status, busy, save, toggleCat, testEmail, c
 		h(
 			Card,
 			{
-				title: '⚙️ Notification Channels & Rules',
-				actions: h( Button, { variant: 'primary', onClick: () => setChannelsModalOpen( true ) }, 'Manage channels' ),
+				title: __( '⚙️ Notification Channels & Rules', 'loyal-security' ),
+				actions: h( Button, { variant: 'primary', onClick: () => setChannelsModalOpen( true ) }, __( 'Manage channels', 'loyal-security' ) ),
 			},
 			h( 'p', { className: 'ts-notif-intro', style: { marginTop: 0 } },
-				'Email alerts, throttle and quiet hours.'
+				__( 'Email alerts, throttle and quiet hours.', 'loyal-security' )
 			),
 			h( 'div', { style: { display: 'flex', gap: '10px', flexWrap: 'wrap' } },
-				h( Badge, { tone: settings.email_enabled ? 'success' : 'neutral' }, 'Email: ' + ( settings.email_enabled ? 'On' : 'Off' ) ),
-				h( Badge, { tone: quietEnabled ? 'success' : 'neutral' }, 'Quiet hours: ' + ( quietEnabled ? 'On' : 'Off' ) )
+				h( Badge, { tone: settings.email_enabled ? 'success' : 'neutral' }, settings.email_enabled ? __( 'Email: On', 'loyal-security' ) : __( 'Email: Off', 'loyal-security' ) ),
+				h( Badge, { tone: quietEnabled ? 'success' : 'neutral' }, quietEnabled ? __( 'Quiet hours: On', 'loyal-security' ) : __( 'Quiet hours: Off', 'loyal-security' ) )
 			)
 		),
 
 		h( Modal, {
 			open: channelsModalOpen,
 			onClose: () => setChannelsModalOpen( false ),
-			title: 'Notification Channels & Rules',
+			title: __( 'Notification Channels & Rules', 'loyal-security' ),
 			icon: '⚙️',
 			size: 'lg',
 		},
@@ -266,20 +268,20 @@ function renderSettings( { settings, status, busy, save, toggleCat, testEmail, c
 		h(
 			Card,
 			{
-				title: '📧 Email alerts',
+				title: __( '📧 Email alerts', 'loyal-security' ),
 				actions: h(
 					Toggle,
 					{
 						checked: !! settings.email_enabled,
 						onChange: ( v ) => save( { email_enabled: v } ),
-						label: settings.email_enabled ? 'On' : 'Off',
+						label: settings.email_enabled ? __( 'On', 'loyal-security' ) : __( 'Off', 'loyal-security' ),
 					}
 				),
 			},
 
 			h(
 				FieldRow,
-				{ label: 'Recipient email', hint: 'Leave blank to use the admin email address.', id: 'ts-notif-email-to' },
+				{ label: __( 'Recipient email', 'loyal-security' ), hint: __( 'Leave blank to use the admin email address.', 'loyal-security' ), id: 'ts-notif-email-to' },
 				h( 'input', {
 					id: 'ts-notif-email-to',
 					name: 'email_to',
@@ -293,7 +295,7 @@ function renderSettings( { settings, status, busy, save, toggleCat, testEmail, c
 
 			h(
 				FieldRow,
-				{ label: 'Minimum severity', id: 'ts-notif-email-sev' },
+				{ label: __( 'Minimum severity', 'loyal-security' ), id: 'ts-notif-email-sev' },
 				h(
 					'select',
 					{
@@ -312,8 +314,8 @@ function renderSettings( { settings, status, busy, save, toggleCat, testEmail, c
 			h(
 				FieldRow,
 				{
-					label: 'Event categories',
-					hint: 'Select which categories trigger an email. Leave all unchecked to receive every event above the threshold.',
+					label: __( 'Event categories', 'loyal-security' ),
+					hint: __( 'Select which categories trigger an email. Leave all unchecked to receive every event above the threshold.', 'loyal-security' ),
 				},
 				h(
 					'div',
@@ -346,7 +348,7 @@ function renderSettings( { settings, status, busy, save, toggleCat, testEmail, c
 						disabled: busy === 'email',
 						onClick: testEmail,
 					},
-					busy === 'email' ? h( Spinner, null ) : '📤 Send test email'
+					busy === 'email' ? h( Spinner, null ) : __( '📤 Send test email', 'loyal-security' )
 				)
 			)
 		),
@@ -354,26 +356,26 @@ function renderSettings( { settings, status, busy, save, toggleCat, testEmail, c
 		/* ---- Webhook / incident-routing channels (Loyal Security Pro) ---- */
 		h( ProGate, {
 			feature: 'notifications.webhook',
-			title: 'Webhook & incident-routing alerts',
+			title: __( 'Webhook & incident-routing alerts', 'loyal-security' ),
 			bullets: [
-				'Slack, Discord or any HTTPS webhook',
-				'PagerDuty (Events API v2) and OpsGenie incident routing',
-				'Per-channel minimum severity',
+				__( 'Slack, Discord or any HTTPS webhook', 'loyal-security' ),
+				__( 'PagerDuty (Events API v2) and OpsGenie incident routing', 'loyal-security' ),
+				__( 'Per-channel minimum severity', 'loyal-security' ),
 			],
 		} ),
 
 		/* ---- Throttle --------------------------------------------------- */
 		h(
 			Card,
-			{ title: '⏱️ Alert throttle' },
+			{ title: __( '⏱️ Alert throttle', 'loyal-security' ) },
 			h(
 				'p',
 				{ className: 'ts-notif-intro' },
-				'Prevents alert storms. When the limit is reached the counter resets after the window expires.'
+				__( 'Prevents alert storms. When the limit is reached the counter resets after the window expires.', 'loyal-security' )
 			),
 			h(
 				FieldRow,
-				{ label: 'Max alerts per window', hint: '0 = unlimited.', id: 'ts-notif-throttle-max' },
+				{ label: __( 'Max alerts per window', 'loyal-security' ), hint: __( '0 = unlimited.', 'loyal-security' ), id: 'ts-notif-throttle-max' },
 				h( 'input', {
 					id: 'ts-notif-throttle-max',
 					name: 'throttle_max',
@@ -387,7 +389,7 @@ function renderSettings( { settings, status, busy, save, toggleCat, testEmail, c
 			),
 			h(
 				FieldRow,
-				{ label: 'Window (seconds)', hint: '3600 = 1 hour.', id: 'ts-notif-throttle-window' },
+				{ label: __( 'Window (seconds)', 'loyal-security' ), hint: __( '3600 = 1 hour.', 'loyal-security' ), id: 'ts-notif-throttle-window' },
 				h( 'input', {
 					id: 'ts-notif-throttle-window',
 					name: 'throttle_window',
@@ -405,20 +407,21 @@ function renderSettings( { settings, status, busy, save, toggleCat, testEmail, c
 		h(
 			Card,
 			{
-				title: '🌙 Quiet hours',
+				title: __( '🌙 Quiet hours', 'loyal-security' ),
 				actions: h( Toggle, {
 					checked: quietEnabled,
 					onChange: ( v ) => save( { quiet_hours_enabled: v } ),
-					label: quietEnabled ? 'On' : 'Off',
+					label: quietEnabled ? __( 'On', 'loyal-security' ) : __( 'Off', 'loyal-security' ),
 				} ),
 			},
 			h( 'p', { className: 'ts-notif-intro' },
-				'Suppress non-critical alerts during the configured window. ',
-				h( 'strong', null, 'CRITICAL alerts bypass quiet hours.' )
+				__( 'Suppress non-critical alerts during the configured window.', 'loyal-security' ),
+				' ',
+				h( 'strong', null, __( 'CRITICAL alerts bypass quiet hours.', 'loyal-security' ) )
 			),
 			h(
 				FieldRow,
-				{ label: 'Quiet from', id: 'ts-notif-quiet-start' },
+				{ label: __( 'Quiet from', 'loyal-security' ), id: 'ts-notif-quiet-start' },
 				h( 'input', {
 					id: 'ts-notif-quiet-start',
 					name: 'quiet_start',
@@ -430,7 +433,7 @@ function renderSettings( { settings, status, busy, save, toggleCat, testEmail, c
 			),
 			h(
 				FieldRow,
-				{ label: 'Until', id: 'ts-notif-quiet-end' },
+				{ label: __( 'Until', 'loyal-security' ), id: 'ts-notif-quiet-end' },
 				h( 'input', {
 					id: 'ts-notif-quiet-end',
 					name: 'quiet_end',
@@ -450,9 +453,9 @@ function renderSettings( { settings, status, busy, save, toggleCat, testEmail, c
  * ==================================================================== */
 
 const STATUS_META = {
-	sent:    { tone: 'success', label: 'Sent' },
-	failed:  { tone: 'danger',  label: 'Failed' },
-	skipped: { tone: 'neutral', label: 'Skipped' },
+	sent:    { tone: 'success', label: __( 'Sent', 'loyal-security' ) },
+	failed:  { tone: 'danger',  label: __( 'Failed', 'loyal-security' ) },
+	skipped: { tone: 'neutral', label: __( 'Skipped', 'loyal-security' ) },
 };
 
 function HistoryTab( { store, muted, onMute, onUnmute } ) {
@@ -486,7 +489,7 @@ function HistoryTab( { store, muted, onMute, onUnmute } ) {
 		setClearing( true );
 		try {
 			await api.post( '/notifications/history/clear', {} );
-			store.toast( 'Notification history cleared.', 'success' );
+			store.toast( __( 'Notification history cleared.', 'loyal-security' ), 'success' );
 			setFilters( { ...filters, page: 1 } );
 			load( { ...filters, page: 1 } );
 		} catch ( e ) {
@@ -503,16 +506,16 @@ function HistoryTab( { store, muted, onMute, onUnmute } ) {
 	return h(
 		Card,
 		{
-			title: 'Sent notifications',
+			title: __( 'Sent notifications', 'loyal-security' ),
 			actions: data && data.total
-				? h( Button, { variant: 'ghost', disabled: clearing, onClick: () => setConfirmClear( true ) }, clearing ? h( Spinner, null ) : '🗑 Clear history' )
+				? h( Button, { variant: 'ghost', disabled: clearing, onClick: () => setConfirmClear( true ) }, clearing ? h( Spinner, null ) : __( '🗑 Clear history', 'loyal-security' ) )
 				: null,
 		},
 		h( ConfirmDialog, {
 			open: confirmClear,
-			title: 'Clear notification history?',
-			message: 'Permanently deletes every sent-notification record shown here. This cannot be undone.',
-			confirmLabel: 'Clear History',
+			title: __( 'Clear notification history?', 'loyal-security' ),
+			message: __( 'Permanently deletes every sent-notification record shown here. This cannot be undone.', 'loyal-security' ),
+			confirmLabel: __( 'Clear History', 'loyal-security' ),
 			busy: clearing,
 			onCancel: () => setConfirmClear( false ),
 			onConfirm: clearHistory,
@@ -520,34 +523,34 @@ function HistoryTab( { store, muted, onMute, onUnmute } ) {
 		h(
 			'p',
 			{ className: 'ts-notif-intro' },
-			'Every alert Loyal Security has dispatched. Expand a row to see what it means, whether it might be a false positive, and how to fix it.'
+			__( 'Every alert Loyal Security has dispatched. Expand a row to see what it means, whether it might be a false positive, and how to fix it.', 'loyal-security' )
 		),
 		h(
 			'div',
 			{ className: 'ts-filters' },
 			h( 'select', { id: 'ts-notif-hist-channel', name: 'history_channel', value: filters.channel, onChange: ( e ) => setFilters( { ...filters, channel: e.target.value, page: 1 } ) },
-				h( 'option', { value: '' }, 'All channels' ),
+				h( 'option', { value: '' }, __( 'All channels', 'loyal-security' ) ),
 				Object.keys( CHANNEL_META ).map( ( c ) => h( 'option', { key: c, value: c }, CHANNEL_META[ c ].label ) )
 			),
 			h( 'select', { id: 'ts-notif-hist-status', name: 'history_status', value: filters.status, onChange: ( e ) => setFilters( { ...filters, status: e.target.value, page: 1 } ) },
-				h( 'option', { value: '' }, 'Any status' ),
-				h( 'option', { value: 'sent' }, 'Sent' ),
-				h( 'option', { value: 'failed' }, 'Failed' ),
-				h( 'option', { value: 'skipped' }, 'Skipped' )
+				h( 'option', { value: '' }, __( 'Any status', 'loyal-security' ) ),
+				h( 'option', { value: 'sent' }, __( 'Sent', 'loyal-security' ) ),
+				h( 'option', { value: 'failed' }, __( 'Failed', 'loyal-security' ) ),
+				h( 'option', { value: 'skipped' }, __( 'Skipped', 'loyal-security' ) )
 			)
 		),
 
 		loading && ! data
 			? h( 'div', { className: 'ts-loading' }, h( Spinner, null ) )
 			: ! data || ! data.items.length
-				? h( EmptyState, { icon: '🔔', title: 'No notifications yet', hint: 'Alerts you receive will be listed here so you can review and act on them.' } )
+				? h( EmptyState, { icon: '🔔', title: __( 'No notifications yet', 'loyal-security' ), hint: __( 'Alerts you receive will be listed here so you can review and act on them.', 'loyal-security' ) } )
 				: h( Fragment, null,
 					h( 'table', { className: 'ts-table' },
 						h( 'thead', null, h( 'tr', null,
-							h( 'th', null, 'When' ),
-							h( 'th', null, 'Alert' ),
-							h( 'th', null, 'Channel' ),
-							h( 'th', null, 'Status' ),
+							h( 'th', null, __( 'When', 'loyal-security' ) ),
+							h( 'th', null, __( 'Alert', 'loyal-security' ) ),
+							h( 'th', null, __( 'Channel', 'loyal-security' ) ),
+							h( 'th', null, __( 'Status', 'loyal-security' ) ),
 							h( 'th', null, '' )
 						) ),
 						h( 'tbody', null, data.items.map( ( row ) => {
@@ -564,7 +567,7 @@ function HistoryTab( { store, muted, onMute, onUnmute } ) {
 											h( 'span', { className: 'ts-evt__text' },
 												h( 'span', { className: 'ts-evt__title' },
 													g.title || row.subject || row.event_type,
-													isMuted( row.event_type ) && h( Badge, { tone: 'neutral' }, 'Muted' )
+													isMuted( row.event_type ) && h( Badge, { tone: 'neutral' }, __( 'Muted', 'loyal-security' ) )
 												),
 												h( 'code', { className: 'ts-evt__code' }, row.event_type )
 											)
@@ -590,9 +593,9 @@ function HistoryTab( { store, muted, onMute, onUnmute } ) {
 						} ) )
 					),
 					h( 'div', { className: 'ts-pager' },
-						h( Button, { disabled: data.page <= 1, onClick: () => setFilters( { ...filters, page: data.page - 1 } ) }, '‹ Prev' ),
-						h( 'span', null, `Page ${ data.page } / ${ totalPages } · ${ data.total } sent` ),
-						h( Button, { disabled: data.page >= totalPages, onClick: () => setFilters( { ...filters, page: data.page + 1 } ) }, 'Next ›' )
+						h( Button, { disabled: data.page <= 1, onClick: () => setFilters( { ...filters, page: data.page - 1 } ) }, __( '‹ Prev', 'loyal-security' ) ),
+						h( 'span', null, sprintf( /* translators: 1: current page, 2: number of pages, 3: number of sent notifications. */ __( 'Page %1$s / %2$s · %3$s sent', 'loyal-security' ), data.page, totalPages, data.total ) ),
+						h( Button, { disabled: data.page >= totalPages, onClick: () => setFilters( { ...filters, page: data.page + 1 } ) }, __( 'Next ›', 'loyal-security' ) )
 					)
 				)
 	);
@@ -606,13 +609,13 @@ function fpButtonLabel( eventType, context ) {
 	const ctx = context || {};
 	switch ( eventType ) {
 		case 'http.ajax.nopriv':
-			return ctx.action ? `Whitelist AJAX action "${ ctx.action }"` : null;
+			return ctx.action ? sprintf( /* translators: %s: AJAX action name. */ __( 'Whitelist AJAX action "%s"', 'loyal-security' ), ctx.action ) : null;
 		case 'waf.block':
 		case 'waf.bruteforce':
 		case 'waf.ddos':
 		case 'waf.ratelimit':
 		case 'waf.bot.block':
-			return ctx.ip ? `Whitelist IP ${ ctx.ip }` : null;
+			return ctx.ip ? sprintf( /* translators: %s: IP address. */ __( 'Whitelist IP %s', 'loyal-security' ), ctx.ip ) : null;
 		default:
 			return null;
 	}
@@ -622,11 +625,11 @@ function fpWhitelistedLabel( fp ) {
 	if ( ! fp ) return null;
 	switch ( fp.action ) {
 		case 'whitelisted_ajax_action':
-			return `✅ AJAX action "${ fp.value }" is whitelisted — future calls won't trigger alerts.`;
+			return sprintf( /* translators: %s: AJAX action name. */ __( '✅ AJAX action "%s" is whitelisted — future calls won’t trigger alerts.', 'loyal-security' ), fp.value );
 		case 'whitelisted_ip':
-			return `✅ IP ${ fp.value } is whitelisted — it bypasses all firewall checks.`;
+			return sprintf( /* translators: %s: IP address. */ __( '✅ IP %s is whitelisted — it bypasses all firewall checks.', 'loyal-security' ), fp.value );
 		default:
-			return '✅ Whitelisted.';
+			return __( '✅ Whitelisted.', 'loyal-security' );
 	}
 }
 
@@ -652,7 +655,7 @@ function GuideDetail( { row, guide, muted, onMute, onUnmute, store } ) {
 			} );
 			setFpResult( res );
 			if ( store ) {
-				store.toast( res.description || 'Whitelisted.', 'success' );
+				store.toast( res.description || __( 'Whitelisted.', 'loyal-security' ), 'success' );
 			}
 		} catch ( e ) {
 			if ( store ) store.toast( e.message, 'error' );
@@ -666,26 +669,26 @@ function GuideDetail( { row, guide, muted, onMute, onUnmute, store } ) {
 		{ className: 'ts-incident ts-guide' },
 
 		h( 'div', { className: 'ts-guide__sev' },
-			h( Badge, { tone: severityTone( row.severity ) }, guide.severity_label || row.severity_label || 'info' )
+			h( Badge, { tone: severityTone( row.severity ) }, guide.severity_label || severityLabel( row.severity ) )
 		),
 
 		guide.meaning && h( 'div', { className: 'ts-guide__block' },
-			h( 'h4', null, 'What this means' ),
+			h( 'h4', null, __( 'What this means', 'loyal-security' ) ),
 			h( 'p', null, guide.meaning )
 		),
 
 		guide.legit && h( 'div', { className: 'ts-guide__block' },
-			h( 'h4', null, 'Is this normal, or a false positive?' ),
+			h( 'h4', null, __( 'Is this normal, or a false positive?', 'loyal-security' ) ),
 			h( 'p', null, guide.legit )
 		),
 
 		fixes.length ? h( 'div', { className: 'ts-guide__block' },
-			h( 'h4', null, 'What to do' ),
+			h( 'h4', null, __( 'What to do', 'loyal-security' ) ),
 			h( 'ol', { className: 'ts-guide__steps' }, fixes.map( ( s, i ) => h( 'li', { key: i }, s ) ) )
 		) : null,
 
 		facts.length ? h( 'div', { className: 'ts-guide__block' },
-			h( 'h4', null, 'Details' ),
+			h( 'h4', null, __( 'Details', 'loyal-security' ) ),
 			h( 'dl', { className: 'ts-incident__grid' },
 				facts.map( ( f, i ) => h( 'div', { key: i, className: 'ts-incident__pair' },
 					h( 'dt', null, f.label ),
@@ -695,7 +698,7 @@ function GuideDetail( { row, guide, muted, onMute, onUnmute, store } ) {
 		) : null,
 
 		h( 'div', { className: 'ts-guide__actions' },
-			h( 'a', { href: '#/logs', className: 'ts-btn ts-btn--secondary' }, 'Open audit log' ),
+			h( 'a', { href: '#/logs', className: 'ts-btn ts-btn--secondary' }, __( 'Open audit log', 'loyal-security' ) ),
 
 			/* False-positive / whitelist action */
 			fpResult
@@ -705,14 +708,14 @@ function GuideDetail( { row, guide, muted, onMute, onUnmute, store } ) {
 						variant: 'secondary',
 						disabled: fpBusy,
 						onClick: handleFalsePositive,
-						title: 'Mark as a false positive and whitelist in the firewall',
+						title: __( 'Mark as a false positive and whitelist in the firewall', 'loyal-security' ),
 					}, fpBusy ? '…' : `✅ ${ fpLabel }` )
 					: null,
 
 			/* Mute / un-mute */
 			muted
-				? h( Button, { variant: 'default', onClick: onUnmute }, '🔔 Un-mute this alert type' )
-				: h( Button, { variant: 'default', onClick: onMute, title: 'Stop receiving alerts of this type on every channel' }, '🔕 Ignore alerts like this' )
+				? h( Button, { variant: 'default', onClick: onUnmute }, __( '🔔 Un-mute this alert type', 'loyal-security' ) )
+				: h( Button, { variant: 'default', onClick: onMute, title: __( 'Stop receiving alerts of this type on every channel', 'loyal-security' ) }, __( '🔕 Ignore alerts like this', 'loyal-security' ) )
 		)
 	);
 }
@@ -725,20 +728,20 @@ function MutedTab( { muted, onUnmute } ) {
 	if ( ! muted.length ) {
 		return h(
 			Card,
-			{ title: 'Muted alert types' },
+			{ title: __( 'Muted alert types', 'loyal-security' ) },
 			h( EmptyState, {
 				icon: '🔕',
-				title: 'Nothing muted',
-				hint: 'When an alert is too noisy, use “Ignore alerts like this” from the History tab. Muted types stop e-mailing you but are still recorded in the audit log.',
+				title: __( 'Nothing muted', 'loyal-security' ),
+				hint: __( 'When an alert is too noisy, use “Ignore alerts like this” from the History tab. Muted types stop e-mailing you but are still recorded in the audit log.', 'loyal-security' ),
 			} )
 		);
 	}
 
 	return h(
 		Card,
-		{ title: 'Muted alert types' },
+		{ title: __( 'Muted alert types', 'loyal-security' ) },
 		h( 'p', { className: 'ts-notif-intro' },
-			'These event types will not trigger a notification on any channel. They are still written to the audit log.'
+			__( 'These event types will not trigger a notification on any channel. They are still written to the audit log.', 'loyal-security' )
 		),
 		h( 'ul', { className: 'ts-muted-list' },
 			muted.map( ( type ) => {
@@ -749,7 +752,7 @@ function MutedTab( { muted, onUnmute } ) {
 						h( 'span', { className: 'ts-muted-item__label' }, m.label ),
 						h( 'code', { className: 'ts-evt__code' }, type )
 					),
-					h( Button, { variant: 'ghost', onClick: () => onUnmute( type ) }, 'Un-mute' )
+					h( Button, { variant: 'ghost', onClick: () => onUnmute( type ) }, __( 'Un-mute', 'loyal-security' ) )
 				);
 			} )
 		)

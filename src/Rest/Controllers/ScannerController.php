@@ -272,7 +272,8 @@ class ScannerController extends AbstractController {
 			$detail = $this->humanize_cloud_error( (string) ( $result['body'] ?? '' ) );
 			return $this->fail(
 				'loyalsec_submit_failed',
-				'Could not reach the cloud service: ' . (string) ( $result['error'] ?? 'unknown' ) . ( '' !== $detail ? ' — ' . $detail : '' ),
+				/* translators: %s: error message. */
+				sprintf( __( 'Could not reach the cloud service: %s', 'loyal-security' ), (string) ( $result['error'] ?? __( 'unknown error', 'loyal-security' ) ) . ( '' !== $detail ? ' — ' . $detail : '' ) ),
 				502
 			);
 		}

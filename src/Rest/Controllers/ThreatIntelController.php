@@ -51,7 +51,7 @@ class ThreatIntelController extends AbstractController {
 		) );
 	}
 
-	public function get_status( WP_REST_Request $request ): WP_REST_Response {
+	public function get_status( WP_REST_Request $request ): WP_REST_Response|\WP_Error {
 		$module = $this->module();
 		if ( ! $module ) {
 			return $this->fail( 'module_unavailable', __( 'ThreatIntel module is not active.', 'loyal-security' ), 503 );
@@ -59,7 +59,7 @@ class ThreatIntelController extends AbstractController {
 		return $this->ok( $module->get_status() );
 	}
 
-	public function manual_sync( WP_REST_Request $request ): WP_REST_Response {
+	public function manual_sync( WP_REST_Request $request ): WP_REST_Response|\WP_Error {
 		$module = $this->module();
 		if ( ! $module ) {
 			return $this->fail( 'module_unavailable', __( 'ThreatIntel module is not active.', 'loyal-security' ), 503 );
@@ -82,7 +82,7 @@ class ThreatIntelController extends AbstractController {
 		return $this->ok( \LoyalSecurity\Core\LicenseKit::connection_test( $license_key ) );
 	}
 
-	public function get_vulnerabilities( WP_REST_Request $request ): WP_REST_Response {
+	public function get_vulnerabilities( WP_REST_Request $request ): WP_REST_Response|\WP_Error {
 		$module = $this->module();
 		if ( ! $module ) {
 			return $this->fail( 'module_unavailable', __( 'ThreatIntel module is not active.', 'loyal-security' ), 503 );

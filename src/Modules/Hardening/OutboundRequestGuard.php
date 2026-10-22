@@ -73,7 +73,7 @@ class OutboundRequestGuard {
 			EventCatalog::SEV_CRITICAL
 		);
 
-		return new \WP_Error( 'ssrf_blocked', 'Request to private/internal host blocked by Loyal Security.' );
+		return new \WP_Error( 'ssrf_blocked', __( 'Request to private/internal host blocked by Loyal Security.', 'loyal-security' ) );
 	}
 
 	/**

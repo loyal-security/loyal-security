@@ -6,6 +6,7 @@
 import { h, useState, useEffect } from '../el.js';
 import { api } from '../api.js';
 import { Card, Spinner } from './ui.js';
+import { __ } from '../i18n.js';
 
 function gradeTone( grade ) {
 	if ( grade === 'A' || grade === 'B' ) return 'is-good';
@@ -26,7 +27,7 @@ export function HealthScoreWidget() {
 	}, [] );
 
 	if ( ! data ) {
-		return h( Card, { title: 'Security Health' }, h( Spinner, { label: 'Scoring…' } ) );
+		return h( Card, { title: __( 'Security Health', 'loyal-security' ) }, h( Spinner, { label: __( 'Scoring…', 'loyal-security' ) } ) );
 	}
 
 	const checks = data.checks || [];
@@ -34,7 +35,7 @@ export function HealthScoreWidget() {
 	return h(
 		Card,
 		{
-			title: 'Security Health',
+			title: __( 'Security Health', 'loyal-security' ),
 			className: 'ts-health',
 			actions: h(
 				'button',
@@ -43,7 +44,7 @@ export function HealthScoreWidget() {
 					className: 'ts-health__toggle',
 					onClick: () => setOpen( ! open ),
 				},
-				open ? 'Hide details' : 'Show details'
+				open ? __( 'Hide details', 'loyal-security' ) : __( 'Show details', 'loyal-security' )
 			),
 		},
 		h(

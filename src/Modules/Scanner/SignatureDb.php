@@ -75,7 +75,7 @@ class SignatureDb {
 						(string) $rule['category'],
 						(int) $rule['score'],
 						1,
-						'Exact file hash match (cloud-confirmed malware signature)'
+						__( 'Exact file hash match (cloud-confirmed malware signature)', 'loyal-security' )
 					);
 				}
 				continue;

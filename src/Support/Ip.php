@@ -17,7 +17,8 @@ final class Ip {
 
 	/**
 	 * Headers that may carry the real client IP behind a reverse proxy / CDN.
-	 * Only trusted when explicitly enabled, to prevent spoofing.
+	 * Only trusted when explicitly enabled, to prevent spoofing. Which one wins is decided in
+	 * {@see client_ip()}, not by this order; the list is what gets read and logged.
 	 */
 	public const PROXY_HEADERS = array(
 		'HTTP_CF_CONNECTING_IP', // Cloudflare.
@@ -99,15 +100,33 @@ final class Ip {
 		// (Admin\Notices warns when trust_proxy is on but no ranges are set, so this fallback is
 		// visible rather than a silent behaviour change.)
 		if ( $trust_proxy && ! empty( $trusted_proxies ) && self::in_ranges( $remote, $trusted_proxies ) ) {
-			foreach ( self::PROXY_HEADERS as $header ) {
+			$xff = isset( $server['HTTP_X_FORWARDED_FOR'] ) ? trim( (string) $server['HTTP_X_FORWARDED_FOR'] ) : '';
+			[ $from_xff, $hop ] = '' !== $xff ? self::forwarded_for_walk( $xff, $remote, $trusted_proxies ) : array( '', $remote );
+
+			// CF-Connecting-IP is written (overwritten) by Cloudflare itself, so it is believed only
+			// when the request reached our trusted chain from a Cloudflare edge: the peer, or the
+			// last trusted hop in X-Forwarded-For (Cloudflare -> local nginx -> PHP, where the peer
+			// is 127.0.0.1 and the edge is listed in X-Forwarded-For). From any other proxy it is
+			// just a header the client may have sent.
+			if ( ! empty( $server['HTTP_CF_CONNECTING_IP'] ) && self::is_cloudflare( $hop ) ) {
+				$candidate = self::forwarded_candidate( (string) $server['HTTP_CF_CONNECTING_IP'] );
+				if ( self::is_valid( $candidate ) ) {
+					return $candidate;
+				}
+			}
+
+			// Generic proxies: X-Forwarded-For, read right to left, is the only header whose
+			// proxy-written part can be told apart from what the client sent. Load balancers that
+			// set only X-Forwarded-For (Azure, AWS ALB, GCP, DigitalOcean) pass a client's own
+			// X-Real-IP / True-Client-IP straight through, so those count only without it.
+			if ( '' !== $xff ) {
+				return self::is_valid( $from_xff ) ? $from_xff : ( self::is_valid( $remote ) ? $remote : '0.0.0.0' );
+			}
+			foreach ( array( 'HTTP_TRUE_CLIENT_IP', 'HTTP_X_REAL_IP' ) as $header ) {
 				if ( empty( $server[ $header ] ) ) {
 					continue;
 				}
-				$candidate = (string) $server[ $header ];
-				if ( false !== strpos( $candidate, ',' ) ) {
-					$parts     = explode( ',', $candidate );
-					$candidate = trim( $parts[0] );
-				}
+				$candidate = self::forwarded_candidate( (string) $server[ $header ] );
 				if ( self::is_valid( $candidate ) ) {
 					return $candidate;
 				}
@@ -115,6 +134,85 @@ final class Ip {
 		}
 
 		return self::is_valid( $remote ) ? $remote : '0.0.0.0';
+	}
+
+	/**
+	 * Walk an X-Forwarded-For chain; see {@see forwarded_for_client()}.
+	 *
+	 * @param string   $value           Raw X-Forwarded-For value.
+	 * @param string   $peer            The direct peer (already known to be trusted).
+	 * @param string[] $trusted_proxies Trusted proxy CIDRs / IPs.
+	 * @return array{0: string, 1: string} The client ('' when none can be trusted) and the last
+	 *                                     trusted hop the request passed through (the peer when
+	 *                                     the chain has no trusted entries).
+	 */
+	private static function forwarded_for_walk( string $value, string $peer, array $trusted_proxies ): array {
+		$hop = $peer;
+		foreach ( array_reverse( explode( ',', $value ) ) as $entry ) {
+			$ip = self::strip_port( $entry );
+			if ( '' === $ip ) {
+				continue; // Empty element from a stray comma.
+			}
+			if ( ! self::is_valid( $ip ) ) {
+				return array( '', $hop );
+			}
+			if ( ! self::in_ranges( $ip, $trusted_proxies ) ) {
+				return array( $ip, $hop );
+			}
+			$hop = $ip;
+		}
+		// Every entry is trusted: the left-most one is as far back as the chain goes.
+		return array( $hop === $peer ? '' : $hop, $hop );
+	}
+
+	/**
+	 * The client address in an X-Forwarded-For chain. Each proxy appends the address it received
+	 * the request from, so only the right-hand end is written by proxies we trust; anything to the
+	 * left may have been sent by the client itself. Walk right to left, skip entries inside the
+	 * trusted ranges (the same test applied to the direct peer), and return the first one that is
+	 * not trusted. If every entry is trusted, return the left-most valid one. An unreadable entry
+	 * reached before that stops the walk: what lies to its left cannot be vouched for, so '' is
+	 * returned and the caller falls back to the peer.
+	 *
+	 * @param string   $value           Raw X-Forwarded-For value.
+	 * @param string[] $trusted_proxies Trusted proxy CIDRs / IPs.
+	 * @return string The client address, or '' when none can be trusted.
+	 */
+	public static function forwarded_for_client( string $value, array $trusted_proxies ): string {
+		return self::forwarded_for_walk( $value, '', $trusted_proxies )[0];
+	}
+
+	/**
+	 * The address a single-value forwarded header names for the client: its left-most entry (comma lists),
+	 * with any port removed by {@see strip_port()}. Not validated; the caller does that.
+	 *
+	 * @param string $value Raw header value.
+	 */
+	public static function forwarded_candidate( string $value ): string {
+		if ( false !== strpos( $value, ',' ) ) {
+			$parts = explode( ',', $value, 2 );
+			$value = $parts[0];
+		}
+		return self::strip_port( $value );
+	}
+
+	/**
+	 * Remove a port from an address as some proxies write it: `a.b.c.d:port` (Azure App Service
+	 * does this in X-Forwarded-For), `[v6]:port`, and a bracketed `[v6]` without a port. A bare
+	 * IPv6 address such as `2001:db8::1` is returned as it is: its last group is not a port.
+	 * Anything else is returned trimmed and unchanged, to be rejected by {@see is_valid()}.
+	 *
+	 * @param string $value Address, possibly with a port.
+	 */
+	public static function strip_port( string $value ): string {
+		$value = trim( $value );
+		if ( 1 === preg_match( '/^\[([0-9a-fA-F:.]+)\](?::\d{1,5})?$/', $value, $m ) ) {
+			return $m[1];
+		}
+		if ( 1 === preg_match( '/^(\d{1,3}(?:\.\d{1,3}){3}):\d{1,5}$/', $value, $m ) ) {
+			return $m[1];
+		}
+		return $value;
 	}
 
 	/**

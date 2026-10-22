@@ -160,6 +160,10 @@ if ( ! function_exists( 'loyalsec_waf_block' ) ) {
 	if ( ! is_dir( $src_dir ) || ! is_file( $signatures ) || ! is_dir( $storage ) ) {
 		return;
 	}
+	// Signed threat-feed rules. Since 1.5.4 they sit in the storage root while $storage is the
+	// randomly named private data folder; configs written by older versions have no
+	// feed_dir and kept the feed inside $storage.
+	$feed_dir = isset( $config['feed_dir'] ) ? (string) $config['feed_dir'] : rtrim( $storage, '/\\' ) . '/feed';
 
 	// Minimal PSR-4 autoloader for the LoyalSecurity\ namespace (Waf + Support classes).
 	// Stored in a variable (not registered anonymously) so it can be explicitly unregistered
@@ -397,7 +401,7 @@ if ( ! function_exists( 'loyalsec_waf_block' ) ) {
 					$vp_data  = include $vp_file;
 					$vp_rules = isset( $vp_data['rules'] ) && is_array( $vp_data['rules'] ) ? $vp_data['rules'] : array();
 
-					$vp_remote_file = rtrim( $storage, '/\\' ) . '/feed/patches-remote.php';
+					$vp_remote_file = rtrim( $feed_dir, '/\\' ) . '/patches-remote.php';
 					if ( is_file( $vp_remote_file ) ) {
 						$vp_remote_data = include $vp_remote_file;
 						if ( is_array( $vp_remote_data ) && ! empty( $vp_remote_data['rules'] ) && is_array( $vp_remote_data['rules'] ) ) {
@@ -469,7 +473,7 @@ if ( ! function_exists( 'loyalsec_waf_block' ) ) {
 
 		// Attempt to merge remote feed rules (fail-open: any error falls back to base rules).
 		try {
-			$remote_file = rtrim( $storage, '/\\' ) . '/feed/waf-remote.php';
+			$remote_file = rtrim( $feed_dir, '/\\' ) . '/waf-remote.php';
 			if ( is_file( $remote_file ) ) {
 				$remote_data = include $remote_file;
 				if ( is_array( $remote_data ) && ! empty( $remote_data['rules'] ) && is_array( $remote_data['rules'] ) ) {

@@ -233,7 +233,8 @@ class BruteForce {
 				// loses the whole site.
 				$this->bans->add(
 					$ip,
-					sprintf( 'Brute-force: %d failed logins', $recent ),
+					/* translators: %d: number of failed logins. */
+					sprintf( _n( 'Brute-force: %d failed login', 'Brute-force: %d failed logins', $recent, 'loyal-security' ), $recent ),
 					'permanent',
 					null,
 					'bruteforce'

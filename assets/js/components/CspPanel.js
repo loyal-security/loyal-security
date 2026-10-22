@@ -13,10 +13,11 @@
  */
 import { h, useState, useEffect, useCallback, Fragment } from '../el.js';
 import { api } from '../api.js';
-import { Card, Button, Badge, Spinner, EmptyState, ConfirmDialog } from './ui.js';
+import { Card, Button, Badge, Spinner, EmptyState, ConfirmDialog, confirmAction } from './ui.js';
 import { useStore } from '../store.js';
 import { useIsAdvancedView } from './ViewMode.js';
 import { usePaged, ListSearch, matchesQuery } from './PaginatedList.js';
+import { __, _n, sprintf, interpolate } from '../i18n.js';
 
 /* ─── helpers ──────────────────────────────────────────────────────────── */
 
@@ -27,9 +28,9 @@ function modeTone( mode ) {
 }
 
 function modeLabel( mode ) {
-	if ( mode === 'enforce' )     return 'Enforce';
-	if ( mode === 'report-only' ) return 'Report-Only';
-	return 'Off';
+	if ( mode === 'enforce' )     return __( 'Enforce', 'loyal-security' );
+	if ( mode === 'report-only' ) return __( 'Report-Only', 'loyal-security' );
+	return __( 'Off', 'loyal-security' );
 }
 
 function fmtTs( ts ) {
@@ -41,9 +42,9 @@ function fmtTs( ts ) {
 
 function ModeToggle( { enabled, mode, onChange } ) {
 	const opts = [
-		{ key: 'off',         label: 'Off',         hint: 'No CSP header sent.' },
-		{ key: 'report-only', label: 'Report-Only',  hint: 'Header sent; violations logged but not blocked. Safe to test.' },
-		{ key: 'enforce',     label: 'Enforce',      hint: 'Violations are blocked. Test in Report-Only first.' },
+		{ key: 'off',         label: __( 'Off', 'loyal-security' ),         hint: __( 'No CSP header sent.', 'loyal-security' ) },
+		{ key: 'report-only', label: __( 'Report-Only', 'loyal-security' ),  hint: __( 'Header sent; violations logged but not blocked. Safe to test.', 'loyal-security' ) },
+		{ key: 'enforce',     label: __( 'Enforce', 'loyal-security' ),      hint: __( 'Violations are blocked. Test in Report-Only first.', 'loyal-security' ) },
 	];
 
 	const current = ! enabled ? 'off' : mode;
@@ -85,7 +86,7 @@ function PresetTile( { preset, active, onToggle } ) {
 
 /* ─── PendingReview ─────────────────────────────────────────────────────── */
 
-function PendingReview( { onPolicyChanged } ) {
+function PendingReview( { onPolicyChanged, presetNames } ) {
 	const store                       = useStore();
 	const [ data, setData ]           = useState( null );
 	const [ loading, setLoading ]     = useState( true );
@@ -111,7 +112,7 @@ function PendingReview( { onPolicyChanged } ) {
 		setWorking( ( w ) => ( { ...w, [ domain ]: true } ) );
 		try {
 			await api.post( '/csp/pending/approve', { domain, action, preset } );
-			store.toast( 'Approved — policy updated.', 'success' );
+			store.toast( __( 'Approved — policy updated.', 'loyal-security' ), 'success' );
 			await load();
 			if ( onPolicyChanged ) onPolicyChanged();
 		} catch ( e ) {
@@ -125,7 +126,7 @@ function PendingReview( { onPolicyChanged } ) {
 		setWorking( ( w ) => ( { ...w, [ domain ]: true } ) );
 		try {
 			await api.post( '/csp/pending/dismiss', { domain } );
-			store.toast( 'Dismissed.', 'success' );
+			store.toast( __( 'Dismissed.', 'loyal-security' ), 'success' );
 			await load();
 		} catch ( e ) {
 			store.toast( e.message, 'error' );
@@ -135,11 +136,11 @@ function PendingReview( { onPolicyChanged } ) {
 	};
 
 	const clearAll = async () => {
-		if ( ! window.confirm( 'Clear the entire pending list?' ) ) return;
+		if ( ! await confirmAction( __( 'Clear the entire pending list?', 'loyal-security' ) ) ) return;
 		setClearing( true );
 		try {
 			await api.post( '/csp/pending/clear', {} );
-			store.toast( 'Pending list cleared.', 'success' );
+			store.toast( __( 'Pending list cleared.', 'loyal-security' ), 'success' );
 			setData( null );
 			await load();
 		} catch ( e ) {
@@ -162,25 +163,25 @@ function PendingReview( { onPolicyChanged } ) {
 	if ( ! items.length ) {
 		return h( EmptyState, {
 			icon: '✅',
-			title: 'No pending domains',
-			hint: 'Domains blocked by your CSP will appear here for review. Make sure violation logging is enabled.',
+			title: __( 'No pending domains', 'loyal-security' ),
+			hint: __( 'Domains blocked by your CSP will appear here for review. Make sure violation logging is enabled.', 'loyal-security' ),
 		} );
 	}
 
 	return h( 'div', null,
 		h( 'div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' } },
 			h( 'p', { className: 'ts-muted', style: { margin: 0 } },
-				items.length + ' domain' + ( items.length !== 1 ? 's' : '' ) + ' pending review'
+				sprintf( /* translators: %s: number of domains. */ _n( '%s domain pending review', '%s domains pending review', items.length, 'loyal-security' ), items.length )
 			),
 			h( Button, { variant: 'ghost', disabled: clearing, onClick: clearAll },
-				clearing ? 'Clearing…' : 'Clear All'
+				clearing ? __( 'Clearing…', 'loyal-security' ) : __( 'Clear All', 'loyal-security' )
 			)
 		),
 		items.length > 8 && h( 'div', { className: 'ts-toolbar', style: { marginBottom: '12px' } },
-			h( ListSearch, { value: query, onChange: setQuery, placeholder: 'Search domain or preset…' } )
+			h( ListSearch, { value: query, onChange: setQuery, placeholder: __( 'Search domain or preset…', 'loyal-security' ) } )
 		),
 		! filtered.length
-			? h( EmptyState, { icon: '🔍', title: 'No matching domains', hint: 'Try a different search term.' } )
+			? h( EmptyState, { icon: '🔍', title: __( 'No matching domains', 'loyal-security' ), hint: __( 'Try a different search term.', 'loyal-security' ) } )
 			: h( 'div', { className: 'ts-csp-pending-list' },
 			pageItems.map( ( item ) => {
 				const busy   = !! working[ item.domain ];
@@ -193,8 +194,7 @@ function PendingReview( { onPolicyChanged } ) {
 							( item.directives || [] ).join( ', ' )
 						),
 						h( 'span', { className: 'ts-muted ts-csp-pending-item__count' },
-							item.count + ' hit' + ( item.count !== 1 ? 's' : '' ) +
-							' · first seen ' + fmtTs( item.first_seen )
+							sprintf( /* translators: 1: number of hits, 2: date and time first seen. */ _n( '%1$s hit · first seen %2$s', '%1$s hits · first seen %2$s', item.count, 'loyal-security' ), item.count, fmtTs( item.first_seen ) )
 						)
 					),
 					h( 'div', { className: 'ts-csp-pending-item__actions' },
@@ -203,17 +203,17 @@ function PendingReview( { onPolicyChanged } ) {
 								variant: 'primary',
 								disabled: busy,
 								onClick: () => approve( item.domain, 'preset', preset ),
-							}, busy ? '…' : 'Enable ' + preset + ' preset' )
+							}, busy ? '…' : sprintf( /* translators: %s: service preset name, e.g. Google Analytics. */ __( 'Enable %s preset', 'loyal-security' ), ( presetNames && presetNames[ preset ] ) || preset ) )
 							: h( Button, {
 								variant: 'primary',
 								disabled: busy,
 								onClick: () => approve( item.domain, 'custom' ),
-							}, busy ? '…' : 'Allow domain' ),
+							}, busy ? '…' : __( 'Allow domain', 'loyal-security' ) ),
 						h( Button, {
 							variant: 'ghost',
 							disabled: busy,
 							onClick: () => dismiss( item.domain ),
-						}, 'Dismiss' )
+						}, __( 'Dismiss', 'loyal-security' ) )
 					)
 				);
 			} )
@@ -224,51 +224,69 @@ function PendingReview( { onPolicyChanged } ) {
 
 /* ─── ScanResults ───────────────────────────────────────────────────────── */
 
-function ScanResults( { scan, enabledPresets, onApplyPresets, scanning } ) {
+function ScanResults( { scan, enabledPresets, onApplyPresets, scanning, presetNames } ) {
 	if ( scanning ) {
 		return h( 'div', { className: 'ts-csp-scan-running' },
 			h( Spinner, null ),
-			h( 'p', null, 'Scanning your site… this may take up to 15 seconds.' )
+			h( 'p', null, __( 'Scanning your site… this may take up to 15 seconds.', 'loyal-security' ) )
 		);
 	}
 
 	if ( ! scan ) {
 		return h( 'p', { className: 'ts-muted', style: { marginTop: '8px' } },
-			'No scan run yet. Click "Scan My Site" to discover which presets you need.'
+			__( 'No scan run yet. Click "Scan My Site" to discover which presets you need.', 'loyal-security' )
 		);
 	}
 
 	if ( scan.error ) {
-		return h( 'p', { className: 'ts-notice ts-notice--danger' }, 'Scan error: ' + scan.error );
+		return h( 'p', { className: 'ts-notice ts-notice--danger' }, sprintf( /* translators: %s: error message. */ __( 'Scan error: %s', 'loyal-security' ), scan.error ) );
 	}
 
 	const newPresets = ( scan.presets || [] ).filter( ( p ) => ! enabledPresets.includes( p ) );
 
 	return h( 'div', { className: 'ts-csp-scan-results' },
 		h( 'p', { className: 'ts-muted', style: { fontSize: '12px' } },
-			'Scanned at ' + fmtTs( scan.scanned_at ) + '. Checked ',
-			h( 'strong', null, scan.pages_scanned || 1 ),
-			' page' + ( ( scan.pages_scanned || 1 ) > 1 ? 's' : '' ) + '. Found ',
-			h( 'strong', null, ( scan.domains || [] ).length ),
-			' external hosts.'
+			interpolate(
+				'codebase' === scan.source
+					? sprintf(
+						/* translators: 1: date and time, 2: number of files. */
+						_n( 'Scanned at %1$s. Checked <strong>%2$s</strong> plugin or theme file.', 'Scanned at %1$s. Checked <strong>%2$s</strong> plugin and theme files.', scan.files || 0, 'loyal-security' ),
+						fmtTs( scan.scanned_at ), scan.files || 0
+					)
+					: sprintf(
+						/* translators: 1: date and time, 2: number of pages. */
+						_n( 'Scanned at %1$s. Checked <strong>%2$s</strong> page.', 'Scanned at %1$s. Checked <strong>%2$s</strong> pages.', scan.pages_scanned || 1, 'loyal-security' ),
+						fmtTs( scan.scanned_at ), scan.pages_scanned || 1
+					),
+				{ strong: h( 'strong' ) }
+			),
+			' ',
+			interpolate(
+				sprintf(
+					/* translators: %s: number of external hosts. */
+					_n( 'Found <strong>%s</strong> external host.', 'Found <strong>%s</strong> external hosts.', ( scan.domains || [] ).length, 'loyal-security' ),
+					( scan.domains || [] ).length
+				),
+				{ strong: h( 'strong' ) }
+			)
 		),
 		( scan.presets || [] ).length
 			? h( Fragment, null,
 				h( 'p', null,
-					h( 'strong', null, 'Detected services: ' ),
-					( scan.presets || [] ).join( ', ' )
+					h( 'strong', null, __( 'Detected services:', 'loyal-security' ) ),
+					' ' + ( scan.presets || [] ).filter( ( slug ) => 'wordpress' !== slug ).map( ( slug ) => ( presetNames && presetNames[ slug ] ) || slug ).join( ', ' )
 				),
 				newPresets.length
 					? h( Button, {
 						variant: 'primary',
 						onClick: () => onApplyPresets( scan.presets || [] ),
-					}, 'Enable ' + newPresets.length + ' suggested preset' + ( newPresets.length > 1 ? 's' : '' ) )
-					: h( 'p', { className: 'ts-muted' }, 'All detected presets are already enabled.' )
+					}, sprintf( /* translators: %s: number of presets. */ _n( 'Enable %s suggested preset', 'Enable %s suggested presets', newPresets.length, 'loyal-security' ), newPresets.length ) )
+					: h( 'p', { className: 'ts-muted' }, __( 'All detected presets are already enabled.', 'loyal-security' ) )
 			)
-			: h( 'p', { className: 'ts-muted' }, 'No known third-party services detected on the homepage.' ),
+			: h( 'p', { className: 'ts-muted' }, __( 'No known third-party services detected on the homepage.', 'loyal-security' ) ),
 
 		( scan.domains || [] ).length > 0 && h( 'details', { style: { marginTop: '8px' } },
-			h( 'summary', { className: 'ts-muted', style: { fontSize: '12px', cursor: 'pointer' } }, 'All discovered hosts (' + scan.domains.length + ')' ),
+			h( 'summary', { className: 'ts-muted', style: { fontSize: '12px', cursor: 'pointer' } }, sprintf( /* translators: %s: number of hosts. */ __( 'All discovered hosts (%s)', 'loyal-security' ), scan.domains.length ) ),
 			h( 'div', { className: 'ts-csp-domain-list' },
 				( scan.domains || [] ).map( ( d ) => h( 'code', { key: d, className: 'ts-csp-domain' }, d ) )
 			)
@@ -278,6 +296,9 @@ function ScanResults( { scan, enabledPresets, onApplyPresets, scanning } ) {
 
 /* ─── CustomDirectives ──────────────────────────────────────────────────── */
 
+/** A single CSP source expression (mirrors CspPolicy::is_valid_source()). */
+const CSP_SOURCE_RE = /^(?:'[A-Za-z0-9+/=_-]+'|[a-z][a-z0-9+.-]*:|\*|(?:[a-z][a-z0-9+.-]*:\/\/)?(?:\*\.)?[A-Za-z0-9.-]+(?::(?:[0-9]+|\*))?(?:\/[^\s;,']*)?)$/i;
+
 function CustomDirectives( { custom, onChange } ) {
 	const DIRECTIVES = [
 		'default-src', 'script-src', 'style-src', 'img-src', 'font-src',
@@ -285,12 +306,19 @@ function CustomDirectives( { custom, onChange } ) {
 		'base-uri', 'form-action', 'manifest-src',
 	];
 
+	const store                             = useStore();
 	const [ newDirective, setNewDirective ] = useState( DIRECTIVES[ 0 ] );
 	const [ newValue, setNewValue ]         = useState( '' );
 
 	const addValue = () => {
 		const v = newValue.trim();
 		if ( ! v ) return;
+		// One source per entry, same rule as CspPolicy::is_valid_source() on the server: no
+		// spaces, ';' or ',' (they would split the value or start a new directive).
+		if ( ! CSP_SOURCE_RE.test( v ) ) {
+			store.toast( __( 'That is not a valid source. Enter one host, scheme or keyword, e.g. https://cdn.example.com, data: or \'self\'.', 'loyal-security' ), 'error' );
+			return;
+		}
 		const existing = custom[ newDirective ] || [];
 		if ( ! existing.includes( v ) ) {
 			onChange( { ...custom, [ newDirective ]: [ ...existing, v ] } );
@@ -324,7 +352,7 @@ function CustomDirectives( { custom, onChange } ) {
 									type: 'button',
 									className: 'ts-csp-custom__remove',
 									onClick: () => removeValue( directive, v ),
-									'aria-label': 'Remove ' + v,
+									'aria-label': sprintf( /* translators: %s: the item being removed, e.g. a host, origin or namespace. */ __( 'Remove %s', 'loyal-security' ), v ),
 								}, '×' )
 							)
 						)
@@ -346,13 +374,13 @@ function CustomDirectives( { custom, onChange } ) {
 				id: 'ts-csp-new-value',
 				name: 'csp_new_value',
 				type: 'text',
-				placeholder: "e.g. https://cdn.example.com or 'unsafe-inline'",
+				placeholder: __( 'e.g. https://cdn.example.com or \'unsafe-inline\'', 'loyal-security' ),
 				value: newValue,
 				onChange: ( e ) => setNewValue( e.target.value ),
 				onKeyDown: ( e ) => e.key === 'Enter' && addValue(),
 				className: 'ts-input ts-input--sm ts-input--wide',
 			} ),
-			h( Button, { variant: 'primary', onClick: addValue }, 'Add' )
+			h( Button, { variant: 'primary', onClick: addValue }, __( 'Add', 'loyal-security' ) )
 		)
 	);
 }
@@ -382,21 +410,21 @@ function ViolationFilterBar( { filters, onFilters, directives } ) {
 			},
 			className: 'ts-select ts-select--sm',
 		},
-			h( 'option', { value: '' }, 'All directives' ),
+			h( 'option', { value: '' }, __( 'All directives', 'loyal-security' ) ),
 			directives.map( ( d ) => h( 'option', { key: d, value: d }, d ) )
 		),
 		h( 'input', {
 			id: 'ts-csp-filter-search',
 			name: 'csp_filter_search',
 			type: 'text',
-			placeholder: 'Search blocked URI / page…',
+			placeholder: __( 'Search blocked URI / page…', 'loyal-security' ),
 			value: local.search,
 			onChange: ( e ) => setLocal( ( f ) => ( { ...f, search: e.target.value } ) ),
 			onKeyDown: onKey,
 			className: 'ts-input ts-input--sm ts-input--wide',
 		} ),
-		h( Button, { variant: 'primary', onClick: apply }, 'Apply' ),
-		h( Button, { variant: 'ghost', onClick: clear }, 'Clear' )
+		h( Button, { variant: 'primary', onClick: apply }, __( 'Apply', 'loyal-security' ) ),
+		h( Button, { variant: 'ghost', onClick: clear }, __( 'Clear', 'loyal-security' ) )
 	);
 }
 
@@ -429,7 +457,7 @@ function ViolationLog( { onPolicyChanged } ) {
 			setData( res );
 			setError( null );
 		} catch ( e ) {
-			setError( e.message || 'Failed to load the violation log.' );
+			setError( e.message || __( 'Failed to load the violation log.', 'loyal-security' ) );
 		} finally {
 			setLoading( false );
 		}
@@ -443,11 +471,11 @@ function ViolationLog( { onPolicyChanged } ) {
 	};
 
 	const clearAll = async () => {
-		if ( ! window.confirm( 'Clear all CSP violation records?' ) ) return;
+		if ( ! await confirmAction( __( 'Clear all CSP violation records?', 'loyal-security' ) ) ) return;
 		setClearing( true );
 		try {
 			await api.del( '/csp/violations' );
-			store.toast( 'Violation log cleared.', 'success' );
+			store.toast( __( 'Violation log cleared.', 'loyal-security' ), 'success' );
 			setData( null );
 			setPage( 1 );
 			load( 1, filters );
@@ -464,8 +492,8 @@ function ViolationLog( { onPolicyChanged } ) {
 			const res = await api.post( '/csp/violations/allow', { id: v.id } );
 			store.toast(
 				'preset' === res.applied
-					? 'Preset "' + res.preset + '" enabled.'
-					: '"' + res.value + '" added to ' + res.directive + '.',
+					? sprintf( /* translators: %s: service preset name. */ __( 'Preset "%s" enabled.', 'loyal-security' ), res.preset )
+					: sprintf( /* translators: 1: source value, 2: CSP directive name, e.g. script-src. */ __( '"%1$s" added to %2$s.', 'loyal-security' ), res.value, res.directive ),
 				'success'
 			);
 			if ( onPolicyChanged ) await onPolicyChanged();
@@ -481,9 +509,9 @@ function ViolationLog( { onPolicyChanged } ) {
 	const filtered    = !! ( filters.directive || filters.search );
 
 	return h( Card, {
-		title: 'Violation Log',
+		title: __( 'Violation Log', 'loyal-security' ),
 		actions: data && data.total
-			? h( Button, { variant: 'ghost', disabled: clearing, onClick: clearAll }, clearing ? 'Clearing…' : 'Clear All' )
+			? h( Button, { variant: 'ghost', disabled: clearing, onClick: clearAll }, clearing ? __( 'Clearing…', 'loyal-security' ) : __( 'Clear All', 'loyal-security' ) )
 			: null,
 	},
 		h( ViolationFilterBar, { filters, onFilters: applyFilters, directives } ),
@@ -491,32 +519,32 @@ function ViolationLog( { onPolicyChanged } ) {
 			? h( 'div', { className: 'ts-loading' }, h( Spinner, null ) )
 			: error
 				? h( 'div', { className: 'ts-notice ts-notice--danger', style: { display: 'flex', alignItems: 'center', gap: '8px', justifyContent: 'space-between' } },
-					h( 'span', null, '⚠️ Could not load the violation log: ' + error ),
-					h( Button, { variant: 'ghost', onClick: () => load( page, filters ) }, 'Retry' )
+					h( 'span', null, sprintf( /* translators: %s: error message. */ __( '⚠️ Could not load the violation log: %s', 'loyal-security' ), error ) ),
+					h( Button, { variant: 'ghost', onClick: () => load( page, filters ) }, __( 'Retry', 'loyal-security' ) )
 				)
 				: ! data || ! data.items || ! data.items.length
 				? h( EmptyState, {
 					icon: '✅',
-					title: filtered ? 'No matching violations' : 'No violations',
+					title: filtered ? __( 'No matching violations', 'loyal-security' ) : __( 'No violations', 'loyal-security' ),
 					hint: filtered
-						? 'Try a different directive or search term.'
-						: 'Violations will appear here when a browser reports a CSP block.',
+						? __( 'Try a different directive or search term.', 'loyal-security' )
+						: __( 'Violations will appear here when a browser reports a CSP block.', 'loyal-security' ),
 				} )
 				: h( Fragment, null,
 					h( 'table', { className: 'ts-table ts-table--traffic' },
 						h( 'thead', null, h( 'tr', null,
-							h( 'th', null, 'Last Seen' ),
-							h( 'th', null, 'Directive' ),
-							h( 'th', null, 'Blocked URI' ),
-							h( 'th', null, 'Hits' ),
-							h( 'th', null, 'Page' ),
-							h( 'th', null, 'Action' ),
+							h( 'th', null, __( 'Last Seen', 'loyal-security' ) ),
+							h( 'th', null, __( 'Directive', 'loyal-security' ) ),
+							h( 'th', null, __( 'Blocked URI', 'loyal-security' ) ),
+							h( 'th', null, __( 'Hits', 'loyal-security' ) ),
+							h( 'th', null, __( 'Page', 'loyal-security' ) ),
+							h( 'th', null, __( 'Action', 'loyal-security' ) ),
 						) ),
 						h( 'tbody', null, data.items.map( ( v ) => {
 							const busy         = !! allowing[ v.id ];
 							const canAllow     = v.blocked && ! NOT_ALLOWLISTABLE.includes( v.blocked );
 							return h( 'tr', { key: v.id },
-								h( 'td', { className: 'ts-muted ts-col--time', title: 'First seen ' + fmtTs( v.first_seen ) }, fmtTs( v.ts ) ),
+								h( 'td', { className: 'ts-muted ts-col--time', title: sprintf( /* translators: %s: date and time. */ __( 'First seen %s', 'loyal-security' ), fmtTs( v.first_seen ) ) }, fmtTs( v.ts ) ),
 								h( 'td', null, h( 'code', null, v.directive || '—' ) ),
 								h( 'td', { className: 'ts-uri', title: v.blocked || '' }, v.blocked || '—' ),
 								h( 'td', { className: 'ts-muted' }, v.hits || 1 ),
@@ -527,16 +555,20 @@ function ViolationLog( { onPolicyChanged } ) {
 											variant: 'ghost',
 											disabled: busy,
 											onClick: () => allow( v ),
-										}, busy ? '…' : 'Add to CSP' )
+										}, busy ? '…' : __( 'Add to CSP', 'loyal-security' ) )
 										: h( 'span', { className: 'ts-muted' }, '—' )
 								)
 							);
 						} ) )
 					),
 					data.total > data.per_page && h( 'div', { className: 'ts-pager' },
-						h( Button, { disabled: page <= 1, onClick: () => setPage( page - 1 ) }, '‹ Prev' ),
-						h( 'span', null, 'Page ' + page + ' / ' + totalPages + ' · ' + data.total + ' violations' ),
-						h( Button, { disabled: page >= totalPages, onClick: () => setPage( page + 1 ) }, 'Next ›' )
+						h( Button, { disabled: page <= 1, onClick: () => setPage( page - 1 ) }, __( '‹ Prev', 'loyal-security' ) ),
+						h( 'span', null,
+							sprintf( /* translators: 1: current page, 2: number of pages. */ __( 'Page %1$s / %2$s', 'loyal-security' ), page, totalPages ),
+							' · ',
+							sprintf( /* translators: %s: number of violations. */ _n( '%s violation', '%s violations', data.total, 'loyal-security' ), data.total )
+						),
+						h( Button, { disabled: page >= totalPages, onClick: () => setPage( page + 1 ) }, __( 'Next ›', 'loyal-security' ) )
 					)
 				)
 	);
@@ -567,6 +599,7 @@ export function CspPanel() {
 	const [ strictEval, setStrictEval ]   = useState( false );
 	const [ preview, setPreview ]     = useState( '' );
 	const [ presetList, setPresetList ] = useState( [] );
+	const presetNames = Object.fromEntries( presetList.map( ( p ) => [ p.slug, p.label ] ) );
 	const [ pendingCount, setPendingCount ] = useState( 0 );
 	const [ codebaseScan, setCodebaseScan ] = useState( null );
 	const [ codebaseScanning, setCodebaseScanning ] = useState( false );
@@ -609,7 +642,7 @@ export function CspPanel() {
 			} catch ( _ ) { /* scan data is non-critical */ }
 			await refreshPendingCount();
 		} catch ( e ) {
-			setLoadErr( ( e && e.message ) || 'Failed to load the CSP policy.' );
+			setLoadErr( ( e && e.message ) || __( 'Failed to load the CSP policy.', 'loyal-security' ) );
 		} finally {
 			setLoading( false );
 		}
@@ -664,7 +697,7 @@ export function CspPanel() {
 				applyScannedPresets( result.presets );
 			}
 		} catch ( e ) {
-			store.toast( 'Scan failed: ' + e.message, 'error' );
+			store.toast( sprintf( /* translators: %s: error message. */ __( 'Scan failed: %s', 'loyal-security' ), e.message ), 'error' );
 		} finally {
 			setScanning( false );
 		}
@@ -697,7 +730,7 @@ export function CspPanel() {
 			const result = await api.post( '/csp/codebase-scan', {} );
 			setCodebaseScan( result );
 		} catch ( e ) {
-			store.toast( 'Codebase scan failed: ' + e.message, 'error' );
+			store.toast( sprintf( /* translators: %s: error message. */ __( 'Codebase scan failed: %s', 'loyal-security' ), e.message ), 'error' );
 		} finally {
 			setCodebaseScanning( false );
 		}
@@ -719,7 +752,7 @@ export function CspPanel() {
 			// (guards against any server-side rewrite or caching discrepancy).
 			const confirmed = await api.get( '/csp/policy' );
 			applyFromServer( confirmed );
-			store.toast( 'CSP policy saved.', 'success' );
+			store.toast( __( 'CSP policy saved.', 'loyal-security' ), 'success' );
 		} catch ( e ) {
 			store.toast( e.message, 'error' );
 		} finally {
@@ -744,45 +777,48 @@ export function CspPanel() {
 	};
 
 	if ( loading ) {
-		return h( Card, { title: 'CSP Manager' }, h( 'div', { className: 'ts-loading' }, h( Spinner, null ) ) );
+		return h( Card, { title: __( 'CSP Manager', 'loyal-security' ) }, h( 'div', { className: 'ts-loading' }, h( Spinner, null ) ) );
 	}
 
 	if ( loadErr ) {
-		return h( Card, { title: 'CSP Manager' },
-			h( 'p', { className: 'ts-notice ts-notice--danger' }, '⚠️ Could not load the CSP policy: ' + loadErr ),
-			h( 'p', { className: 'ts-muted' }, 'The current protection state is unknown — this is not the same as CSP being off.' ),
-			h( Button, { variant: 'primary', onClick: loadPolicy }, 'Retry' )
+		return h( Card, { title: __( 'CSP Manager', 'loyal-security' ) },
+			h( 'p', { className: 'ts-notice ts-notice--danger' }, sprintf( /* translators: %s: error message. */ __( '⚠️ Could not load the CSP policy: %s', 'loyal-security' ), loadErr ) ),
+			h( 'p', { className: 'ts-muted' }, __( 'The current protection state is unknown — this is not the same as CSP being off.', 'loyal-security' ) ),
+			h( Button, { variant: 'primary', onClick: loadPolicy }, __( 'Retry', 'loyal-security' ) )
 		);
 	}
 
 	const currentMode = ! enabled ? 'off' : mode;
+	const pendingLabel = pendingCount > 0
+		? sprintf( /* translators: %s: number of items waiting for review. */ __( 'Pending Review (%s)', 'loyal-security' ), pendingCount )
+		: __( 'Pending Review', 'loyal-security' );
 
 	return h( Fragment, null,
 
 		h( ConfirmDialog, {
 			open: confirmEnforce,
-			title: 'Switch CSP to Enforce mode?',
-			message: 'You haven’t confirmed this policy is safe in Report-Only mode. Enforcing now will block any real script, style, image, or font that isn’t already covered by your presets or custom sources — sitewide, starting with the next page load.',
-			consequence: 'If something breaks, switch back to Report-Only or Off from this same panel — the change takes effect immediately, in either direction.',
-			confirmLabel: saving ? 'Enforcing…' : 'Enforce Policy',
+			title: __( 'Switch CSP to Enforce mode?', 'loyal-security' ),
+			message: __( 'You haven’t confirmed this policy is safe in Report-Only mode. Enforcing now will block any real script, style, image, or font that isn’t already covered by your presets or custom sources — sitewide, starting with the next page load.', 'loyal-security' ),
+			consequence: __( 'If something breaks, switch back to Report-Only or Off from this same panel — the change takes effect immediately, in either direction.', 'loyal-security' ),
+			confirmLabel: saving ? __( 'Enforcing…', 'loyal-security' ) : __( 'Enforce Policy', 'loyal-security' ),
 			busy: saving,
 			danger: true,
 			onCancel: () => setConfirmEnforce( false ),
 			onConfirm: save,
 		} ),
 
-		h( Card, { title: 'CSP Manager',
+		h( Card, { title: __( 'CSP Manager', 'loyal-security' ),
 			actions: h( 'div', { style: { display: 'flex', gap: '8px', alignItems: 'center' } },
 				h( Badge, { tone: modeTone( currentMode ) }, modeLabel( currentMode ) ),
 				h( Button, { variant: 'primary', disabled: saving, onClick: handleSaveClick },
-					saving ? 'Saving…' : 'Save Policy'
+					saving ? __( 'Saving…', 'loyal-security' ) : __( 'Save Policy', 'loyal-security' )
 				)
 			),
 		},
 
 			// Mode toggle.
 			h( 'div', { className: 'ts-csp-section' },
-				h( 'h3', { className: 'ts-csp-section__title' }, 'Mode' ),
+				h( 'h3', { className: 'ts-csp-section__title' }, __( 'Mode', 'loyal-security' ) ),
 				h( ModeToggle, { enabled, mode, onChange: handleModeChange } )
 			),
 
@@ -791,13 +827,25 @@ export function CspPanel() {
 			policy && policy.ready_to_enforce && currentMode === 'report-only' && h(
 				'div', { className: 'ts-notice ts-notice--info', style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', flexWrap: 'wrap' } },
 				h( 'span', null,
-					`You’ve been in Report-Only for ${ policy.days_in_current_mode } day(s)`,
 					policy.violations_since_mode_change
-						? `, with ${ policy.violations_since_mode_change } violation(s) logged and reviewable in the Pending Review / Violations tabs. `
-						: ' with no violations logged. ',
-					'Ready to switch to Enforce?'
+						? sprintf(
+							/* translators: %s: number of days. */
+							_n( 'You’ve been in Report-Only for %s day.', 'You’ve been in Report-Only for %s days.', policy.days_in_current_mode, 'loyal-security' ),
+							policy.days_in_current_mode
+						) + ' ' + sprintf(
+							/* translators: %s: number of violations. */
+							_n( '%s violation was logged and can be reviewed in the Pending Review / Violations tabs.', '%s violations were logged and can be reviewed in the Pending Review / Violations tabs.', policy.violations_since_mode_change, 'loyal-security' ),
+							policy.violations_since_mode_change
+						)
+						: sprintf(
+							/* translators: %s: number of days. */
+							_n( 'You’ve been in Report-Only for %s day with no violations logged.', 'You’ve been in Report-Only for %s days with no violations logged.', policy.days_in_current_mode, 'loyal-security' ),
+							policy.days_in_current_mode
+						),
+					' ',
+					__( 'Ready to switch to Enforce?', 'loyal-security' )
 				),
-				h( Button, { variant: 'primary', onClick: () => { setMode( 'enforce' ); setEnabled( true ); setConfirmEnforce( true ); } }, 'Review & Enforce' )
+				h( Button, { variant: 'primary', onClick: () => { setMode( 'enforce' ); setEnabled( true ); setConfirmEnforce( true ); } }, __( 'Review & Enforce', 'loyal-security' ) )
 			),
 
 			enabled && h( Fragment, null,
@@ -812,7 +860,7 @@ export function CspPanel() {
 							checked: vlog,
 							onChange: ( e ) => setVlog( e.target.checked ),
 						} ),
-						' Log violations (browsers POST reports to ' + ( policy?.report_uri || '/csp/report' ) + ')'
+						' ', sprintf( /* translators: %s: URL path that receives violation reports. */ __( 'Log violations (browsers POST reports to %s)', 'loyal-security' ), policy?.report_uri || '/csp/report' )
 					)
 				),
 
@@ -827,9 +875,9 @@ export function CspPanel() {
 				// eval has no graceful-degrade path either; the label says so plainly rather than
 				// let a technical user assume it's equally free.
 				advanced && h( 'div', { className: 'ts-csp-section' },
-					h( 'h3', { className: 'ts-csp-section__title' }, 'Strict inline protection' ),
+					h( 'h3', { className: 'ts-csp-section__title' }, __( 'Strict inline protection', 'loyal-security' ) ),
 					h( 'p', { className: 'ts-muted', style: { marginTop: '-4px', marginBottom: '10px' } },
-						'Closes two gaps every WordPress CSP ships with by default: inline scripts trusted purely by being inline, and unrestricted eval(). Inline styles are deliberately left as-is — see the tooltip. Off by default so existing policies don’t change behavior on an update — review in Report-Only first.'
+						__( 'Closes two gaps every WordPress CSP ships with by default: inline scripts trusted purely by being inline, and unrestricted eval(). Inline styles are deliberately left as-is — see the tooltip. Off by default so existing policies don’t change behavior on an update — review in Report-Only first.', 'loyal-security' )
 					),
 					h( 'label', { className: 'ts-checkbox-label', htmlFor: 'ts-csp-nonce', style: { display: 'block', marginBottom: '8px' } },
 						h( 'input', {
@@ -837,7 +885,7 @@ export function CspPanel() {
 							checked: nonceInline,
 							onChange: ( e ) => setNonceInline( e.target.checked ),
 						} ),
-						' Nonce-tag inline scripts — modern browsers stop trusting untagged inline scripts; older browsers are unaffected. Inline styles are not touched (style attributes have no nonce mechanism — adding one there blocks them instead of protecting them).'
+						' ', __( 'Nonce-tag inline scripts — modern browsers stop trusting untagged inline scripts; older browsers are unaffected. Inline styles are not touched (style attributes have no nonce mechanism — adding one there blocks them instead of protecting them).', 'loyal-security' )
 					),
 					h( 'label', { className: 'ts-checkbox-label', htmlFor: 'ts-csp-eval' },
 						h( 'input', {
@@ -845,7 +893,7 @@ export function CspPanel() {
 							checked: strictEval,
 							onChange: ( e ) => setStrictEval( e.target.checked ),
 						} ),
-						' Block eval() / new Function() — no fallback for older browsers. If a plugin genuinely needs eval, Report-Only will show it as a violation before anything breaks.'
+						' ', __( 'Block eval() / new Function() — no fallback for older browsers. If a plugin genuinely needs eval, Report-Only will show it as a violation before anything breaks.', 'loyal-security' )
 					)
 				),
 
@@ -858,14 +906,14 @@ export function CspPanel() {
 				h( 'div', { className: 'ts-tabbar' },
 					( advanced
 						? [
-							[ 'presets',    'Service Presets' ],
-							[ 'custom',     'Custom Sources' ],
-							[ 'scan',       'Site Scanner' ],
-							[ 'pending',    pendingCount > 0 ? 'Pending Review (' + pendingCount + ')' : 'Pending Review' ],
+							[ 'presets',    __( 'Service Presets', 'loyal-security' ) ],
+							[ 'custom',     __( 'Custom Sources', 'loyal-security' ) ],
+							[ 'scan',       __( 'Site Scanner', 'loyal-security' ) ],
+							[ 'pending',    pendingLabel ],
 						]
 						: [
-							[ 'presets', 'Service Presets' ],
-							[ 'pending', pendingCount > 0 ? 'Pending Review (' + pendingCount + ')' : 'Pending Review' ],
+							[ 'presets', __( 'Service Presets', 'loyal-security' ) ],
+							[ 'pending', pendingLabel ],
 						]
 					).map( ( [ key, label ] ) =>
 						h( 'button', {
@@ -885,24 +933,25 @@ export function CspPanel() {
 				tab === 'presets' && h( 'div', { className: 'ts-csp-section' },
 					! advanced && h( 'div', { className: 'ts-csp-autoscan', style: { marginBottom: '14px' } },
 						h( 'p', { className: 'ts-muted', style: { marginBottom: '10px' } },
-							'We scan your site to find the outside services it already uses — fonts, analytics, payment processors — and turn those on below automatically. Installed something new? Rescan any time.'
+							__( 'We scan your site to find the outside services it already uses — fonts, analytics, payment processors — and turn those on below automatically. Installed something new? Rescan any time.', 'loyal-security' )
 						),
 						h( 'div', { style: { display: 'flex', gap: '10px', alignItems: 'center', flexWrap: 'wrap' } },
 							h( Button, { variant: 'default', disabled: scanning, onClick: runScan },
-								scanning ? 'Scanning…' : ( scan ? 'Rescan my site' : 'Scan my site' )
+								scanning ? __( 'Scanning…', 'loyal-security' ) : ( scan ? __( 'Rescan my site', 'loyal-security' ) : __( 'Scan my site', 'loyal-security' ) )
 							),
 							scan && scan.scanned_at && ! scanning && h( 'span', { className: 'ts-muted', style: { fontSize: '12px' } },
-								'Last scanned ' + fmtTs( scan.scanned_at )
-								+ ( ( scan.presets || [] ).length ? ` — found ${ scan.presets.length } service${ scan.presets.length > 1 ? 's' : '' }.` : ' — found nothing to add automatically.' )
+								( scan.presets || [] ).length
+									? sprintf( /* translators: 1: date and time, 2: number of services. */ _n( 'Last scanned %1$s — found %2$s service.', 'Last scanned %1$s — found %2$s services.', scan.presets.length, 'loyal-security' ), fmtTs( scan.scanned_at ), scan.presets.length )
+									: sprintf( /* translators: %s: date and time. */ __( 'Last scanned %s — found nothing to add automatically.', 'loyal-security' ), fmtTs( scan.scanned_at ) )
 							)
 						),
 						scanning && h( 'div', { className: 'ts-csp-scan-running', style: { marginTop: '10px' } },
 							h( Spinner, null ),
-							h( 'p', null, 'Scanning your site… this may take up to 15 seconds.' )
+							h( 'p', null, __( 'Scanning your site… this may take up to 15 seconds.', 'loyal-security' ) )
 						)
 					),
 					h( 'p', { className: 'ts-muted', style: { marginBottom: '12px' } },
-						'Enable presets for the third-party services your site uses. The WordPress preset is always included.'
+						__( 'Enable presets for the third-party services your site uses. The WordPress preset is always included.', 'loyal-security' )
 					),
 					h( 'div', { className: 'ts-csp-presets-grid' },
 						presetList.map( ( p ) =>
@@ -919,20 +968,20 @@ export function CspPanel() {
 				// Custom directives.
 				advanced && tab === 'custom' && h( 'div', { className: 'ts-csp-section' },
 					h( 'p', { className: 'ts-muted', style: { marginBottom: '12px' } },
-						'Add individual source values to any directive. Use for services not covered by presets.'
+						__( 'Add individual source values to any directive. Use for services not covered by presets.', 'loyal-security' )
 					),
 					h( CustomDirectives, { custom, onChange: setCustom } )
 				),
 
 				// Site scanner.
 				advanced && tab === 'scan' && h( 'div', { className: 'ts-csp-section' },
-					h( 'h3', { className: 'ts-csp-section__title' }, 'Page Scan' ),
+					h( 'h3', { className: 'ts-csp-section__title' }, __( 'Page Scan', 'loyal-security' ) ),
 					h( 'div', { style: { display: 'flex', gap: '8px', marginBottom: '12px' } },
 						h( Button, { variant: 'primary', disabled: scanning, onClick: runScan },
-							scanning ? 'Scanning…' : 'Scan My Site'
+							scanning ? __( 'Scanning…', 'loyal-security' ) : __( 'Scan My Site', 'loyal-security' )
 						),
 						h( 'span', { className: 'ts-muted', style: { alignSelf: 'center', fontSize: '12px' } },
-							'Fetches your homepage and a few common pages to discover external resources.'
+							__( 'Fetches your homepage and a few common pages to discover external resources.', 'loyal-security' )
 						)
 					),
 					h( ScanResults, {
@@ -940,46 +989,48 @@ export function CspPanel() {
 						enabledPresets: presets,
 						onApplyPresets: applyScannedPresets,
 						scanning,
+						presetNames,
 					} ),
 
-					h( 'h3', { className: 'ts-csp-section__title', style: { marginTop: '24px' } }, 'Codebase Scan' ),
+					h( 'h3', { className: 'ts-csp-section__title', style: { marginTop: '24px' } }, __( 'Codebase Scan', 'loyal-security' ) ),
 					h( 'div', { style: { display: 'flex', gap: '8px', marginBottom: '12px' } },
 						h( Button, { variant: 'secondary', disabled: codebaseScanning, onClick: runCodebaseScan },
-							codebaseScanning ? 'Scanning files…' : 'Scan Plugin & Theme Files'
+							codebaseScanning ? __( 'Scanning files…', 'loyal-security' ) : __( 'Scan Plugin & Theme Files', 'loyal-security' )
 						),
 						h( 'span', { className: 'ts-muted', style: { alignSelf: 'center', fontSize: '12px' } },
-							'Reads PHP, JS, and CSS files to find CDN references that only appear in code.'
+							__( 'Reads PHP, JS, and CSS files to find CDN references that only appear in code.', 'loyal-security' )
 						)
 					),
 					codebaseScanning && h( 'div', { className: 'ts-csp-scan-running' },
 						h( Spinner, null ),
-						h( 'p', null, 'Scanning plugin and theme files… this may take 20–30 seconds.' )
+						h( 'p', null, __( 'Scanning plugin and theme files… this may take 20–30 seconds.', 'loyal-security' ) )
 					),
 					! codebaseScanning && h( ScanResults, {
 						scan: codebaseScan,
 						enabledPresets: presets,
 						onApplyPresets: applyScannedPresets,
 						scanning: false,
+						presetNames,
 					} )
 				),
 
 				// Pending-domain review — available in both views (see tab bar note above).
 				tab === 'pending' && h( 'div', { className: 'ts-csp-section' },
 					h( 'p', { className: 'ts-muted', style: { marginBottom: '12px' } },
-						'External domains blocked by your CSP appear here. Approve to add them to your policy, or dismiss to keep them blocked.'
+						__( 'External domains blocked by your CSP appear here. Approve to add them to your policy, or dismiss to keep them blocked.', 'loyal-security' )
 					),
-					h( PendingReview, { onPolicyChanged: refreshAfterPolicyWrite } )
+					h( PendingReview, { onPolicyChanged: refreshAfterPolicyWrite, presetNames } )
 				),
 
 				// Policy preview.
 				h( 'div', { className: 'ts-csp-section' },
-					h( 'h3', { className: 'ts-csp-section__title' }, 'Generated Header Preview' ),
+					h( 'h3', { className: 'ts-csp-section__title' }, __( 'Generated Header Preview', 'loyal-security' ) ),
 					enabled && ! preview
 						? h( 'p', { className: 'ts-muted', style: { fontSize: '12px', fontStyle: 'italic' } },
-							'Preview will appear after you save the policy.'
+							__( 'Preview will appear after you save the policy.', 'loyal-security' )
 						)
 						: h( 'pre', { className: 'ts-csp-preview' },
-							( enabled ? ( mode === 'enforce' ? 'Content-Security-Policy: ' : 'Content-Security-Policy-Report-Only: ' ) : '(CSP disabled)' ) +
+							( enabled ? ( mode === 'enforce' ? 'Content-Security-Policy: ' : 'Content-Security-Policy-Report-Only: ' ) : __( '(CSP disabled)', 'loyal-security' ) ) +
 							( enabled ? preview : '' )
 						)
 				)

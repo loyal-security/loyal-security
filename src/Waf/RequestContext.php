@@ -351,8 +351,10 @@ class RequestContext {
 			yield array( 'QUERY_STRING', 'raw', $raw_query );
 		}
 
-		// Selected security-relevant headers (UA, referer, etc.).
-		foreach ( array( 'user-agent', 'referer', 'x-forwarded-for', 'cookie' ) as $h ) {
+		// Selected security-relevant headers (UA, referer, etc.). Accept-Language is included
+		// because scanners hide payloads there assuming only the query string is inspected; its
+		// real syntax is tags, commas and q-values, so signature content in it is never genuine.
+		foreach ( array( 'user-agent', 'referer', 'x-forwarded-for', 'cookie', 'accept-language' ) as $h ) {
 			if ( isset( $this->headers[ $h ] ) ) {
 				yield array( 'HEADER', $h, $this->headers[ $h ] );
 			}

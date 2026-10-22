@@ -29,6 +29,8 @@ class Notices {
 		add_action( 'admin_notices', array( $this, 'waf_config_stale_notice' ) );
 		add_action( 'admin_notices', array( $this, 'proxy_misconfig_notice' ) );
 		add_action( 'admin_notices', array( $this, 'feed_stale_notice' ) );
+		add_action( 'admin_notices', array( $this, 'backup_budget_notice' ) );
+		add_action( 'admin_init', array( $this, 'maybe_dismiss_backup_budget' ) );
 		add_action( 'admin_init', array( $this, 'maybe_dismiss_autorollback' ) );
 		add_action( 'admin_init', array( $this, 'maybe_dismiss_feed_stale' ) );
 		add_action( 'admin_init', array( $this, 'maybe_dismiss_setup' ) );
@@ -110,6 +112,51 @@ class Notices {
 	}
 
 	/**
+	 * On the plugin's own screen, after an upgrade that left the new backup size limit off
+	 * (because backups already existed): show what backups use now and suggest a limit.
+	 */
+	public function backup_budget_notice(): void {
+		if ( ! get_option( \LoyalSecurity\Modules\Backup\BackupModule::BUDGET_NOTICE_OPTION ) || ! \LoyalSecurity\Core\Capabilities::can_manage() ) {
+			return;
+		}
+		$page = isset( $_GET['page'] ) ? sanitize_key( wp_unslash( $_GET['page'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- read-only screen check.
+		if ( 'loyal-security' !== $page ) {
+			return;
+		}
+		if ( (int) \LoyalSecurity\Plugin::instance()->container()->make( 'settings' )->get( 'backup', 'max_storage_mb', 0 ) > 0 ) {
+			delete_option( \LoyalSecurity\Modules\Backup\BackupModule::BUDGET_NOTICE_OPTION ); // A limit was set.
+			return;
+		}
+		$dismiss = wp_nonce_url( add_query_arg( 'loyalsec_dismiss_backup_budget', '1' ), 'loyalsec_dismiss_backup_budget' );
+		printf(
+			'<div class="notice notice-info"><p><strong>%1$s</strong> %2$s <a href="%3$s" class="button button-secondary">%4$s</a> <a href="%5$s" class="button-link">%6$s</a></p></div>',
+			esc_html__( 'Loyal Security: backups can now have a size limit.', 'loyal-security' ),
+			esc_html(
+				sprintf(
+					/* translators: %s: total size of all backups, e.g. 4.2 GB. */
+					__( 'Your backups use %s. The limit is off on this site so no backup was deleted by the update. Set “Disk space for backups (MB)” to keep them from filling the server; the oldest backups are then removed first and the newest is always kept.', 'loyal-security' ),
+					size_format( \LoyalSecurity\Modules\Backup\BackupModule::total_bytes(), 1 )
+				)
+			),
+			esc_url( admin_url( 'admin.php?page=loyal-security#/settings?highlight=backup.max_storage_mb' ) ),
+			esc_html__( 'Set a limit', 'loyal-security' ),
+			esc_url( $dismiss ),
+			esc_html__( 'Dismiss', 'loyal-security' )
+		);
+	}
+
+	/**
+	 * Dismiss the backup size-limit suggestion for good.
+	 */
+	public function maybe_dismiss_backup_budget(): void {
+		if ( empty( $_GET['loyalsec_dismiss_backup_budget'] ) || ! \LoyalSecurity\Core\Capabilities::can_manage() ) {
+			return;
+		}
+		check_admin_referer( 'loyalsec_dismiss_backup_budget' );
+		delete_option( \LoyalSecurity\Modules\Backup\BackupModule::BUDGET_NOTICE_OPTION );
+	}
+
+	/**
 	 * Snooze the feed-stale notice for FEED_STALE_DISMISS_PERIOD when the admin clicks Dismiss —
 	 * same "Dismiss" link + admin_init handler pattern as maybe_dismiss_autorollback() above.
 	 */
@@ -173,6 +220,37 @@ class Notices {
 		$resolver = new \LoyalSecurity\Modules\Firewall\IpResolver( \LoyalSecurity\Plugin::instance()->container()->make( 'settings' ) );
 		if ( '' === $peer || $resolver->current() !== $peer ) {
 			return; // The visitor address is already being resolved through a trusted proxy.
+		}
+
+		// The peer is already trusted, yet the address is still the peer's own: the proxy sent a
+		// forwarding header whose value is not an address we can read. Say so, and show the value,
+		// rather than asking the admin to add a proxy that is already there.
+		[ $trust, $ranges ] = $resolver->trust();
+		if ( $trust && \LoyalSecurity\Support\Ip::in_ranges( $peer, $ranges ) ) {
+			// The header client_ip() relied on: X-Forwarded-For when present, otherwise the
+			// single-value ones. CF-Connecting-IP from a non-Cloudflare proxy is ignored by design.
+			foreach ( array( 'HTTP_X_FORWARDED_FOR', 'HTTP_TRUE_CLIENT_IP', 'HTTP_X_REAL_IP' ) as $key ) {
+				if ( empty( $headers[ $key ] ) ) {
+					continue;
+				}
+				$name = str_replace( ' ', '-', ucwords( strtolower( str_replace( '_', ' ', substr( $key, 5 ) ) ) ) );
+				printf(
+					'<div class="notice notice-warning"><p><strong>%1$s</strong> %2$s</p><p><code>%3$s: %4$s</code></p></div>',
+					esc_html__( 'Loyal Security: visitor addresses are not being detected.', 'loyal-security' ),
+					esc_html(
+						sprintf(
+							/* translators: 1: the proxy address the request came from, 2: the HTTP header name. */
+							__( 'Your request came through the proxy at %1$s, which is already in Trusted proxies, but its %2$s header does not hold an address the plugin can read, so every visitor looks like the proxy. The value it sent is shown below. Please report it to us so we can support it.', 'loyal-security' ),
+							$peer,
+							$name
+						)
+					),
+					esc_html( $name ),
+					esc_html( substr( (string) $headers[ $key ], 0, 200 ) )
+				);
+				return;
+			}
+			return;
 		}
 
 		$cloudflare = \LoyalSecurity\Support\Ip::is_cloudflare( $peer ) && ! empty( $headers['HTTP_CF_CONNECTING_IP'] );

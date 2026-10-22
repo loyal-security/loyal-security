@@ -121,51 +121,155 @@ class FileStore {
 
 	/* ------------------------------ Rate limit ----------------------------- */
 
+	/*
+	 * Storage layout. Per-IP state lives in a FIXED set of bucket files, `rate/r<N>.json` for the
+	 * request counters and `rate/q<N>.json` for the query-cardinality sets (N chosen by hash of
+	 * the key), each holding at most a fixed number of per-IP entries (kept to roughly 16 KB per
+	 * file so decoding one stays cheap). So one
+	 * request costs one fopen + flock, and a flood from rotating addresses (IPv6) cannot create
+	 * a file per address. Every IP still has its own entry and its own count. When a bucket is
+	 * full, expired entries go first, then the entry with the smallest count (ties: the one
+	 * expiring soonest): a new address is always counted (never let through uncounted), and an
+	 * address near its limit is the last to be forgotten. Bans are kept elsewhere and are never
+	 * evicted.
+	 */
+
+	/** Request-counter bucket files (`rate/r<N>.json`). */
+	public const RATE_BUCKETS = 384;
+
+	/** Per-IP request counters per bucket file (384 x 48 = 18,432 addresses tracked at once). */
+	public const RATE_BUCKET_ENTRIES = 48;
+
+	/** Query-cardinality bucket files (`rate/q<N>.json`). */
+	public const QC_BUCKETS = 512;
+
+	/** Byte budget for one query-cardinality bucket file; sets how many IPs one file holds. */
+	public const QC_FILE_BUDGET = 14336;
+
+	/** Time slots per rate window: a 60 s window counts in 3 s slots. */
+	public const RATE_SLOTS = 20;
+
+	/** Clock override for tests (null = time()). */
+	private ?int $clock = null;
+
+	/**
+	 * Fix the clock (tests only; null restores time()).
+	 */
+	public function set_clock( ?int $now ): void {
+		$this->clock = $now;
+	}
+
 	/**
 	 * Record a hit for an IP and report whether it now exceeds the limit within the window.
-	 * Sliding-window counter persisted per-IP with file locking.
 	 *
-	 * @param string $ip     Client IP.
+	 * Sliding window counted in RATE_SLOTS slots of window/RATE_SLOTS seconds (at least 1 s).
+	 * A slot is counted while any second of it is still inside the window, so the count can only
+	 * be too high, by the requests of part of one slot at the window's far edge, never too low:
+	 * a burst of $limit + 1 requests is always caught. Each entry stores its slot size; when the
+	 * configured window changes, that entry starts over instead of mixing two slot sizes.
+	 *
+	 * @param string $ip     Client IP (or any key, e.g. 'ddos:<ip>').
 	 * @param int    $limit  Max requests within the window.
 	 * @param int    $window Window length in seconds.
 	 * @return array{exceeded:bool,count:int}
 	 */
 	public function hit_rate( string $ip, int $limit, int $window ): array {
-		$now  = time();
-		$file = $this->dir . '/rate/' . sha1( $ip ) . '.json';
-
-		$fh = @fopen( $file, 'c+' ); // phpcs:ignore WordPress.WP.AlternativeFunctions, WordPress.PHP.NoSilencedErrors
-		if ( ! $fh ) {
+		$window = max( 1, $window );
+		$res    = max( 1, (int) ceil( $window / self::RATE_SLOTS ) );
+		$count  = $this->with_bucket(
+			'r',
+			$ip,
+			self::RATE_BUCKETS,
+			self::RATE_BUCKET_ENTRIES,
+			static function ( array $entry, int $now ) use ( $window, $res ): array {
+				$cur    = intdiv( $now, $res );
+				$cutoff = $now - $window;
+				$slots  = array();
+				// Slots are stored as offsets back from the newest slot ('b'), keeping keys short.
+				if ( $res === (int) ( $entry['r'] ?? 0 ) ) {
+					$base = (int) ( $entry['b'] ?? $cur );
+					foreach ( (array) ( $entry['d'] ?? array() ) as $off => $n ) {
+						$slot = $base - (int) $off;
+						if ( ( $slot + 1 ) * $res - 1 > $cutoff ) {
+							$slots[ $cur - $slot ] = (int) $n;
+						}
+					}
+				}
+				$slots[0] = ( $slots[0] ?? 0 ) + 1;
+				return array(
+					array( 'e' => $now + $window, 'r' => $res, 'b' => $cur, 'd' => (object) $slots ),
+					(int) array_sum( $slots ),
+				);
+			}
+		);
+		if ( null === $count ) {
 			return array( 'exceeded' => false, 'count' => 0 );
+		}
+		return array( 'exceeded' => $count > $limit, 'count' => $count );
+	}
+
+	/**
+	 * Open, lock and update one key's entry in its bucket file.
+	 *
+	 * @param string   $kind        'r' (rate) or 'q' (query cardinality).
+	 * @param string   $key         IP or other key.
+	 * @param int      $buckets     Number of bucket files of this kind.
+	 * @param int      $max_entries Entries per bucket.
+	 * @param callable $fn          fn( array $entry, int $now ): array{0: array, 1: int} — the
+	 *                              new entry (with 'e' = when it expires) and the current count.
+	 * @return int|null The count, or null when the file cannot be opened (fail open, as before).
+	 */
+	private function with_bucket( string $kind, string $key, int $buckets, int $max_entries, callable $fn ) {
+		$hash = sha1( $kind . '|' . $key );
+		$file = $this->dir . '/rate/' . $kind . ( hexdec( substr( $hash, 0, 5 ) ) % max( 1, $buckets ) ) . '.json';
+		$fh   = @fopen( $file, 'c+' ); // phpcs:ignore WordPress.WP.AlternativeFunctions, WordPress.PHP.NoSilencedErrors
+		if ( ! $fh ) {
+			return null;
 		}
 		@flock( $fh, LOCK_EX ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
 
-		$raw   = stream_get_contents( $fh );
-		$stamps = json_decode( (string) $raw, true );
-		if ( ! is_array( $stamps ) ) {
-			$stamps = array();
-		}
-		// Prune outside the window and append now.
-		$cutoff = $now - $window;
-		$stamps = array_values( array_filter( $stamps, static fn( $t ) => (int) $t > $cutoff ) );
-		$stamps[] = $now;
+		$entries = json_decode( (string) stream_get_contents( $fh ), true );
+		$entries = is_array( $entries ) ? $entries : array();
+		$now     = $this->clock ?? time();
+		$id      = substr( $hash, 5, 16 );
 
-		$count = count( $stamps );
-
-		// Cap stored entries to limit+overflow to bound file size.
-		if ( $count > $limit + 50 ) {
-			$stamps = array_slice( $stamps, -( $limit + 50 ) );
+		if ( ! isset( $entries[ $id ] ) && count( $entries ) >= $max_entries ) {
+			foreach ( $entries as $k => $e ) {
+				if ( (int) ( $e['e'] ?? 0 ) < $now ) {
+					unset( $entries[ $k ] );
+				}
+			}
+			while ( count( $entries ) >= $max_entries ) {
+				// The entry with the smallest count goes (ties: the one expiring soonest), so a
+				// swarm of one-request addresses evicts each other, never an address that is
+				// close to or over its limit.
+				$victim = null;
+				$best   = array( PHP_INT_MAX, PHP_INT_MAX );
+				foreach ( $entries as $k => $e ) {
+					$rank = array( (int) ( $e['n'] ?? 0 ), (int) ( $e['e'] ?? 0 ) );
+					if ( $rank < $best ) {
+						$best   = $rank;
+						$victim = $k;
+					}
+				}
+				unset( $entries[ $victim ] );
+			}
 		}
+
+		$entry = isset( $entries[ $id ] ) && is_array( $entries[ $id ] ) ? $entries[ $id ] : array( 'e' => 0, 'd' => array() );
+		list( $entry, $result ) = $fn( $entry, $now );
+		$entry['n']             = (int) $result;
+		$entries[ $id ]         = $entry;
 
 		ftruncate( $fh, 0 );
 		rewind( $fh );
-		// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite -- this WAF kernel class is shared with the pre-WordPress prepend bootstrapper; WP_Filesystem is unavailable there.
-		fwrite( $fh, (string) json_encode( $stamps ) );
+		// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite, WordPress.WP.AlternativeFunctions.json_encode_json_encode -- this WAF kernel class is shared with the pre-WordPress prepend bootstrapper; WP_Filesystem and wp_json_encode() are unavailable there.
+		fwrite( $fh, (string) json_encode( $entries ) );
 		@flock( $fh, LOCK_UN ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
 		// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose -- this WAF kernel class is shared with the pre-WordPress prepend bootstrapper; WP_Filesystem is unavailable there.
 		fclose( $fh );
 
-		return array( 'exceeded' => $count > $limit, 'count' => $count );
+		return $result;
 	}
 
 	/**
@@ -176,10 +280,8 @@ class FileStore {
 	 * spike (each individual combination might be requested only once), so a plain rate limit
 	 * misses it entirely; tracking the SET of distinct combinations catches it directly.
 	 *
-	 * Stored as `rate/qc-<sha1 ip>.json`, sharing the `rate/` directory (and its existing
-	 * gc_rate() cleanup — that glob already matches any `*.json` in there) with hit_rate()'s
-	 * per-IP counters, but keeping its own file since the two need different data shapes: a
-	 * timestamp list there, a signature-hash => last-seen map here.
+	 * Stored in the `rate/q<N>.json` bucket files (see the storage layout above), one entry per
+	 * IP holding a short signature-hash => last-seen map.
 	 *
 	 * @return array{exceeded:bool,count:int}
 	 */
@@ -187,64 +289,126 @@ class FileStore {
 		if ( '' === $signature ) {
 			return array( 'exceeded' => false, 'count' => 0 );
 		}
+		$window = max( 1, $window );
+		$max    = max( 1, $max );
+		$keep   = $max + 10;
+		// 8 hex characters of the signature's hash; stored as "hash": age-in-seconds.
+		$sig = 's' . substr( sha1( $signature ), 0, 8 );
+		// About 16 bytes per stored signature: as many IPs per file as fit the byte budget.
+		$per_file = max( 2, intdiv( self::QC_FILE_BUDGET, 16 * $keep + 60 ) );
+		$count    = $this->with_bucket(
+			'q',
+			$ip,
+			self::QC_BUCKETS,
+			$per_file,
+			static function ( array $entry, int $now ) use ( $sig, $keep, $window ): array {
+				// Ages are stored relative to the last write ('b'); rebuild last-seen times,
+				// prune anything outside the window, then record/refresh this signature.
+				$base = (int) ( $entry['b'] ?? $now );
+				$seen = array();
+				foreach ( (array) ( $entry['d'] ?? array() ) as $s => $age ) {
+					$ts = $base - (int) $age;
+					if ( $ts > $now - $window ) {
+						$seen[ (string) $s ] = $ts;
+					}
+				}
+				$seen[ $sig ] = $now;
 
-		$now  = time();
-		$file = $this->dir . '/rate/qc-' . sha1( $ip ) . '.json';
-
-		$fh = @fopen( $file, 'c+' ); // phpcs:ignore WordPress.WP.AlternativeFunctions, WordPress.PHP.NoSilencedErrors
-		if ( ! $fh ) {
+				// Only the crossing of $max matters, so a few more than $max are kept, newest
+				// first; the count then stays above $max while the IP keeps going.
+				if ( count( $seen ) > $keep ) {
+					arsort( $seen );
+					$seen = array_slice( $seen, 0, $keep, true );
+				}
+				$ages = array();
+				foreach ( $seen as $s => $ts ) {
+					$ages[ $s ] = $now - $ts;
+				}
+				return array( array( 'e' => $now + $window, 'b' => $now, 'd' => $ages ), count( $seen ) );
+			}
+		);
+		if ( null === $count ) {
 			return array( 'exceeded' => false, 'count' => 0 );
 		}
-		@flock( $fh, LOCK_EX ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
-
-		$raw  = stream_get_contents( $fh );
-		$seen = json_decode( (string) $raw, true );
-		if ( ! is_array( $seen ) ) {
-			$seen = array();
-		}
-
-		// Prune anything outside the window, then record/refresh this signature.
-		$cutoff = $now - $window;
-		$seen   = array_filter( $seen, static fn( $ts ) => (int) $ts > $cutoff );
-		$seen[ sha1( $signature ) ] = $now;
-
-		// Bound the stored set so a genuine burst of distinct combinations (malicious or a very
-		// active real shopper) can't grow this file unbounded — a generous cap well past $max,
-		// since the point is catching the threshold being crossed, not storing every combination
-		// forever. Evicts the oldest-seen signatures first once over the cap.
-		if ( count( $seen ) > $max + 100 ) {
-			asort( $seen );
-			$seen = array_slice( $seen, -( $max + 100 ), null, true );
-		}
-
-		$count = count( $seen );
-
-		ftruncate( $fh, 0 );
-		rewind( $fh );
-		// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite -- shared with the pre-WordPress prepend; WP_Filesystem is unavailable there.
-		fwrite( $fh, (string) json_encode( $seen ) );
-		@flock( $fh, LOCK_UN ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
-		// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose -- shared with the pre-WordPress prepend; WP_Filesystem is unavailable there.
-		fclose( $fh );
-
 		return array( 'exceeded' => $count > $max, 'count' => $count );
 	}
 
 	/**
-	 * Garbage-collect stale rate files (called periodically by WP cron).
+	 * Garbage-collect rate state (hourly WP-Cron): drop expired entries from the bucket files,
+	 * and delete per-IP files left by versions before 1.5.4 once they are $max_age old (their
+	 * counts simply restart in the buckets).
 	 */
 	public function gc_rate( int $max_age = 3600 ): void {
-		$now   = time();
+		$now   = $this->clock ?? time();
 		$files = glob( $this->dir . '/rate/*.json' );
 		if ( ! $files ) {
 			return;
 		}
 		foreach ( $files as $f ) {
-			if ( ( $now - (int) @filemtime( $f ) ) > $max_age ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors
+			if ( ! preg_match( '/^[rq]\d+\.json$/', basename( $f ) ) ) {
+				if ( ( $now - (int) @filemtime( $f ) ) > $max_age ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors
+					// phpcs:ignore WordPress.PHP.NoSilencedErrors, WordPress.WP.AlternativeFunctions.unlink_unlink -- this WAF kernel class is shared with the pre-WordPress prepend bootstrapper; WP_Filesystem is unavailable there.
+					@unlink( $f );
+				}
+				continue;
+			}
+			$fh = @fopen( $f, 'c+' ); // phpcs:ignore WordPress.WP.AlternativeFunctions, WordPress.PHP.NoSilencedErrors
+			if ( ! $fh ) {
+				continue;
+			}
+			@flock( $fh, LOCK_EX ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
+			$entries = json_decode( (string) stream_get_contents( $fh ), true );
+			$entries = is_array( $entries ) ? $entries : array();
+			$live    = array_filter( $entries, static fn( $e ) => is_array( $e ) && (int) ( $e['e'] ?? 0 ) >= $now );
+			if ( count( $live ) !== count( $entries ) ) {
+				ftruncate( $fh, 0 );
+				rewind( $fh );
+				// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite, WordPress.WP.AlternativeFunctions.json_encode_json_encode -- this WAF kernel class is shared with the pre-WordPress prepend bootstrapper; WP_Filesystem and wp_json_encode() are unavailable there.
+				fwrite( $fh, (string) json_encode( $live ) );
+			}
+			@flock( $fh, LOCK_UN ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
+			// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose -- this WAF kernel class is shared with the pre-WordPress prepend bootstrapper; WP_Filesystem is unavailable there.
+			fclose( $fh );
+		}
+	}
+
+	/**
+	 * Garbage-collect bot-verification verdicts: drop those past their TTL (they would be
+	 * re-checked anyway), then the oldest beyond $max_files. Each IP that claims a crawler's
+	 * user agent leaves one small file, so spoofed claims from many addresses must not pile up.
+	 *
+	 * @param int $ttl       Seconds a verdict stays valid.
+	 * @param int $max_files Most verdict files kept.
+	 * @return int Files deleted.
+	 */
+	public function gc_bot_verdicts( int $ttl, int $max_files = 5000 ): int {
+		$files = glob( $this->dir . '/verified-bots/*.json' );
+		if ( ! $files ) {
+			return 0;
+		}
+		$now   = time();
+		$ages  = array();
+		$gone  = 0;
+		foreach ( $files as $f ) {
+			if ( 'pending.json' === basename( $f ) ) {
+				continue;
+			}
+			$mtime = (int) @filemtime( $f ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
+			if ( ( $now - $mtime ) > $ttl ) {
 				// phpcs:ignore WordPress.PHP.NoSilencedErrors, WordPress.WP.AlternativeFunctions.unlink_unlink -- this WAF kernel class is shared with the pre-WordPress prepend bootstrapper; WP_Filesystem is unavailable there.
-				@unlink( $f );
+				$gone += @unlink( $f ) ? 1 : 0;
+			} else {
+				$ages[ $f ] = $mtime;
 			}
 		}
+		if ( count( $ages ) > $max_files ) {
+			asort( $ages );
+			foreach ( array_slice( array_keys( $ages ), 0, count( $ages ) - $max_files ) as $f ) {
+				// phpcs:ignore WordPress.PHP.NoSilencedErrors, WordPress.WP.AlternativeFunctions.unlink_unlink -- this WAF kernel class is shared with the pre-WordPress prepend bootstrapper; WP_Filesystem is unavailable there.
+				$gone += @unlink( $f ) ? 1 : 0;
+			}
+		}
+		return $gone;
 	}
 
 	/* --------------------------- Bot verification --------------------------- */

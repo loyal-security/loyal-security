@@ -54,6 +54,7 @@ class ServerProbe {
 			'software'      => $software,
 			'sapi'          => $sapi,
 			'strategy'      => $strategy,
+			'playground'    => self::is_playground(),
 			'user_ini_name' => $user_ini_name,
 			'doc_root'      => \LoyalSecurity\Support\RequestVars::text( 'DOCUMENT_ROOT' ),
 			'abspath'       => \LoyalSecurity\Support\Paths::root(),
@@ -65,5 +66,14 @@ class ServerProbe {
 			// — see WafKernelBundler's docblock for why (WordPress.org Plugin Check compliance).
 			'prepend_path'  => trailingslashit( ( new WafKernelBundler() )->deploy_dir() ) . 'loyalsec-waf.php',
 		);
+	}
+
+	/**
+	 * Whether this is WordPress Playground (PHP compiled to WebAssembly, in a browser or the
+	 * WordPress.org Live Preview). Its PHP has no server config to add auto_prepend_file to,
+	 * and Playground already uses that directive for its own setup file.
+	 */
+	public static function is_playground(): bool {
+		return function_exists( 'php_uname' ) && 'Emscripten' === php_uname( 's' );
 	}
 }

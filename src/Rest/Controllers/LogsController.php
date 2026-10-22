@@ -73,6 +73,34 @@ class LogsController extends AbstractController {
 			)
 		);
 
+		// Size of the audit log and its limits (row count, approximate table size).
+		register_rest_route(
+			$ns,
+			'/logs/stats',
+			array(
+				'methods'             => 'GET',
+				'callback'            => array( $this, 'get_stats' ),
+				'permission_callback' => array( $this, 'permission_check' ),
+			)
+		);
+
+		// Delete every audit event. Destructive: the body must carry confirm=true.
+		register_rest_route(
+			$ns,
+			'/logs/clear',
+			array(
+				'methods'             => 'POST',
+				'callback'            => array( $this, 'clear' ),
+				'permission_callback' => array( $this, 'permission_check' ),
+				'args'                => array(
+					'confirm' => array(
+						'type'     => 'boolean',
+						'required' => true,
+					),
+				),
+			)
+		);
+
 		// Summary: top IPs, event-type counts, events/min (free, from events table).
 		register_rest_route(
 			$ns,
@@ -369,6 +397,37 @@ class LogsController extends AbstractController {
 		return $this->ok( $result );
 	}
 
+	/**
+	 * Row count, approximate table size, oldest event, retention and row cap.
+	 */
+	public function get_stats( WP_REST_Request $request ) {
+		return $this->ok( ( new LogRepository() )->stats() );
+	}
+
+	/**
+	 * Delete every audit event, then record who did it (that record is kept). A very large log
+	 * finishes in the background; `pending` says so.
+	 */
+	public function clear( WP_REST_Request $request ) {
+		if ( true !== $request->get_param( 'confirm' ) ) {
+			return $this->fail( 'loyalsec_confirm_required', __( 'Confirm that you want to delete the whole audit log.', 'loyal-security' ) );
+		}
+
+		$result = ( new LogRepository() )->clear_all();
+		$user   = wp_get_current_user();
+
+		$this->container->make( 'logger' )->log(
+			EventCatalog::AUDIT_LOG_CLEARED,
+			array(
+				'deleted'    => (int) $result['deleted'],
+				'pending'    => (bool) $result['pending'],
+				'user_login' => $user ? (string) $user->user_login : '',
+			)
+		);
+
+		return $this->ok( $result );
+	}
+
 	public function get_types( WP_REST_Request $request ) {
 		return $this->ok( ( new LogRepository() )->types() );
 	}
@@ -383,12 +442,20 @@ class LogsController extends AbstractController {
 	public function export( WP_REST_Request $request ) {
 		$filters               = $this->filters( $request );
 		$filters['since_days'] = $this->audit_retention_days();
+		$filters['max_id']     = absint( $request->get_param( 'max_id' ) );
+
+		// One page of up to 5,000 rows; the dashboard requests every page for a full export.
+		$page = ( new LogRepository() )->export_page( $filters );
 
 		return $this->ok(
 			array(
 				'filename' => 'loyal-security-audit-' . gmdate( 'Ymd-His' ) . '.csv',
 				'mime'     => 'text/csv',
-				'content'  => ( new LogRepository() )->export_csv( $filters ),
+				'content'  => $page['content'],
+				'total'    => $page['total'],
+				'page'     => $page['page'],
+				'pages'    => $page['pages'],
+				'max_id'   => $page['max_id'],
 			)
 		);
 	}

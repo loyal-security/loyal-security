@@ -39,6 +39,19 @@ class LoginUrlInstaller {
 		array( self::MARK_BEGIN, self::MARK_END ),
 	);
 
+	/** Header the Nginx rule sends, and the name PHP sees it under (read by LoginUrlGuard). */
+	public const ORIGINAL_URI_HEADER = 'X-LoyalSec-Original-Uri';
+	public const ORIGINAL_URI_PARAM  = 'HTTP_X_LOYALSEC_ORIGINAL_URI';
+
+	/** File name offered for the downloaded Nginx rules. */
+	public const NGINX_FILENAME = 'loyal-security-login-nginx.conf';
+
+	/** The two generated Nginx variants. */
+	public const NGINX_VARIANTS = array( 'proxy', 'fastcgi' );
+
+	/** The recovery line, at the top of the rules and in the email. */
+	public const RECOVERY_DEFINE = "define( 'LOYALSEC_DISABLE_LOGIN_URL', true );";
+
 	/**
 	 * @return array{ok:bool,message:string}
 	 */
@@ -46,6 +59,21 @@ class LoginUrlInstaller {
 		$slug = trim( $slug, '/' );
 		if ( '' === $slug ) {
 			return array( 'ok' => false, 'message' => __( 'A slug is required.', 'loyal-security' ) );
+		}
+
+		// Nginx ignores .htaccess, so writing one proves nothing and an unwritable site root
+		// must not stop a correctly configured Nginx site. The self-test alone decides: the
+		// admin's own server rule has to be live already, or nothing is switched on.
+		if ( self::is_nginx() ) {
+			$check = $this->verify( $slug );
+			if ( ! $check['ok'] ) {
+				return array(
+					'ok'      => false,
+					/* translators: %s: why the self-test failed. */
+					'message' => sprintf( __( 'The new address does not work yet, so nothing was changed and /wp-login.php still works. Add the Nginx rules, reload Nginx, then save again. %s', 'loyal-security' ), $check['message'] ),
+				);
+			}
+			return array( 'ok' => true, 'message' => __( 'Custom login URL verified and active.', 'loyal-security' ) );
 		}
 
 		$file = \LoyalSecurity\Support\Paths::root() . '.htaccess';
@@ -87,7 +115,8 @@ class LoginUrlInstaller {
 			$this->revert();
 			return array(
 				'ok'      => false,
-				'message' => __( 'Self-test failed — automatically rolled back. ', 'loyal-security' ) . $check['message'],
+				/* translators: %s: why the self-test failed. */
+				'message' => sprintf( __( 'Self-test failed — automatically rolled back. %s', 'loyal-security' ), $check['message'] ),
 			);
 		}
 
@@ -127,10 +156,16 @@ class LoginUrlInstaller {
 	 * @return array{ok:bool,message:string}
 	 */
 	public function verify( string $slug ): array {
+		// Single-use token for LoginUrlGuard::answer_probe(): the login page then reports the
+		// path the guard will compare with the slug, which catches a rule that serves the form
+		// but drops the original address (missing or misnamed X-LoyalSec-Original-Uri).
+		$token = wp_generate_password( 32, false );
+		set_transient( LoginUrlGuard::PROBE_TRANSIENT, $token, 2 * MINUTE_IN_SECONDS );
 		$response = wp_remote_get(
-			home_url( '/' . $slug ),
+			add_query_arg( LoginUrlGuard::PROBE_ARG, $token, home_url( '/' . $slug ) ),
 			array( 'timeout' => 8, 'sslverify' => \LoyalSecurity\Support\Http::local_sslverify(), 'redirection' => 0 )
 		);
+		delete_transient( LoginUrlGuard::PROBE_TRANSIENT );
 		if ( is_wp_error( $response ) ) {
 			return array( 'ok' => false, 'message' => $response->get_error_message() );
 		}
@@ -141,6 +176,29 @@ class LoginUrlInstaller {
 			return array(
 				'ok'      => false,
 				'message' => sprintf( /* translators: %d: HTTP status code */ __( 'Expected the login form at the new URL but got HTTP %d.', 'loyal-security' ), $code ),
+			);
+		}
+		// Fail closed: the guard and this check ship together, so a missing answer means the
+		// request never reached wp-login.php through our hook (a page at /<slug> that merely
+		// shows a login form, another plugin exiting first on login_init, a proxy stripping
+		// response headers…). Switching on then could block /wp-login.php with no way in.
+		$seen = wp_remote_retrieve_header( $response, 'x-loyalsec-login-path' ); // LoginUrlGuard::PROBE_HEADER.
+		$seen = is_array( $seen ) ? (string) reset( $seen ) : (string) $seen;
+		if ( '' === $seen ) {
+			return array(
+				'ok'      => false,
+				'message' => __( 'A login form loads at the new URL, but Loyal Security could not confirm that it is the real wp-login.php answering. Check that the server rule points the new address at wp-login.php (not at a page), that no caching layer or proxy strips response headers for it, and that no other login plugin redirects or ends the request first.', 'loyal-security' ),
+			);
+		}
+		if ( strtolower( trim( $slug, '/' ) ) !== $seen ) {
+			return array(
+				'ok'      => false,
+				'message' => sprintf(
+					/* translators: 1: header name, 2: header name as PHP sees it */
+					__( 'The login form loads at the new URL, but the original address is not passed on, so sign-ins there would be blocked. Check that the rule sends the %1$s header (FastCGI: %2$s), spelled exactly like that.', 'loyal-security' ),
+					self::ORIGINAL_URI_HEADER,
+					self::ORIGINAL_URI_PARAM
+				),
 			);
 		}
 		return array( 'ok' => true, 'message' => __( 'Verified.', 'loyal-security' ) );
@@ -157,27 +215,172 @@ class LoginUrlInstaller {
 	 * /wp-login.php. The header line below carries the original path across that gap;
 	 * LoginUrlGuard::request_path() prefers it when present. Harmless to include even on a
 	 * simple single-block vhost where it isn't strictly needed.
+	 *
+	 * Kept for the save-failure response; returns the complete rules in the variant that
+	 * best fits this server ({@see self::nginx_rules()}).
 	 */
 	public function nginx_snippet( string $slug ): string {
-		$slug = trim( $slug, '/' );
-		return '# Loyal Security — add to your server block (Nginx has no .htaccess)' . "\n"
-			. '#' . "\n"
-			. '# A bare `rewrite ... last;` is not enough on every vhost: on some setups (e.g. a' . "\n"
-			. '# CloudPanel-style vhost that proxies to a second internal server block before' . "\n"
-			. '# fastcgi_pass) Nginx loses the original request path by the time PHP sees it,' . "\n"
-			. '# confirmed by direct testing — the plugin then cannot tell a legitimate hit on' . "\n"
-			. '# this slug apart from someone probing /wp-login.php directly, and blocks both.' . "\n"
-			. '# This location handles the slug with its own copy of your existing wp-login.php' . "\n"
-			. '# handling (fastcgi_pass or proxy_pass — whichever your setup already uses),' . "\n"
-			. '# rather than `rewrite ... last` into a shared location, because directives added' . "\n"
-			. '# here would not carry across that internal re-match. Copy your site\'s normal' . "\n"
-			. '# wp-login.php location\'s contents in below the marked line, keeping the header' . "\n"
-			. '# line so the plugin can see the real request path.' . "\n"
-			. 'location = /' . $slug . ' {' . "\n"
-			. '    # fastcgi_pass setups: fastcgi_param HTTP_X_LOYALSEC_ORIGINAL_URI $request_uri;' . "\n"
-			. '    # proxy_pass setups:   proxy_set_header X-LoyalSec-Original-Uri $request_uri;' . "\n"
-			. '    # --- paste your existing wp-login.php location\'s directives below ---' . "\n"
-			. '}' . "\n";
+		return $this->nginx_rules( $slug, self::default_nginx_variant() );
+	}
+
+	/**
+	 * Whether the site is served by Nginx (the web server PHP reports, i.e. the one running
+	 * PHP; an Nginx proxy in front of Apache reports Apache, where .htaccess works).
+	 */
+	public static function is_nginx(): bool {
+		return \LoyalSecurity\Support\ServerInfo::is_nginx_family();
+	}
+
+	/**
+	 * Which variant to show first. A request that came through a local reverse proxy is a
+	 * proxy-in-front layout (CloudPanel and similar: public server block -> 127.0.0.1:8080);
+	 * anything else is assumed to be a plain PHP-FPM vhost. The user can always switch.
+	 *
+	 * REMOTE_ADDR is not reliable for this: behind Cloudflare (or any real-IP setup) it holds the
+	 * visitor or edge address, not 127.0.0.1, and CloudPanel's PHP block also reports
+	 * SERVER_PORT 443. So the decision looks at what the front proxy adds: Varnish's
+	 * X-Varnish header; the X-Real-IP plus X-Forwarded-Host pair an Nginx proxy_pass sets (a
+	 * CDN alone sends neither); an internal listen port (8080/8081) with a forwarded address; or,
+	 * as before, a loopback peer with any forwarding header.
+	 */
+	public static function default_nginx_variant(): string {
+		$remote  = isset( $_SERVER['REMOTE_ADDR'] ) ? sanitize_text_field( wp_unslash( (string) $_SERVER['REMOTE_ADDR'] ) ) : '';
+		$port    = isset( $_SERVER['SERVER_PORT'] ) ? (int) $_SERVER['SERVER_PORT'] : 0;
+		$real_ip = isset( $_SERVER['HTTP_X_REAL_IP'] );
+		$fwd_for = isset( $_SERVER['HTTP_X_FORWARDED_FOR'] );
+		$fwd_to  = isset( $_SERVER['HTTP_X_FORWARDED_HOST'] );
+
+		$proxied  = $fwd_for || $real_ip || $fwd_to;
+		$loopback = in_array( $remote, array( '127.0.0.1', '::1' ), true );
+		$local    = isset( $_SERVER['HTTP_X_VARNISH'] )
+			|| ( $real_ip && $fwd_to )
+			|| ( in_array( $port, array( 8080, 8081 ), true ) && ( $fwd_for || $real_ip ) )
+			|| ( $proxied && $loopback );
+		return $local ? 'proxy' : 'fastcgi';
+	}
+
+	/**
+	 * The complete Nginx `location` block for the slug, ready to paste, in one of two variants:
+	 * `proxy` (reverse proxy to an internal PHP server block on 127.0.0.1:8080, as CloudPanel
+	 * sets sites up) or `fastcgi` (straight to PHP-FPM; the upstream is a placeholder the admin
+	 * must replace, chosen so `nginx -t` fails rather than pointing somewhere plausible but wrong).
+	 *
+	 * The slug and the site paths are reduced to a strict character set here, independently of
+	 * the REST validation, so nothing in them can close the block or add a directive.
+	 */
+	public function nginx_rules( string $slug, string $variant = 'proxy' ): string {
+		$slug    = (string) preg_replace( '/[^a-z0-9-]/', '', strtolower( trim( $slug, '/' ) ) );
+		$variant = in_array( $variant, self::NGINX_VARIANTS, true ) ? $variant : 'proxy';
+		$home    = self::url_path( home_url( '/' ) );
+		$site    = self::url_path( site_url( '/' ) ); // '/' is never rewritten by LoginUrlGuard's site_url filter.
+		$loc     = $home . $slug;
+		$target  = $site . 'wp-login.php';
+
+		$lines = array(
+			'# Loyal Security: custom login URL for Nginx (' . $loc . ')',
+			"# Recovery: if you ever get locked out, add define( 'LOYALSEC_DISABLE_LOGIN_URL', true ); to wp-config.php to instantly restore /wp-login.php — no database access needed.",
+			'#',
+			'# 1. Put this block inside the site\'s server { } block (next to its other locations).',
+			'#    CloudPanel: edit the site\'s Vhost in the panel. A hand edit to the file under',
+			'#    /etc/nginx is overwritten the next time the panel saves the vhost.',
+			'# 2. Check and reload Nginx:  nginx -t && systemctl reload nginx',
+			'#    (CloudPanel reloads by itself when you save the vhost.)',
+			'# 3. Only then save the new login URL in Loyal Security. Until this rule is live,',
+			'#    ' . $loc . ' returns 404; the plugin tests it first and will not switch on.',
+			'# Keep the ' . self::ORIGINAL_URI_HEADER . ' line exactly as written: the plugin reads it',
+			'# to tell this address apart from a direct hit on wp-login.php.',
+		);
+
+		if ( 'fastcgi' === $variant ) {
+			$lines[] = '#';
+			$lines[] = '# PHP-FPM variant. REPLACE the fastcgi_pass value with the one your existing';
+			$lines[] = '# "location ~ \.php$" block uses (e.g. unix:/run/php/php8.3-fpm.sock or 127.0.0.1:9000).';
+			$lines[] = 'location = ' . $loc . ' {';
+			$lines[] = '    include fastcgi_params;';
+			$lines[] = '    fastcgi_param SCRIPT_FILENAME $document_root' . $target . ';';
+			$lines[] = '    fastcgi_param SCRIPT_NAME ' . $target . ';';
+			$lines[] = '    fastcgi_param HTTP_X_LOYALSEC_ORIGINAL_URI $request_uri;'; // = ORIGINAL_URI_PARAM; literal so docs/tests/audit-pairs.php sees it.
+			$lines[] = '    fastcgi_pass YOUR_PHP_FPM_UPSTREAM; # <-- replace this placeholder';
+			$lines[] = '}';
+		} else {
+			$lines[] = '#';
+			$lines[] = '# Reverse-proxy variant (CloudPanel and similar). 127.0.0.1:8080 is the internal server';
+			$lines[] = '# block that runs PHP; change it if your existing wp-login.php location uses another.';
+			$lines[] = 'location = ' . $loc . ' {';
+			$lines[] = '    proxy_set_header Host $host;';
+			$lines[] = '    proxy_set_header X-Real-IP $remote_addr;';
+			$lines[] = '    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;';
+			$lines[] = '    proxy_set_header X-Forwarded-Host $http_host;';
+			$lines[] = '    proxy_set_header X-LoyalSec-Original-Uri $request_uri;'; // = ORIGINAL_URI_HEADER; literal so docs/tests/audit-pairs.php sees it.
+			$lines[] = '    proxy_pass http://127.0.0.1:8080' . $target . '$is_args$args;';
+			$lines[] = '}';
+		}
+
+		return implode( "\n", $lines ) . "\n";
+	}
+
+	/**
+	 * Path part of a site URL, reduced to safe characters, always with leading and trailing slash.
+	 */
+	private static function url_path( string $url ): string {
+		$path = (string) wp_parse_url( $url, PHP_URL_PATH );
+		$path = (string) preg_replace( '#[^A-Za-z0-9/._~-]#', '', $path );
+		$path = '/' . trim( $path, '/' );
+		return '/' === $path ? '/' : $path . '/';
+	}
+
+	/**
+	 * The confirmation email sent once after a successful save. Plain text; holds no secret.
+	 *
+	 * @param string $site_name   Site name.
+	 * @param string $url         The new login URL.
+	 * @param string $slug        The slug.
+	 * @param string $nginx_rules The rules the admin exported ('' when not on Nginx).
+	 * @return array{subject:string,body:string}
+	 */
+	public function confirmation_email( string $site_name, string $url, string $slug, string $nginx_rules = '' ): array {
+		$path  = '/' . trim( $slug, '/' );
+		$parts = array(
+			sprintf(
+				/* translators: 1: site name, 2: new login URL */
+				__( "Loyal Security enabled a custom login URL on %1\$s.\n\nNew login page: %2\$s\n\nThe original /wp-login.php now returns a 404 for the plain login form.", 'loyal-security' ),
+				$site_name,
+				$url
+			),
+			__( 'Open the new address in a private (incognito) window first. A browser can keep following an old redirect or a saved bookmark to /wp-login.php.', 'loyal-security' ),
+			sprintf(
+				/* translators: 1: the line of PHP to add, 2: the wp-config.php line it goes above */
+				__( "If you are ever locked out, add this line to wp-config.php, above the line %2\$s, using SFTP, SSH or your host's file manager:\n\n    %1\$s\n\n/wp-login.php then works again at once. No database access is needed. Remove the line to turn the custom login URL back on.", 'loyal-security' ),
+				self::RECOVERY_DEFINE,
+				"/* That's all, stop editing! */"
+			),
+		);
+
+		if ( '' !== $nginx_rules ) {
+			$parts[] = sprintf(
+				/* translators: %s: the custom login path, e.g. /my-login */
+				__( 'What can break it: the new address is served by a rule in the Nginx configuration. If that rule is lost (a control-panel save, a server move, a restored config), %s returns 404 while /wp-login.php stays blocked. On CloudPanel, keep the rule in the site\'s vhost in the panel; edits to the file under /etc/nginx are overwritten by the next panel save.', 'loyal-security' ),
+				$path
+			);
+			$parts[] = sprintf(
+				/* translators: 1: header name, 2: header name as PHP sees it */
+				__( 'If the new address returns 404, check that: the rule below is in the vhost; Nginx was reloaded (nginx -t && systemctl reload nginx, or save the vhost in the panel); the header is named %1$s (FastCGI: %2$s) exactly.', 'loyal-security' ),
+				self::ORIGINAL_URI_HEADER,
+				self::ORIGINAL_URI_PARAM
+			);
+			$parts[] = __( 'The Nginx rules for this site:', 'loyal-security' ) . "\n\n" . rtrim( $nginx_rules );
+		} else {
+			$parts[] = sprintf(
+				/* translators: %s: the custom login path, e.g. /my-login */
+				__( 'What can break it: the new address is served by a rule Loyal Security added to the site\'s .htaccess file. If that rule is removed, %s returns 404 while /wp-login.php stays blocked; use the line above to get back in.', 'loyal-security' ),
+				$path
+			);
+		}
+
+		return array(
+			'subject' => __( '[Loyal Security] Your custom login URL', 'loyal-security' ),
+			'body'    => implode( "\n\n", $parts ) . "\n",
+		);
 	}
 
 	private function backup( string $file, string $content ): void {

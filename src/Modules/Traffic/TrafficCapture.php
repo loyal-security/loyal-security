@@ -73,8 +73,9 @@ class TrafficCapture {
 		}
 		$ctx = json_decode( (string) ( $data['context'] ?? '' ), true );
 		$ctx = is_array( $ctx ) ? $ctx : array();
-		// Events replayed from earlier Optimized-Mode requests belong to those requests.
-		if ( 'prepend' === ( $ctx['via'] ?? '' ) ) {
+		// Events replayed from earlier Optimized-Mode requests belong to those requests, and
+		// summary rows (throttle summaries, notes about the log) to no request at all.
+		if ( in_array( $ctx['via'] ?? '', array( 'prepend', 'summary' ), true ) || ! empty( $ctx['throttle_summary'] ) ) {
 			return;
 		}
 		if ( self::$security_context && (int) self::$security_context['severity'] >= $severity ) {

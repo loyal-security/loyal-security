@@ -34,6 +34,11 @@ class LoginUrlGuard {
 	 */
 	private const ALLOWED_ACTIONS = array( 'logout', 'rp', 'resetpass', 'postpass', 'confirmaction', 'interim-login', 'register' );
 
+	/** Query arg + transient for LoginUrlInstaller::verify()'s "what path did the guard see" probe. */
+	public const PROBE_ARG       = 'loyalsec_lu_probe';
+	public const PROBE_TRANSIENT = 'loyalsec_login_url_probe';
+	public const PROBE_HEADER    = 'X-LoyalSec-Login-Path';
+
 	private string $slug;
 	private Logger $logger;
 
@@ -44,6 +49,12 @@ class LoginUrlGuard {
 
 	public function register(): void {
 		if ( '' === $this->slug ) {
+			return;
+		}
+		// wp-config.php escape hatch. Checked here, not only in intercept(): with the link
+		// filters still active, /wp-login.php would load but its form would post to the
+		// (possibly broken) slug, so the recovery would not actually let anyone sign in.
+		if ( self::disabled_by_constant() ) {
 			return;
 		}
 		add_filter( 'login_url', array( $this, 'rewrite_login_url' ), 10, 3 );
@@ -119,7 +130,7 @@ class LoginUrlGuard {
 	 * only falls back to REQUEST_URI (the Apache-correct signal) when it's absent.
 	 */
 	public function intercept(): void {
-		if ( defined( 'LOYALSEC_DISABLE_LOGIN_URL' ) && LOYALSEC_DISABLE_LOGIN_URL ) {
+		if ( self::disabled_by_constant() ) {
 			return; // wp-config.php escape hatch — always available, zero new attack surface.
 		}
 
@@ -154,10 +165,54 @@ class LoginUrlGuard {
 	 * with the query string and surrounding slashes stripped.
 	 */
 	private function request_path(): string {
+		return self::resolve_request_path();
+	}
+
+	/**
+	 * Whether the wp-config.php recovery constant is set.
+	 */
+	public static function disabled_by_constant(): bool {
+		return defined( 'LOYALSEC_DISABLE_LOGIN_URL' ) && LOYALSEC_DISABLE_LOGIN_URL;
+	}
+
+	/**
+	 * Always-on (while the Auth module runs) answer to LoginUrlInstaller::verify(): when
+	 * wp-login.php is requested with the single-use token verify() just stored, report the path
+	 * this guard would compare against the slug. Lets verify() refuse an Nginx rule that serves
+	 * the login form but does not pass the original address on (the 2026-10-18 lock-out: the
+	 * form loaded, so the old check passed, then the guard 404'd every login). Reveals nothing
+	 * but the requester's own path, and only to a request carrying a fresh admin-issued token.
+	 */
+	public static function register_probe(): void {
+		add_action( 'login_init', array( self::class, 'answer_probe' ), 0 );
+	}
+
+	/**
+	 * See register_probe().
+	 */
+	public static function answer_probe(): void {
+		// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- authenticated by a single-use random token (hash_equals) stored by an admin-only REST action; read-only.
+		$given = isset( $_GET[ self::PROBE_ARG ] ) ? sanitize_text_field( wp_unslash( (string) $_GET[ self::PROBE_ARG ] ) ) : '';
+		if ( '' === $given || headers_sent() ) {
+			return;
+		}
+		$token = get_transient( self::PROBE_TRANSIENT );
+		if ( ! is_string( $token ) || '' === $token || ! hash_equals( $token, $given ) ) {
+			return;
+		}
+		$path = (string) preg_replace( '#[^a-z0-9/_.-]#', '', self::resolve_request_path() );
+		header( 'X-LoyalSec-Login-Path: ' . ( '' === $path ? '-' : $path ) ); // = PROBE_HEADER.
+	}
+
+	/**
+	 * The path intercept() compares with the slug. Static so the probe above reports exactly
+	 * what the guard would see.
+	 */
+	public static function resolve_request_path(): string {
 		// Nginx signal, preferred when present — see intercept()'s docblock for why REQUEST_URI
 		// alone isn't trustworthy on every Nginx vhost topology. Absent on Apache (and on Nginx
 		// vhosts that haven't added the header from nginx_snippet()), where REQUEST_URI is
-		// already correct.
+		// already correct. The header name must match LoginUrlInstaller::ORIGINAL_URI_HEADER.
 		$raw = isset( $_SERVER['HTTP_X_LOYALSEC_ORIGINAL_URI'] )
 			? sanitize_text_field( wp_unslash( (string) $_SERVER['HTTP_X_LOYALSEC_ORIGINAL_URI'] ) )
 			: ( isset( $_SERVER['REQUEST_URI'] ) ? sanitize_text_field( wp_unslash( (string) $_SERVER['REQUEST_URI'] ) ) : '' );

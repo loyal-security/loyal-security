@@ -9,8 +9,6 @@ namespace LoyalSecurity\Modules\ThreatIntel;
 
 defined( 'ABSPATH' ) || exit;
 
-use LoyalSecurity\Modules\Firewall\BanStore;
-
 /**
  * Persists verified feed datasets to a private on-disk cache under
  * uploads/loyal-security/feed/.
@@ -33,7 +31,10 @@ class FeedStore {
 	private string $dir;
 
 	public function __construct() {
-		$this->dir = BanStore::storage_dir() . '/feed';
+		// The storage root, not the private data folder: the feed is signed public rule data
+		// in PHP files that print nothing, and Pro's incident check knows it at this path.
+		$root      = \LoyalSecurity\Support\Storage::root();
+		$this->dir = '' === $root ? '' : $root . '/feed';
 	}
 
 	public function feed_dir(): string {

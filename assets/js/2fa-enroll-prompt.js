@@ -24,6 +24,13 @@
 	var cfg = window.LoyalSec2faPrompt || {};
 	var overlayEl = null;
 
+	// WordPress's translation functions (wp-i18n is a dependency of this script). Translated
+	// text going into the HTML strings below is passed through escapeHtml() like any other value.
+	var i18n = window.wp && window.wp.i18n;
+	var __ = i18n ? i18n.__ : function ( text ) { return text; };
+	var _n = i18n ? i18n._n : function ( single, plural, number ) { return 1 === number ? single : plural; };
+	var sprintf = i18n ? i18n.sprintf : function ( format, value ) { return format.replace( '%s', value ); };
+
 	document.addEventListener( 'DOMContentLoaded', function () {
 		if ( cfg.autoShow ) {
 			render( 'intro' );
@@ -65,9 +72,19 @@
 				var btn = document.getElementById( 'loyalsec-2fa-snooze' ) || document.getElementById( 'loyalsec-2fa-close' );
 				if ( btn ) {
 					btn.disabled = false;
-					if ( btn.textContent ) btn.textContent = 'Remind me tomorrow';
+					if ( 'loyalsec-2fa-snooze' === btn.id ) btn.textContent = __( 'Remind me tomorrow', 'loyal-security' );
 				}
-				window.alert( 'Could not save — please try again.' );
+				// Shown in the popup itself (no native alert box).
+				var note = document.getElementById( 'loyalsec-2fa-snooze-error' );
+				if ( ! note && overlayEl ) {
+					note = document.createElement( 'p' );
+					note.id = 'loyalsec-2fa-snooze-error';
+					note.setAttribute( 'role', 'alert' );
+					note.style.cssText = 'color:#d63638;font-size:13px;margin:8px 0 0';
+					var panelEl = overlayEl.firstChild;
+					if ( panelEl ) panelEl.appendChild( note );
+				}
+				if ( note ) note.textContent = __( 'Could not save — please try again.', 'loyal-security' );
 			} );
 	}
 
@@ -79,7 +96,9 @@
 	}
 
 	function restFetch( path, body ) {
-		return fetch( cfg.restRoot.replace( /\/$/, '' ) + path, {
+		var url = cfg.restRoot.replace( /\/$/, '' ) + path;
+		url += ( url.indexOf( '?' ) === -1 ? '?' : '&' ) + '_locale=user';
+		return fetch( url, {
 			method: 'POST',
 			credentials: 'same-origin',
 			headers: { 'Content-Type': 'application/json', 'X-WP-Nonce': cfg.restNonce },
@@ -87,7 +106,7 @@
 		} ).then( function ( res ) {
 			return res.json().then( function ( json ) {
 				if ( ! res.ok ) {
-					throw new Error( ( json && json.message ) || 'Request failed.' );
+					throw new Error( ( json && json.message ) || __( 'Request failed.', 'loyal-security' ) );
 				}
 				return json && json.data;
 			} );
@@ -137,6 +156,8 @@
 			panel.innerHTML = renderDone( data );
 		} else if ( 'manage' === view ) {
 			panel.innerHTML = renderManage( data );
+		} else if ( 'confirm-disable' === view ) {
+			panel.innerHTML = renderConfirmDisable();
 		} else {
 			panel.innerHTML = renderIntro();
 		}
@@ -169,46 +190,50 @@
 
 		var closeBtn = enforced
 			? ''
-			: '<button id="loyalsec-2fa-close" type="button" aria-label="Close" ' +
+			: '<button id="loyalsec-2fa-close" type="button" aria-label="' + escapeHtml( __( 'Close', 'loyal-security' ) ) + '" ' +
 				'style="position:absolute;top:10px;right:14px;border:0;background:none;' +
 				'font-size:20px;line-height:1;cursor:pointer;color:#787c82">&times;</button>';
 
 		var deadlineLine;
 		if ( manage ) {
 			deadlineLine = '<p style="color:#50575e;margin-bottom:16px">' +
-				'Protect your account with an authenticator app (Google Authenticator, Authy, 1Password, etc).</p>';
+				escapeHtml( __( 'Protect your account with an authenticator app (Google Authenticator, Authy, 1Password, etc).', 'loyal-security' ) ) + '</p>';
 		} else if ( enforced ) {
 			deadlineLine = '<p style="color:#d63638;font-weight:600;margin-bottom:16px">' +
-				'Your grace period has ended — two-factor authentication is now required to continue.</p>';
+				escapeHtml( __( 'Your grace period has ended — two-factor authentication is now required to continue.', 'loyal-security' ) ) + '</p>';
 		} else {
+			// The <strong> tags are added after escaping, so translators keep them as written.
 			deadlineLine = '<p style="color:#50575e;margin-bottom:16px">' +
-				'Two-factor authentication will be required for your account in ' +
-				'<strong>' + remaining + ' day' + ( 1 === remaining ? '' : 's' ) + '</strong>. ' +
-				'Set it up now to avoid being locked out of anything other than this reminder.</p>';
+				escapeHtml( sprintf(
+					/* translators: %s: number of days. Keep <strong> and </strong> around the number of days. */
+					_n( 'Two-factor authentication will be required for your account in <strong>%s day</strong>. Set it up now to avoid being locked out of anything other than this reminder.', 'Two-factor authentication will be required for your account in <strong>%s days</strong>. Set it up now to avoid being locked out of anything other than this reminder.', Number( remaining ), 'loyal-security' ),
+					remaining
+				) ).replace( '&lt;strong&gt;', '<strong>' ).replace( '&lt;/strong&gt;', '</strong>' ) +
+				'</p>';
 		}
 
 		return (
 			closeBtn +
 			'<h2 style="margin-top:0;font-size:18px;color:#1d2327">' +
-			( manage ? 'Set up two-factor authentication' : 'Two-factor authentication required' ) +
+			( manage ? escapeHtml( __( 'Set up two-factor authentication', 'loyal-security' ) ) : escapeHtml( __( 'Two-factor authentication required', 'loyal-security' ) ) ) +
 			'</h2>' +
 			deadlineLine +
 			'<div style="display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px;margin-top:20px">' +
 			( enforced || manage ? '' :
 				'<button id="loyalsec-2fa-snooze" type="button" ' +
 				'style="padding:6px 14px;border:1px solid #dcdcde;border-radius:3px;' +
-				'background:#fff;cursor:pointer;font-size:13px">Remind me tomorrow</button>'
+				'background:#fff;cursor:pointer;font-size:13px">' + escapeHtml( __( 'Remind me tomorrow', 'loyal-security' ) ) + '</button>'
 			) +
 			( manage ? '' :
 				'<a id="loyalsec-2fa-logout" href="' + cfg.logoutUrl + '" ' +
 				'style="padding:6px 14px;border:1px solid #dcdcde;border-radius:3px;' +
 				'background:#fff;cursor:pointer;font-size:13px;color:#1d2327;text-decoration:none;' +
-				'display:inline-flex;align-items:center">Log out</a>'
+				'display:inline-flex;align-items:center">' + escapeHtml( __( 'Log out', 'loyal-security' ) ) + '</a>'
 			) +
 			'<button id="loyalsec-2fa-begin" type="button" ' +
 			'style="padding:6px 16px;border:none;border-radius:3px;' +
 			'background:#2271b1;color:#fff;cursor:pointer;font-size:13px;font-weight:600">' +
-			'Set up now</button>' +
+			escapeHtml( __( 'Set up now', 'loyal-security' ) ) + '</button>' +
 			'</div>'
 		);
 	}
@@ -220,12 +245,12 @@
 			: '';
 
 		return (
-			'<h2 style="margin-top:0;font-size:18px;color:#1d2327">Scan with your authenticator app</h2>' +
+			'<h2 style="margin-top:0;font-size:18px;color:#1d2327">' + escapeHtml( __( 'Scan with your authenticator app', 'loyal-security' ) ) + '</h2>' +
 			'<div id="loyalsec-2fa-qr" style="display:flex;justify-content:center;margin:12px 0"></div>' +
 			'<p style="font-size:12px;color:#646970;text-align:center;word-break:break-all">' +
-			'Can’t scan? Enter this key manually: <code>' + escapeHtml( data.manual_key || '' ) + '</code></p>' +
+			escapeHtml( __( 'Can’t scan? Enter this key manually:', 'loyal-security' ) ) + ' <code>' + escapeHtml( data.manual_key || '' ) + '</code></p>' +
 			'<label for="loyalsec-2fa-code" style="display:block;margin-top:14px;font-weight:600">' +
-			'Enter the 6-digit code</label>' +
+			escapeHtml( __( 'Enter the 6-digit code', 'loyal-security' ) ) + '</label>' +
 			'<input id="loyalsec-2fa-code" type="text" inputmode="numeric" autocomplete="one-time-code" ' +
 			'maxlength="6" style="width:100%;box-sizing:border-box;font-size:16px;letter-spacing:2px;' +
 			'padding:6px 8px;margin-top:4px" />' +
@@ -233,7 +258,7 @@
 			'<div style="display:flex;justify-content:flex-end;gap:8px;margin-top:20px">' +
 			'<button id="loyalsec-2fa-confirm" type="button" ' +
 			'style="padding:6px 16px;border:none;border-radius:3px;' +
-			'background:#2271b1;color:#fff;cursor:pointer;font-size:13px;font-weight:600">Confirm</button>' +
+			'background:#2271b1;color:#fff;cursor:pointer;font-size:13px;font-weight:600">' + escapeHtml( __( 'Confirm', 'loyal-security' ) ) + '</button>' +
 			'</div>'
 		);
 	}
@@ -244,16 +269,15 @@
 		var codesHtml = codes.map( function ( c ) { return '<code>' + escapeHtml( c ) + '</code>'; } ).join( ' ' );
 
 		return (
-			'<h2 style="margin-top:0;font-size:18px;color:#1d2327">Two-factor authentication enabled</h2>' +
-			'<p style="color:#50575e">Save these one-time backup codes somewhere safe — each works once, ' +
-			'if you ever lose access to your authenticator app:</p>' +
+			'<h2 style="margin-top:0;font-size:18px;color:#1d2327">' + escapeHtml( __( 'Two-factor authentication enabled', 'loyal-security' ) ) + '</h2>' +
+			'<p style="color:#50575e">' + escapeHtml( __( 'Save these one-time backup codes somewhere safe — each works once, if you ever lose access to your authenticator app:', 'loyal-security' ) ) + '</p>' +
 			'<div style="background:#f6f7f7;border-radius:4px;padding:12px;line-height:2;font-size:13px">' +
 			codesHtml +
 			'</div>' +
 			'<div style="display:flex;justify-content:flex-end;margin-top:20px">' +
 			'<button id="loyalsec-2fa-finish" type="button" ' +
 			'style="padding:6px 16px;border:none;border-radius:3px;' +
-			'background:#2271b1;color:#fff;cursor:pointer;font-size:13px;font-weight:600">Done</button>' +
+			'background:#2271b1;color:#fff;cursor:pointer;font-size:13px;font-weight:600">' + escapeHtml( __( 'Done', 'loyal-security' ) ) + '</button>' +
 			'</div>'
 		);
 	}
@@ -265,16 +289,30 @@
 			: '';
 
 		return (
-			'<button id="loyalsec-2fa-close" type="button" aria-label="Close" ' +
+			'<button id="loyalsec-2fa-close" type="button" aria-label="' + escapeHtml( __( 'Close', 'loyal-security' ) ) + '" ' +
 			'style="position:absolute;top:10px;right:14px;border:0;background:none;' +
 			'font-size:20px;line-height:1;cursor:pointer;color:#787c82">&times;</button>' +
-			'<h2 style="margin-top:0;font-size:18px;color:#1d2327">Two-factor authentication</h2>' +
-			'<p style="color:#00a32a;font-weight:600;margin-bottom:16px">Enabled for your account.</p>' +
+			'<h2 style="margin-top:0;font-size:18px;color:#1d2327">' + escapeHtml( __( 'Two-factor authentication', 'loyal-security' ) ) + '</h2>' +
+			'<p style="color:#00a32a;font-weight:600;margin-bottom:16px">' + escapeHtml( __( 'Enabled for your account.', 'loyal-security' ) ) + '</p>' +
 			error +
 			'<div style="display:flex;justify-content:flex-end;margin-top:20px">' +
 			'<button id="loyalsec-2fa-disable" type="button" ' +
 			'style="padding:6px 16px;border:none;border-radius:3px;' +
-			'background:#d63638;color:#fff;cursor:pointer;font-size:13px;font-weight:600">Disable 2FA</button>' +
+			'background:#d63638;color:#fff;cursor:pointer;font-size:13px;font-weight:600">' + escapeHtml( __( 'Disable 2FA', 'loyal-security' ) ) + '</button>' +
+			'</div>'
+		);
+	}
+
+	// In-popup replacement for the native confirm box on "Disable 2FA".
+	function renderConfirmDisable() {
+		return (
+			'<h2 style="margin-top:0;font-size:18px;color:#1d2327">' + escapeHtml( __( 'Please confirm', 'loyal-security' ) ) + '</h2>' +
+			'<p role="alert" style="color:#50575e">' + escapeHtml( __( 'Disable two-factor authentication for your account?', 'loyal-security' ) ) + '</p>' +
+			'<div style="display:flex;justify-content:flex-end;gap:8px;margin-top:20px">' +
+			'<button id="loyalsec-2fa-disable-cancel" type="button" ' +
+			'style="padding:6px 14px;border:1px solid #dcdcde;border-radius:3px;background:#fff;cursor:pointer;font-size:13px">' + escapeHtml( __( 'Cancel', 'loyal-security' ) ) + '</button>' +
+			'<button id="loyalsec-2fa-disable-yes" type="button" ' +
+			'style="padding:6px 16px;border:none;border-radius:3px;background:#d63638;color:#fff;cursor:pointer;font-size:13px;font-weight:600">' + escapeHtml( __( 'Disable 2FA', 'loyal-security' ) ) + '</button>' +
 			'</div>'
 		);
 	}
@@ -292,7 +330,7 @@
 		var snoozeEl = document.getElementById( 'loyalsec-2fa-snooze' );
 		if ( snoozeEl ) snoozeEl.addEventListener( 'click', function () {
 			this.disabled = true;
-			this.textContent = 'Snoozing…';
+			this.textContent = __( 'Snoozing…', 'loyal-security' );
 			snoozeThenClose();
 		} );
 
@@ -300,7 +338,7 @@
 		if ( beginEl ) beginEl.addEventListener( 'click', function () {
 			var btn = this;
 			btn.disabled = true;
-			btn.textContent = 'Loading…';
+			btn.textContent = __( 'Loading…', 'loyal-security' );
 			restFetch( '/auth/2fa/begin' )
 				.then( function ( res ) {
 					render( 'begin', res ); // QR itself is drawn inside render() — see there.
@@ -316,11 +354,11 @@
 			var input = document.getElementById( 'loyalsec-2fa-code' );
 			var code = input ? input.value.trim() : '';
 			if ( ! code ) {
-				render( 'confirm-error', Object.assign( {}, data, { error: 'Enter the code from your authenticator app.' } ) );
+				render( 'confirm-error', Object.assign( {}, data, { error: __( 'Enter the code from your authenticator app.', 'loyal-security' ) } ) );
 				return;
 			}
 			btn.disabled = true;
-			btn.textContent = 'Verifying…';
+			btn.textContent = __( 'Verifying…', 'loyal-security' );
 			restFetch( '/auth/2fa/confirm', { code: code } )
 				.then( function ( res ) {
 					render( 'done', res );
@@ -332,10 +370,22 @@
 
 		var disableEl = document.getElementById( 'loyalsec-2fa-disable' );
 		if ( disableEl ) disableEl.addEventListener( 'click', function () {
-			if ( ! window.confirm( 'Disable two-factor authentication for your account?' ) ) return;
+			render( 'confirm-disable' );
+		} );
+
+		var disableCancelEl = document.getElementById( 'loyalsec-2fa-disable-cancel' );
+		if ( disableCancelEl ) {
+			disableCancelEl.addEventListener( 'click', function () {
+				render( 'manage' );
+			} );
+			disableCancelEl.focus();
+		}
+
+		var disableYesEl = document.getElementById( 'loyalsec-2fa-disable-yes' );
+		if ( disableYesEl ) disableYesEl.addEventListener( 'click', function () {
 			var btn = this;
 			btn.disabled = true;
-			btn.textContent = 'Disabling…';
+			btn.textContent = __( 'Disabling…', 'loyal-security' );
 			restFetch( '/auth/2fa/disable' )
 				.then( function () {
 					window.location.reload(); // Same reasoning as the enroll "Done" button below.

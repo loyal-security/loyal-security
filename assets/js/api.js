@@ -6,6 +6,8 @@
  * succeeds. All endpoints return the `{ success, data }` envelope; this unwraps `data`.
  */
 
+import { __, sprintf } from './i18n.js';
+
 const cfg = window.LoyalSecurity || { root: '', nonce: '' };
 
 async function request( path, { method = 'GET', body = null, params = null } = {} ) {
@@ -24,6 +26,10 @@ async function request( path, { method = 'GET', body = null, params = null } = {
 		const qs = new URLSearchParams( cleaned ).toString();
 		if ( qs ) url += ( url.includes( '?' ) ? '&' : '?' ) + qs;
 	}
+
+	// Build server-side strings (recommendations, module titles, error messages) in the logged-in
+	// user's profile language rather than the site language; core honours `_locale=user`.
+	url += ( url.includes( '?' ) ? '&' : '?' ) + '_locale=user';
 
 	const res = await fetch( url, {
 		method,
@@ -62,7 +68,7 @@ async function request( path, { method = 'GET', body = null, params = null } = {
 	if ( parseFailed ) {
 		const leak = raw.replace( /\s+/g, ' ' ).trim().slice( 0, 120 );
 		const err = new Error(
-			`The server returned a non-JSON response (HTTP ${ res.status }). This usually means injected or stray output is corrupting responses — check recently modified core/plugin files. Leading output: "${ leak }"`
+			sprintf( /* translators: 1: HTTP status code, 2: the first characters of the unexpected output. */ __( 'The server returned a non-JSON response (HTTP %1$s). This usually means injected or stray output is corrupting responses — check recently modified core/plugin files. Leading output: "%2$s"', 'loyal-security' ), res.status, leak )
 		);
 		err.status = res.status;
 		err.code = 'loyalsec_corrupt_response';
@@ -73,7 +79,7 @@ async function request( path, { method = 'GET', body = null, params = null } = {
 	json = json || {};
 
 	if ( ! res.ok ) {
-		const message = json && json.message ? json.message : `Request failed (HTTP ${ res.status })`;
+		const message = json && json.message ? json.message : sprintf( /* translators: %s: HTTP status code. */ __( 'Request failed (HTTP %s)', 'loyal-security' ), res.status );
 		const err = new Error( message );
 		err.status = res.status;
 		err.code = json && json.code ? json.code : 'http_error';

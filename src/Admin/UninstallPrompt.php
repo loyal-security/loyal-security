@@ -35,10 +35,11 @@ class UninstallPrompt {
 		wp_enqueue_script(
 			'loyalsec-uninstall-prompt',
 			LOYALSEC_URL . 'assets/js/uninstall-prompt.js',
-			array(),
+			array( 'wp-i18n' ),
 			LOYALSEC_VERSION,
 			true
 		);
+		wp_set_script_translations( 'loyalsec-uninstall-prompt', 'loyal-security', LOYALSEC_PATH . 'languages' );
 
 		wp_localize_script(
 			'loyalsec-uninstall-prompt',

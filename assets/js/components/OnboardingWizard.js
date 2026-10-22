@@ -20,6 +20,7 @@ import { h, useState, useEffect, Fragment } from '../el.js';
 import { api } from '../api.js';
 import { Card, Button, Badge } from './ui.js';
 import { useStore } from '../store.js';
+import { __, _n, sprintf, interpolate } from '../i18n.js';
 
 const LEVELS = [ 'basic', 'good', 'advanced' ];
 const LEVEL_RANK = { basic: 0, good: 1, advanced: 2 };
@@ -33,84 +34,84 @@ const LEVEL_RANK = { basic: 0, good: 1, advanced: 2 };
  */
 const RECOMMENDED = {
 	blog: [
-		{ id: 'firewall', level: 'basic', label: 'Enable WAF firewall',
-			why: 'Blocks common attack patterns (SQL injection, XSS, known exploit signatures) before they reach your site.',
+		{ id: 'firewall', level: 'basic', label: __( 'Enable WAF firewall', 'loyal-security' ),
+			why: __( 'Blocks common attack patterns (SQL injection, XSS, known exploit signatures) before they reach your site.', 'loyal-security' ),
 			path: { firewall: { enabled: true } } },
-		{ id: 'login', level: 'basic', label: 'Enable login protection',
-			why: 'Slows down and locks out repeated failed login attempts — the single most common attack every WordPress site sees.',
+		{ id: 'login', level: 'basic', label: __( 'Enable login protection', 'loyal-security' ),
+			why: __( 'Slows down and locks out repeated failed login attempts — the single most common attack every WordPress site sees.', 'loyal-security' ),
 			path: { auth: { login_protection: true } } },
-		{ id: 'alerts', level: 'basic', label: 'Email alerts for critical events',
-			why: "So you find out about a real problem from an email, not from a customer or Google noticing first.",
+		{ id: 'alerts', level: 'basic', label: __( 'Email alerts for critical events', 'loyal-security' ),
+			why: __( 'So you find out about a real problem from an email, not from a customer or Google noticing first.', 'loyal-security' ),
 			path: { notifications: { enabled: true } } },
-		{ id: 'integrity', level: 'good', label: 'Enable integrity monitoring',
-			why: 'Detects when a core, plugin, or theme file changes unexpectedly — usually the first sign of a compromise.',
+		{ id: 'integrity', level: 'good', label: __( 'Enable integrity monitoring', 'loyal-security' ),
+			why: __( 'Detects when a core, plugin, or theme file changes unexpectedly — usually the first sign of a compromise.', 'loyal-security' ),
 			path: { integrity: { enabled: true } } },
-		{ id: 'escalation', level: 'advanced', label: 'Escalating login lockouts',
-			why: 'A repeat attacker gets a longer lockout each time instead of the same short one — most sites never need to think about this again once it’s on.',
+		{ id: 'escalation', level: 'advanced', label: __( 'Escalating login lockouts', 'loyal-security' ),
+			why: __( 'A repeat attacker gets a longer lockout each time instead of the same short one — most sites never need to think about this again once it’s on.', 'loyal-security' ),
 			path: { firewall: { bruteforce_escalation_enabled: true } } },
-		{ id: 'bot_verify', level: 'advanced', label: 'Verified-bot rate tier',
-			why: 'Confirms Googlebot/Bingbot are really who they claim (reverse-DNS, not just the User-Agent string) and gives real ones more headroom instead of throttling your own SEO crawls.',
+		{ id: 'bot_verify', level: 'advanced', label: __( 'Verified-bot rate tier', 'loyal-security' ),
+			why: __( 'Confirms Googlebot/Bingbot are really who they claim (reverse-DNS, not just the User-Agent string) and gives real ones more headroom instead of throttling your own SEO crawls.', 'loyal-security' ),
 			path: { firewall: { bot_verify_enabled: true } } },
 	],
 	store: [
-		{ id: 'firewall', level: 'basic', label: 'Enable WAF firewall',
-			why: 'Blocks common attack patterns before they reach your storefront or checkout.',
+		{ id: 'firewall', level: 'basic', label: __( 'Enable WAF firewall', 'loyal-security' ),
+			why: __( 'Blocks common attack patterns before they reach your storefront or checkout.', 'loyal-security' ),
 			path: { firewall: { enabled: true } } },
-		{ id: 'login', level: 'basic', label: 'Enable login protection',
-			why: 'Protects admin and customer accounts from repeated login-guessing attempts.',
+		{ id: 'login', level: 'basic', label: __( 'Enable login protection', 'loyal-security' ),
+			why: __( 'Protects admin and customer accounts from repeated login-guessing attempts.', 'loyal-security' ),
 			path: { auth: { login_protection: true } } },
-		{ id: 'integrity', level: 'basic', label: 'Enable integrity monitoring',
-			why: 'Payment-page tampering (a skimmer script quietly added to checkout) is exactly what this catches — worth having on from day one for a store.',
+		{ id: 'integrity', level: 'basic', label: __( 'Enable integrity monitoring', 'loyal-security' ),
+			why: __( 'Payment-page tampering (a skimmer script quietly added to checkout) is exactly what this catches — worth having on from day one for a store.', 'loyal-security' ),
 			path: { integrity: { enabled: true } } },
-		{ id: 'alerts', level: 'good', label: 'Email alerts for critical events',
-			why: "So a payment-page change or a blocked attack reaches your inbox immediately, not whenever you next check the dashboard.",
+		{ id: 'alerts', level: 'good', label: __( 'Email alerts for critical events', 'loyal-security' ),
+			why: __( 'So a payment-page change or a blocked attack reaches your inbox immediately, not whenever you next check the dashboard.', 'loyal-security' ),
 			path: { notifications: { enabled: true } } },
-		{ id: 'backup', level: 'good', label: 'Enable daily backups',
-			why: 'Orders and inventory change constantly — a weekly backup can lose a full week of sales data if something goes wrong.',
+		{ id: 'backup', level: 'good', label: __( 'Enable daily backups', 'loyal-security' ),
+			why: __( 'Orders and inventory change constantly — a weekly backup can lose a full week of sales data if something goes wrong.', 'loyal-security' ),
 			path: { backup: { enabled: true, schedule: 'daily' } } },
-		{ id: 'query_cardinality', level: 'advanced', label: 'Faceted-search abuse protection',
-			why: 'Stops a bot from hammering every filter/size/color combination on your product pages — a very common load problem on WooCommerce-style catalogs, invisible to a plain rate limit.',
+		{ id: 'query_cardinality', level: 'advanced', label: __( 'Faceted-search abuse protection', 'loyal-security' ),
+			why: __( 'Stops a bot from hammering every filter/size/color combination on your product pages — a very common load problem on WooCommerce-style catalogs, invisible to a plain rate limit.', 'loyal-security' ),
 			path: { firewall: { query_cardinality_enabled: true } } },
-		{ id: 'escalation', level: 'advanced', label: 'Escalating login lockouts',
-			why: 'A repeat attacker on your admin or customer accounts gets a longer lockout each time.',
+		{ id: 'escalation', level: 'advanced', label: __( 'Escalating login lockouts', 'loyal-security' ),
+			why: __( 'A repeat attacker on your admin or customer accounts gets a longer lockout each time.', 'loyal-security' ),
 			path: { firewall: { bruteforce_escalation_enabled: true } } },
 	],
 	agency: [
-		{ id: 'firewall', level: 'basic', label: 'Enable WAF firewall',
-			why: 'Blocks common attack patterns before they reach any site you manage.',
+		{ id: 'firewall', level: 'basic', label: __( 'Enable WAF firewall', 'loyal-security' ),
+			why: __( 'Blocks common attack patterns before they reach any site you manage.', 'loyal-security' ),
 			path: { firewall: { enabled: true } } },
-		{ id: 'login', level: 'basic', label: 'Enable login protection',
-			why: 'Protects every admin account on this site from repeated login-guessing attempts.',
+		{ id: 'login', level: 'basic', label: __( 'Enable login protection', 'loyal-security' ),
+			why: __( 'Protects every admin account on this site from repeated login-guessing attempts.', 'loyal-security' ),
 			path: { auth: { login_protection: true } } },
-		{ id: 'integrity', level: 'basic', label: 'Enable integrity monitoring',
-			why: 'Catches unexpected core/plugin/theme changes — the thing you don’t want to explain to a client after the fact.',
+		{ id: 'integrity', level: 'basic', label: __( 'Enable integrity monitoring', 'loyal-security' ),
+			why: __( 'Catches unexpected core/plugin/theme changes — the thing you don’t want to explain to a client after the fact.', 'loyal-security' ),
 			path: { integrity: { enabled: true } } },
-		{ id: 'alerts', level: 'good', label: 'Email alerts for critical events',
-			why: 'So you hear about a problem before the client does.',
+		{ id: 'alerts', level: 'good', label: __( 'Email alerts for critical events', 'loyal-security' ),
+			why: __( 'So you hear about a problem before the client does.', 'loyal-security' ),
 			path: { notifications: { enabled: true } } },
-		{ id: 'backup', level: 'good', label: 'Enable backup (weekly)',
-			why: 'A baseline safety net across every site you manage — tune the schedule per client later.',
+		{ id: 'backup', level: 'good', label: __( 'Enable backup (weekly)', 'loyal-security' ),
+			why: __( 'A baseline safety net across every site you manage — tune the schedule per client later.', 'loyal-security' ),
 			path: { backup: { enabled: true, schedule: 'weekly' } } },
-		{ id: 'hardening', level: 'good', label: 'Enable hardening checklist',
-			why: 'A one-page rundown of server/WordPress hardening items, useful when you’re reviewing a new client site.',
+		{ id: 'hardening', level: 'good', label: __( 'Enable hardening checklist', 'loyal-security' ),
+			why: __( 'A one-page rundown of server/WordPress hardening items, useful when you’re reviewing a new client site.', 'loyal-security' ),
 			path: { hardening: { enabled: true } } },
-		{ id: 'csp', level: 'advanced', label: 'Enable CSP (report-only mode)',
-			why: 'Starts collecting Content-Security-Policy violation reports without blocking anything yet — the safe way to build a real policy over time.',
+		{ id: 'csp', level: 'advanced', label: __( 'Enable CSP (report-only mode)', 'loyal-security' ),
+			why: __( 'Starts collecting Content-Security-Policy violation reports without blocking anything yet — the safe way to build a real policy over time.', 'loyal-security' ),
 			path: { csp: { enabled: true, mode: 'report-only' } } },
-		{ id: 'query_cardinality', level: 'advanced', label: 'Faceted-search abuse protection',
-			why: 'Stops a bot from enumerating every filter combination on a client’s shop or directory pages.',
+		{ id: 'query_cardinality', level: 'advanced', label: __( 'Faceted-search abuse protection', 'loyal-security' ),
+			why: __( 'Stops a bot from enumerating every filter combination on a client’s shop or directory pages.', 'loyal-security' ),
 			path: { firewall: { query_cardinality_enabled: true } } },
-		{ id: 'bot_verify', level: 'advanced', label: 'Verified-bot rate tier',
-			why: 'Confirmed search-engine crawlers get more headroom instead of being throttled like everyone else.',
+		{ id: 'bot_verify', level: 'advanced', label: __( 'Verified-bot rate tier', 'loyal-security' ),
+			why: __( 'Confirmed search-engine crawlers get more headroom instead of being throttled like everyone else.', 'loyal-security' ),
 			path: { firewall: { bot_verify_enabled: true } } },
-		{ id: 'escalation', level: 'advanced', label: 'Escalating login lockouts',
-			why: 'Repeat attackers across any site you manage get progressively longer lockouts.',
+		{ id: 'escalation', level: 'advanced', label: __( 'Escalating login lockouts', 'loyal-security' ),
+			why: __( 'Repeat attackers across any site you manage get progressively longer lockouts.', 'loyal-security' ),
 			path: { firewall: { bruteforce_escalation_enabled: true } } },
 	],
 };
 
-const SITE_TYPE_LABEL = { blog: 'Blog/content site', store: 'Store/eCommerce', agency: 'Agency-managed site' };
-const LEVEL_LABEL = { basic: 'Basic', good: 'Good', advanced: 'Advanced' };
+const SITE_TYPE_LABEL = { blog: __( 'Blog/content site', 'loyal-security' ), store: __( 'Store/eCommerce', 'loyal-security' ), agency: __( 'Agency-managed site', 'loyal-security' ) };
+const LEVEL_LABEL = { basic: __( 'Basic', 'loyal-security' ), good: __( 'Good', 'loyal-security' ), advanced: __( 'Advanced', 'loyal-security' ) };
 
 // Dashboard density follows the protection LEVEL, not the site type — an agency operator who
 // picks Basic still gets the simpler view; anyone who picks Advanced gets the fuller one.
@@ -225,10 +226,10 @@ export function OnboardingWizard() {
 		setBusy( true );
 		try {
 			await api.post( '/settings/batch', { settings } );
-			store.toast( 'Settings applied.', 'success' );
+			store.toast( __( 'Settings applied.', 'loyal-security' ), 'success' );
 		} catch ( e ) {
 			// Endpoint may not exist yet — never block the wizard on it.
-			store.toast( 'Settings applied (reload to see changes).', 'info' );
+			store.toast( __( 'Settings applied (reload to see changes).', 'loyal-security' ), 'info' );
 		} finally {
 			// Reaching the end of onboarding IS "initial setup done" — shares the same
 			// loyalsec_setup_complete flag the technical Setup Wizard's own "Mark complete"
@@ -252,59 +253,61 @@ export function OnboardingWizard() {
 	if ( 'site-type' === screen ) {
 		return h(
 			Card,
-			{ title: 'Welcome — what kind of site is this?' },
+			{ title: __( 'Welcome — what kind of site is this?', 'loyal-security' ) },
 			h( 'p', { className: 'ts-muted', style: { marginTop: 0 } },
-				"Next you'll pick how much protection to turn on. You can change any setting later, and switch the dashboard between Basic and Advanced any time from the sidebar — nothing here is permanent."
+				__( 'Next you\'ll pick how much protection to turn on. You can change any setting later, and switch the dashboard between Basic and Advanced any time from the sidebar — nothing here is permanent.', 'loyal-security' )
 			),
 			h(
 				'div',
 				{ className: 'ts-plan-grid' },
 				h( PlanCard, {
-					name: 'Blog / content site',
+					name: __( 'Blog / content site', 'loyal-security' ),
 					tone: 'neutral',
-					badge: 'Free',
+					badge: __( 'Free', 'loyal-security' ),
 					bullets: [
-						'WAF firewall protection',
-						'Malware scanner',
-						'File integrity monitoring',
-						'Login protection & 2FA',
-						'Audit logging',
-						'Email alerts',
+						__( 'WAF firewall protection', 'loyal-security' ),
+						__( 'Malware scanner', 'loyal-security' ),
+						__( 'File integrity monitoring', 'loyal-security' ),
+						__( 'Login protection & 2FA', 'loyal-security' ),
+						__( 'Audit logging', 'loyal-security' ),
+						__( 'Email alerts', 'loyal-security' ),
 					],
-					cta: 'Set up for a blog →',
+					cta: __( 'Set up for a blog →', 'loyal-security' ),
 					onClick: () => chooseSiteType( 'blog' ),
 				} ),
 				h( PlanCard, {
-					name: 'Store / eCommerce',
+					name: __( 'Store / eCommerce', 'loyal-security' ),
 					tone: 'success',
-					badge: 'Free · Recommended',
+					badge: __( 'Free · Recommended', 'loyal-security' ),
 					highlight: true,
 					bullets: [
-						'Everything in Blog',
-						'Daily backups',
-						'Payment-page tamper detection',
-						'Email alerts for critical events',
+						__( 'Everything in Blog', 'loyal-security' ),
+						__( 'Daily backups', 'loyal-security' ),
+						__( 'Payment-page tamper detection', 'loyal-security' ),
+						__( 'Email alerts for critical events', 'loyal-security' ),
 					],
-					cta: 'Set up for a store →',
+					cta: __( 'Set up for a store →', 'loyal-security' ),
 					onClick: () => chooseSiteType( 'store' ),
 				} ),
 				h( PlanCard, {
-					name: 'Agency-managed site',
+					name: __( 'Agency-managed site', 'loyal-security' ),
 					tone: 'info',
-					badge: 'Free',
+					badge: __( 'Free', 'loyal-security' ),
 					bullets: [
-						'Everything in Store',
-						'Hardening checklist',
-						'CSP Manager',
-						'Advanced dashboard view by default',
+						__( 'Everything in Store', 'loyal-security' ),
+						__( 'Hardening checklist', 'loyal-security' ),
+						__( 'CSP Manager', 'loyal-security' ),
+						__( 'Advanced dashboard view by default', 'loyal-security' ),
 					],
-					cta: 'Set up for agency management →',
+					cta: __( 'Set up for agency management →', 'loyal-security' ),
 					onClick: () => chooseSiteType( 'agency' ),
 				} )
 			),
 			upgradeUrl && h( 'p', { className: 'ts-muted', style: { marginTop: '16px', textAlign: 'center' } },
-				'Managing many client sites? The separate Loyal Security Pro plugin adds agency tools. ',
-				h( 'a', { href: upgradeUrl }, 'About Pro →' )
+				interpolate(
+					__( 'Managing many client sites? The separate Loyal Security Pro plugin adds agency tools. <a>About Pro →</a>', 'loyal-security' ),
+					{ a: h( 'a', { href: upgradeUrl } ) }
+				)
 			)
 		);
 	}
@@ -315,27 +318,30 @@ export function OnboardingWizard() {
 			name, tone, bullets, cta,
 			onClick: () => chooseLevel( lvl ),
 		} );
+		const levelLabels = ( lvl ) => ( RECOMMENDED[ siteType ] || [] ).filter( ( r ) => r.level === lvl ).map( ( r ) => r.label );
 		return h(
 			Card,
 			{
-				title: `How much protection? · ${ SITE_TYPE_LABEL[ siteType ] || '' }`,
-				actions: h( Button, { variant: 'ghost', onClick: () => setScreen( 'site-type' ) }, '← Back' ),
+				title: sprintf( /* translators: %s: site type, e.g. Blog/content site. */ __( 'How much protection? · %s', 'loyal-security' ), SITE_TYPE_LABEL[ siteType ] || '' ),
+				actions: h( Button, { variant: 'ghost', onClick: () => setScreen( 'site-type' ) }, __( '← Back', 'loyal-security' ) ),
 			},
 			h( 'p', { className: 'ts-muted', style: { marginTop: 0 } },
-				"Each level includes everything in the one before it. You can raise or lower this any time — it only decides what's pre-checked next."
+				__( 'Each level includes everything in the one before it. You can raise or lower this any time — it only decides what\'s pre-checked next.', 'loyal-security' )
 			),
 			h(
 				'div',
 				{ className: 'ts-plan-grid' },
-				levelCard( 'basic', 'Basic', 'neutral',
-					[ 'Firewall + login protection', 'Email alerts for critical events', 'The essentials, nothing else' ],
-					'Set up Basic →' ),
-				levelCard( 'good', 'Good', 'success',
-					[ 'Everything in Basic', 'Integrity monitoring', 'Scheduled backups', 'Recommended for most sites' ],
-					'Set up Good →' ),
-				levelCard( 'advanced', 'Advanced', 'info',
-					[ 'Everything in Good', 'Escalating login lockouts', 'Verified-bot rate tier', 'Faceted-search abuse protection' ],
-					'Set up Advanced →' )
+				// The bullets are this site type's own steps for each level, so a card never
+				// promises a step the guided flow doesn't have.
+				levelCard( 'basic', __( 'Basic', 'loyal-security' ), 'neutral',
+					[ ...levelLabels( 'basic' ), __( 'The essentials, nothing else', 'loyal-security' ) ],
+					__( 'Set up Basic →', 'loyal-security' ) ),
+				levelCard( 'good', __( 'Good', 'loyal-security' ), 'success',
+					[ __( 'Everything in Basic', 'loyal-security' ), ...levelLabels( 'good' ), __( 'Recommended for most sites', 'loyal-security' ) ],
+					__( 'Set up Good →', 'loyal-security' ) ),
+				levelCard( 'advanced', __( 'Advanced', 'loyal-security' ), 'info',
+					[ __( 'Everything in Good', 'loyal-security' ), ...levelLabels( 'advanced' ) ],
+					__( 'Set up Advanced →', 'loyal-security' ) )
 			)
 		);
 	}
@@ -346,29 +352,33 @@ export function OnboardingWizard() {
 		return h(
 			Card,
 			{
-				title: 'How would you like to set this up?',
-				actions: h( Button, { variant: 'ghost', onClick: () => setScreen( 'level' ) }, '← Back' ),
+				title: __( 'How would you like to set this up?', 'loyal-security' ),
+				actions: h( Button, { variant: 'ghost', onClick: () => setScreen( 'level' ) }, __( '← Back', 'loyal-security' ) ),
 			},
 			h( 'p', { className: 'ts-muted', style: { marginTop: 0 } },
-				`${ count } setting${ 1 === count ? '' : 's' } recommended for ${ SITE_TYPE_LABEL[ siteType ] } · ${ LEVEL_LABEL[ level ] }.`
+				sprintf(
+					/* translators: 1: number of settings, 2: site type (e.g. Blog/content site), 3: protection level (Basic, Good or Advanced). */
+					_n( '%1$s setting recommended for %2$s · %3$s.', '%1$s settings recommended for %2$s · %3$s.', count, 'loyal-security' ),
+					count, SITE_TYPE_LABEL[ siteType ], LEVEL_LABEL[ level ]
+				)
 			),
 			h(
 				'div',
 				{ className: 'ts-plan-grid' },
 				h( PlanCard, {
-					name: 'Quick setup',
+					name: __( 'Quick setup', 'loyal-security' ),
 					tone: 'success',
-					badge: 'Fastest',
-					bullets: [ 'Everything pre-checked', 'Uncheck anything you want to skip', 'One click to apply' ],
-					cta: 'Quick setup →',
+					badge: __( 'Fastest', 'loyal-security' ),
+					bullets: [ __( 'Everything pre-checked', 'loyal-security' ), __( 'Uncheck anything you want to skip', 'loyal-security' ), __( 'One click to apply', 'loyal-security' ) ],
+					cta: __( 'Quick setup →', 'loyal-security' ),
 					onClick: () => setScreen( 'checklist' ),
 				} ),
 				h( PlanCard, {
-					name: 'Guide me',
+					name: __( 'Guide me', 'loyal-security' ),
 					tone: 'info',
-					badge: 'One at a time',
-					bullets: [ 'A short explanation for each item', 'Enable or skip as you go', `${ count } quick screens` ],
-					cta: 'Guide me →',
+					badge: __( 'One at a time', 'loyal-security' ),
+					bullets: [ __( 'A short explanation for each item', 'loyal-security' ), __( 'Enable or skip as you go', 'loyal-security' ), sprintf( /* translators: %s: number of screens. */ _n( '%s quick screen', '%s quick screens', count, 'loyal-security' ), count ) ],
+					cta: __( 'Guide me →', 'loyal-security' ),
 					onClick: () => { setGuidedIndex( 0 ); setScreen( 'guided' ); },
 				} )
 			)
@@ -381,11 +391,11 @@ export function OnboardingWizard() {
 		return h(
 			Card,
 			{
-				title: `Enable recommended settings · ${ SITE_TYPE_LABEL[ siteType ] || '' } · ${ LEVEL_LABEL[ level ] || '' }`,
-				actions: h( Button, { variant: 'ghost', onClick: () => setScreen( 'mode-choice' ) }, '← Back' ),
+				title: sprintf( /* translators: 1: site type, e.g. Blog/content site, 2: protection level (Basic, Good or Advanced). */ __( 'Enable recommended settings · %1$s · %2$s', 'loyal-security' ), SITE_TYPE_LABEL[ siteType ] || '', LEVEL_LABEL[ level ] || '' ),
+				actions: h( Button, { variant: 'ghost', onClick: () => setScreen( 'mode-choice' ) }, __( '← Back', 'loyal-security' ) ),
 			},
 			h( 'p', { className: 'ts-muted', style: { marginTop: 0 } },
-				'These are pre-selected for you. Uncheck anything you would rather configure later.'
+				__( 'These are pre-selected for you. Uncheck anything you would rather configure later.', 'loyal-security' )
 			),
 			h(
 				'div',
@@ -409,7 +419,7 @@ export function OnboardingWizard() {
 				'div',
 				{ className: 'ts-actions-row', style: { marginTop: '16px' } },
 				h( Button, { variant: 'primary', disabled: busy, onClick: applySettings },
-					busy ? 'Applying…' : 'Apply selected settings'
+					busy ? __( 'Applying…', 'loyal-security' ) : __( 'Apply selected settings', 'loyal-security' )
 				)
 			)
 		);
@@ -426,8 +436,8 @@ export function OnboardingWizard() {
 		if ( ! item ) {
 			return h(
 				Card,
-				{ title: 'Nothing left to guide through' },
-				h( Button, { variant: 'primary', onClick: () => setScreen( 'checklist' ) }, 'Use the checklist instead →' )
+				{ title: __( 'Nothing left to guide through', 'loyal-security' ) },
+				h( Button, { variant: 'primary', onClick: () => setScreen( 'checklist' ) }, __( 'Use the checklist instead →', 'loyal-security' ) )
 			);
 		}
 
@@ -450,19 +460,19 @@ export function OnboardingWizard() {
 			Card,
 			{
 				title: item.label,
-				actions: h( Button, { variant: 'ghost', onClick: () => setScreen( 'mode-choice' ) }, '← Back' ),
+				actions: h( Button, { variant: 'ghost', onClick: () => setScreen( 'mode-choice' ) }, __( '← Back', 'loyal-security' ) ),
 			},
 			h( 'p', { className: 'ts-muted', style: { marginTop: 0, fontSize: '12px' } },
-				`${ guidedIndex + 1 } of ${ items.length } · ${ SITE_TYPE_LABEL[ siteType ] } · ${ LEVEL_LABEL[ level ] }`
+				sprintf( /* translators: 1: current step number, 2: number of steps, 3: site type, 4: protection level. */ __( '%1$s of %2$s · %3$s · %4$s', 'loyal-security' ), guidedIndex + 1, items.length, SITE_TYPE_LABEL[ siteType ], LEVEL_LABEL[ level ] )
 			),
 			h( 'p', { style: { fontSize: '15px', lineHeight: '1.5' } }, item.why ),
 			h(
 				'div',
 				{ className: 'ts-actions-row', style: { marginTop: '20px', justifyContent: 'flex-start', gap: '10px' } },
 				h( Button, { variant: 'primary', disabled: busy, onClick: () => advance( true ) },
-					busy ? 'Applying…' : ( isLast ? 'Enable & finish →' : 'Enable & continue →' ) ),
+					busy ? __( 'Applying…', 'loyal-security' ) : ( isLast ? __( 'Enable & finish →', 'loyal-security' ) : __( 'Enable & continue →', 'loyal-security' ) ) ),
 				h( Button, { variant: 'default', disabled: busy, onClick: () => advance( false ) },
-					isLast ? 'Skip & finish' : 'Skip' )
+					isLast ? __( 'Skip & finish', 'loyal-security' ) : __( 'Skip', 'loyal-security' ) )
 			)
 		);
 	}
@@ -474,26 +484,35 @@ export function OnboardingWizard() {
 		: null;
 	return h(
 		Card,
-		{ title: "You're protected!" },
+		{ title: __( 'You\'re protected!', 'loyal-security' ) },
 		h(
 			'div',
 			{ className: 'ts-onboard-success' },
 			h( 'div', { className: 'ts-onboard-success__icon' }, '🛡️' ),
-			h( 'h2', null, 'Your site is now protected' ),
+			h( 'h2', null, __( 'Your site is now protected', 'loyal-security' ) ),
 			h( 'p', { className: 'ts-muted' },
-				`${ SITE_TYPE_LABEL[ siteType ] || '' } · ${ LEVEL_LABEL[ level ] || '' } protection is active. Here's what was enabled:`
+				enabled.length
+					? sprintf( /* translators: 1: site type, e.g. Blog/content site, 2: protection level (Basic, Good or Advanced). */ __( '%1$s · %2$s protection is active. Here\'s what was enabled:', 'loyal-security' ), SITE_TYPE_LABEL[ siteType ] || '', LEVEL_LABEL[ level ] || '' )
+					: __( 'You skipped every step, so your settings stay exactly as they were.', 'loyal-security' )
 			),
 			null !== totalBlocks7d && h( 'p', { className: 'ts-onboard-proof' },
 				totalBlocks7d > 0
-					? h( Fragment, null, '🔥 Your firewall has already blocked ', h( 'strong', null, totalBlocks7d ), ` malicious request${ 1 === totalBlocks7d ? '' : 's' } in the last 7 days.` )
-					: '🔥 Your firewall is active and watching every request — no attacks recorded yet, which is normal right after a fresh install.'
+					? interpolate(
+						sprintf(
+							/* translators: %s: number of blocked requests. */
+							_n( '🔥 Your firewall has already blocked <strong>%s</strong> malicious request in the last 7 days.', '🔥 Your firewall has already blocked <strong>%s</strong> malicious requests in the last 7 days.', totalBlocks7d, 'loyal-security' ),
+							totalBlocks7d
+						),
+						{ strong: h( 'strong' ) }
+					)
+					: __( '🔥 Your firewall is active and watching every request — no attacks recorded yet, which is normal right after a fresh install.', 'loyal-security' )
 			),
 			h(
 				'ul',
 				{ className: 'ts-onboard-summary' },
 				enabled.length
 					? enabled.map( ( r ) => h( 'li', { key: r.id }, '✓ ', r.label ) )
-					: h( 'li', null, 'No settings were changed — adjust them any time from Settings.' )
+					: h( 'li', null, __( 'No settings were changed — adjust them any time from Settings.', 'loyal-security' ) )
 			),
 			// This wizard covers WHICH settings to turn on; it doesn't touch the server
 			// environment. Two things there are worth two minutes: whitelisting your own IP (so
@@ -501,19 +520,21 @@ export function OnboardingWizard() {
 			// before WordPress loads — faster, and it self-tests with automatic rollback). Both
 			// live in the technical Setup Wizard, not duplicated here.
 			h( 'p', { className: 'ts-muted', style: { textAlign: 'center' } },
-				'Two more things worth doing: ',
-				h( 'a', { href: '#/wizard' }, 'whitelist your IP and deploy Optimized Mode →' )
+				interpolate(
+					__( 'Two more things worth doing: <a>whitelist your IP and deploy Optimized Mode →</a>', 'loyal-security' ),
+					{ a: h( 'a', { href: '#/wizard' } ) }
+				)
 			),
 			h(
 				'div',
 				{ className: 'ts-actions-row', style: { justifyContent: 'center', marginTop: '20px' } },
-				h( Button, { variant: 'primary', onClick: () => goHash( '#/dashboard' ) }, 'Go to Dashboard →' ),
-				h( Button, { variant: 'default', onClick: () => goHash( '#/firewall' ) }, 'View Firewall →' )
+				h( Button, { variant: 'primary', onClick: () => goHash( '#/dashboard' ) }, __( 'Go to Dashboard →', 'loyal-security' ) ),
+				h( Button, { variant: 'default', onClick: () => goHash( '#/firewall' ) }, __( 'View Firewall →', 'loyal-security' ) )
 			),
 			h(
 				'button',
 				{ type: 'button', className: 'ts-onboard-dismiss', onClick: dismissForever },
-				"Don't show this again"
+				__( 'Don\'t show this again', 'loyal-security' )
 			)
 		)
 	);

@@ -13,6 +13,7 @@
  */
 
 import { h, useState, useEffect } from '../el.js';
+import { __, sprintf } from '../i18n.js';
 
 /** Show a search box once a list has at least this many items — one shared threshold so sibling
  * panels (Network Sites, the Hub fleet grid, …) don't each pick their own magic number. */
@@ -54,14 +55,14 @@ export function Pager( { page, pages, total, start, count, setPage } ) {
 			className: 'ts-pager__btn',
 			disabled: page <= 1,
 			onClick: () => setPage( page - 1 ),
-		}, '‹ Prev' ),
-		h( 'span', { className: 'ts-pager__info' }, `${ start + 1 }–${ start + count } of ${ total }` ),
+		}, __( '‹ Prev', 'loyal-security' ) ),
+		h( 'span', { className: 'ts-pager__info' }, sprintf( /* translators: 1: first item shown, 2: last item shown, 3: total number of items. */ __( '%1$s–%2$s of %3$s', 'loyal-security' ), start + 1, start + count, total ) ),
 		h( 'button', {
 			type: 'button',
 			className: 'ts-pager__btn',
 			disabled: page >= pages,
 			onClick: () => setPage( page + 1 ),
-		}, 'Next ›' )
+		}, __( 'Next ›', 'loyal-security' ) )
 	);
 }
 
@@ -79,8 +80,8 @@ export function ListSearch( { value, onChange, placeholder, id, name } ) {
 			type: 'search',
 			className: 'ts-listsearch__input',
 			value,
-			placeholder: placeholder || 'Search…',
-			'aria-label': placeholder || 'Search',
+			placeholder: placeholder || __( 'Search…', 'loyal-security' ),
+			'aria-label': placeholder || __( 'Search', 'loyal-security' ),
 			onChange: ( e ) => onChange( e.target.value ),
 		} )
 	);

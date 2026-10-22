@@ -9,29 +9,48 @@
 import { h, useState, useEffect } from '../el.js';
 import { api } from '../api.js';
 import { Card, Button, Toggle, Spinner, InfoTip, Badge, ScrollPanel } from './ui.js';
-import { settingHelp } from '../settings-help.js';
+import { settingHelp, settingLabel } from '../settings-help.js';
 import { useStore } from '../store.js';
+import { useIsAdvancedView } from './ViewMode.js';
+import { __, interpolate } from '../i18n.js';
 
 /** Friendly labels + module ordering. Exported for reuse anywhere else a module id needs to
  * read as a name a human recognizes (e.g. the Hub fleet card's "modules active" list). */
 export const MODULE_LABELS = {
-	firewall: 'Firewall',
-	hardening: 'Hardening',
-	scanner: 'Scanner',
-	integrity: 'Integrity',
-	incident: 'Incident',
-	auth: 'Identity & Access',
-	audit: 'Audit Log',
-	notifications: 'Notifications',
-	backup: 'Backup & Recovery',
-	threatintel: 'Threat Intelligence',
-	traffic: 'Live Traffic',
+	firewall: __( 'Firewall', 'loyal-security' ),
+	hardening: __( 'Hardening', 'loyal-security' ),
+	scanner: __( 'Scanner', 'loyal-security' ),
+	integrity: __( 'Integrity', 'loyal-security' ),
+	incident: __( 'Incident', 'loyal-security' ),
+	auth: __( 'Identity & Access', 'loyal-security' ),
+	audit: __( 'Audit Log', 'loyal-security' ),
+	notifications: __( 'Notifications', 'loyal-security' ),
+	backup: __( 'Backup & Recovery', 'loyal-security' ),
+	threatintel: __( 'Threat Intelligence', 'loyal-security' ),
+	traffic: __( 'Live Traffic', 'loyal-security' ),
+	csp: __( 'Content Security Policy', 'loyal-security' ),
+	telemetry: __( 'Bypass Telemetry', 'loyal-security' ),
 };
 
 /** Settings rendered as a dropdown with fixed choices. */
 const ENUMS = {
 	'firewall.geo_mode': [ 'off', 'allow', 'block' ],
 	'auth.captcha_provider': [ 'none', 'turnstile', 'recaptcha_v3' ],
+	'hardening.author_archives': [ 'allow', 'home', 'page', '404' ],
+};
+
+/** Displayed names of the ENUMS choices; the values themselves are what gets saved. */
+const ENUM_LABELS = {
+	off: __( 'Off', 'loyal-security' ),
+	allow: __( 'Allow only the listed countries', 'loyal-security' ),
+	block: __( 'Block the listed countries', 'loyal-security' ),
+	none: __( 'None', 'loyal-security' ),
+	turnstile: 'Cloudflare Turnstile',
+	recaptcha_v3: 'Google reCAPTCHA v3',
+	allow: __( 'Leave author archives as they are', 'loyal-security' ),
+	home: __( 'Redirect to the home page', 'loyal-security' ),
+	page: __( 'Redirect to the page set below', 'loyal-security' ),
+	'404': __( 'Show "not found"', 'loyal-security' ),
 };
 
 /** Secret fields rendered as password inputs. */
@@ -46,7 +65,9 @@ const READONLY = [ 'channel' ];
  * form so they don't render as "[object Object]" or get clobbered on save. `license_key` is the
  * feed-subscription key, which the separate Pro plugin stores when its licence is activated.
  */
-const HIDDEN = [ 'auto_whitelist_ips', 'feed_versions', 'patch_gap_notified', 'last_sync', 'license_key' ];
+// `retention_days` is the audit module's legacy key, superseded by `log_retention_days` (it is
+// only a fallback when that key is missing, which the defaults rule out); no other module uses it.
+const HIDDEN = [ 'auto_whitelist_ips', 'feed_versions', 'patch_gap_notified', 'last_sync', 'license_key', 'retention_days' ];
 
 /**
  * Read `?highlight=module.key` off the current hash, e.g. `#/settings?highlight=firewall.enabled`
@@ -66,6 +87,7 @@ function highlightFromHash() {
 
 export function SettingsForm() {
 	const store = useStore();
+	const advanced = useIsAdvancedView();
 	const [ all, setAll ] = useState( null );
 	const [ active, setActive ] = useState( null );
 	const [ drafts, setDrafts ] = useState( {} ); // mod -> draft object
@@ -132,7 +154,7 @@ export function SettingsForm() {
 			const saved = await api.post( '/settings/' + mod, drafts[ mod ] );
 			setAll( ( a ) => ( { ...a, [ mod ]: saved } ) );
 			setDraft( mod, { ...saved } );
-			store.toast( 'Settings saved.', 'success' );
+			store.toast( __( 'Settings saved.', 'loyal-security' ), 'success' );
 			window.dispatchEvent( new Event( 'loyalsec:setup-changed' ) );
 		} catch ( e ) {
 			store.toast( e.message, 'error' );
@@ -150,7 +172,7 @@ export function SettingsForm() {
 			const saved = await api.post( '/settings/' + mod, next );
 			setAll( ( a ) => ( { ...a, [ mod ]: saved } ) );
 			setDraft( mod, { ...saved } );
-			store.toast( value ? 'Module enabled.' : 'Module disabled.', 'success' );
+			store.toast( value ? __( 'Module enabled.', 'loyal-security' ) : __( 'Module disabled.', 'loyal-security' ), 'success' );
 			window.dispatchEvent( new Event( 'loyalsec:setup-changed' ) );
 		} catch ( e ) {
 			store.toast( e.message, 'error' );
@@ -164,7 +186,7 @@ export function SettingsForm() {
 		try {
 			const saved = await api.post( '/settings/global', globalDraft );
 			setGlobalDraft( saved );
-			store.toast( 'Settings saved.', 'success' );
+			store.toast( __( 'Settings saved.', 'loyal-security' ), 'success' );
 		} catch ( e ) {
 			store.toast( e.message, 'error' );
 		} finally {
@@ -177,7 +199,7 @@ export function SettingsForm() {
 	}
 
 	const modules = Object.keys( all );
-	const humanize = ( k ) => k.replace( /_/g, ' ' ).replace( /\b\w/g, ( c ) => c.toUpperCase() );
+	const humanize = settingLabel;
 
 	// Cross-module setting finder: match the query against module id/label, the setting key,
 	// its humanized label, and its help text so any setting in the plugin is locatable.
@@ -217,7 +239,7 @@ export function SettingsForm() {
 				name: 'settings_search',
 				type: 'search',
 				value: query,
-				placeholder: 'Search all settings…',
+				placeholder: __( 'Search all settings…', 'loyal-security' ),
 				onChange: ( e ) => setQuery( e.target.value ),
 				style: { width: '100%', padding: '8px 10px 8px 32px', boxSizing: 'border-box' },
 			} ),
@@ -235,12 +257,12 @@ export function SettingsForm() {
 							h( 'span', null, humanize( r.key ) ),
 							h( 'span', { style: { opacity: '0.6', fontSize: '12px' } }, MODULE_LABELS[ r.mod ] || r.mod )
 						) )
-					: h( 'div', { style: { padding: '10px 12px', opacity: '0.7' } }, 'No matching settings.' )
+					: h( 'div', { style: { padding: '10px 12px', opacity: '0.7' } }, __( 'No matching settings.', 'loyal-security' ) )
 			)
 		),
 		// One collapsible <details> per module. The module's `enabled` toggle lives in the
 		// summary so on/off state is visible at a glance without expanding the section.
-		h( ScrollPanel, { maxHeight: '600px' },
+		h( ScrollPanel, { maxHeight: 'none', className: 'ts-scroll-panel--flush' },
 		h( 'div', { className: 'ts-settings-groups' },
 			modules.map( ( mod ) => {
 				const draft = drafts[ mod ] || {};
@@ -259,7 +281,7 @@ export function SettingsForm() {
 						},
 					},
 						h( 'span', { className: 'ts-settings-group__title' }, MODULE_LABELS[ mod ] || mod ),
-						isDirty( mod ) && h( Badge, { tone: 'warning' }, 'Unsaved' ),
+						isDirty( mod ) && h( Badge, { tone: 'warning' }, __( 'Unsaved', 'loyal-security' ) ),
 						hasEnabled && h( 'span', {
 							className: 'ts-settings-group__toggle',
 							// Stop the click from toggling the <details> open/closed state.
@@ -268,7 +290,7 @@ export function SettingsForm() {
 							h( Toggle, {
 								checked: !! draft.enabled,
 								disabled: busy === mod,
-								label: draft.enabled ? 'Enabled' : 'Disabled',
+								label: draft.enabled ? __( 'Enabled', 'loyal-security' ) : __( 'Disabled', 'loyal-security' ),
 								onChange: ( v ) => toggleEnabled( mod, v ),
 							} )
 						)
@@ -280,7 +302,7 @@ export function SettingsForm() {
 							.filter( ( key ) => key !== 'enabled' && ! HIDDEN.includes( key ) )
 							.map( ( key ) => renderField( mod, key, draft[ key ] ) ),
 						active === mod && h( 'div', { className: 'ts-actions-row', style: { marginTop: '12px' } },
-							h( Button, { variant: 'primary', disabled: busy === mod, onClick: () => save( mod ) }, busy === mod ? 'Saving…' : 'Save changes' )
+							h( Button, { variant: 'primary', disabled: busy === mod, onClick: () => save( mod ) }, busy === mod ? __( 'Saving…', 'loyal-security' ) : __( 'Save changes', 'loyal-security' ) )
 						)
 					)
 				);
@@ -294,28 +316,31 @@ export function SettingsForm() {
 		dirtyModules.length > 0 && h( 'div', { className: 'ts-settings-savebar' },
 			dirtyModules.map( ( mod ) => h( 'div', { key: mod, className: 'ts-settings-savebar__row' },
 				h( 'span', { className: 'ts-settings-savebar__label' },
-					'Unsaved changes in ', h( 'strong', null, MODULE_LABELS[ mod ] || mod )
+					interpolate(
+						/* translators: <module /> is the name of a settings section, e.g. Firewall. */
+						__( 'Unsaved changes in <module />', 'loyal-security' ),
+						{ module: h( 'strong', null, MODULE_LABELS[ mod ] || mod ) }
+					)
 				),
-				h( Button, { variant: 'primary', disabled: busy === mod, onClick: () => save( mod ) }, busy === mod ? 'Saving…' : 'Save changes' )
+				h( Button, { variant: 'primary', disabled: busy === mod, onClick: () => save( mod ) }, busy === mod ? __( 'Saving…', 'loyal-security' ) : __( 'Save changes', 'loyal-security' ) )
 			) )
 		),
 
 		h(
 			Card,
 			{
-				title: 'Danger Zone',
+				title: __( 'Danger Zone', 'loyal-security' ),
 				className: 'ts-card--danger',
-				actions: h( Button, { variant: 'primary', disabled: globalBusy, onClick: saveGlobal }, globalBusy ? 'Saving…' : 'Save changes' ),
+				actions: h( Button, { variant: 'primary', disabled: globalBusy, onClick: saveGlobal }, globalBusy ? __( 'Saving…', 'loyal-security' ) : __( 'Save changes', 'loyal-security' ) ),
 			},
 			h( 'p', { className: 'ts-hint', style: { color: '#d63638' } },
-				'These actions affect plugin data globally and may be irreversible.'
+				__( 'These actions affect plugin data globally and may be irreversible.', 'loyal-security' )
 			),
 			h( 'div', { className: 'ts-row' },
 				h( 'div', { className: 'ts-row__label' },
 					h( 'span', { className: 'ts-row__name' },
-						h( 'strong', null, 'Delete All Data On Uninstall' )
-					),
-					h( 'span', null, 'global.delete_on_uninstall' )
+						h( 'strong', null, __( 'Delete All Data On Uninstall', 'loyal-security' ) )
+					)
 				),
 				h( 'div', { className: 'ts-row__control' },
 					h( Toggle, {
@@ -328,25 +353,25 @@ export function SettingsForm() {
 				className: 'ts-hint',
 				style: { color: '#d63638', marginTop: '8px' },
 			},
-				'⚠ When the plugin is deleted, all settings, firewall rules, security logs, scan history, and backups will be permanently erased.'
+				__( '⚠ When the plugin is deleted, all settings, firewall rules, security logs, scan history, and backups will be permanently erased.', 'loyal-security' )
 			)
 		)
 	);
 
 	function renderField( mod, key, value ) {
 		const id = mod + '.' + key;
-		const label = key.replace( /_/g, ' ' ).replace( /\b\w/g, ( c ) => c.toUpperCase() );
+		const label = settingLabel( key );
 		const draft = drafts[ mod ] || {};
 		const update = ( v ) => setDraft( mod, { ...draft, [ key ]: v } );
 
 		let control;
 		if ( READONLY.includes( key ) ) {
-			control = h( 'span', { style: { padding: '4px 8px', background: '#f6f7f7', borderRadius: '4px' } }, String( value ?? '' ) );
+			control = h( 'span', { style: { padding: '4px 8px', background: '#f6f7f7', borderRadius: '4px' } }, 'channel' === key ? ( 'pro' === value ? __( 'Pro', 'loyal-security' ) : __( 'Free', 'loyal-security' ) ) : String( value ?? '' ) );
 		} else if ( typeof value === 'boolean' ) {
 			control = h( Toggle, { checked: value, onChange: ( v ) => update( v ) } );
 		} else if ( ENUMS[ id ] ) {
 			control = h( 'select', { id, name: id, value, onChange: ( e ) => update( e.target.value ) },
-				ENUMS[ id ].map( ( opt ) => h( 'option', { key: opt, value: opt }, opt ) )
+				ENUMS[ id ].map( ( opt ) => h( 'option', { key: opt, value: opt }, ENUM_LABELS[ opt ] || opt ) )
 			);
 		} else if ( typeof value === 'number' ) {
 			control = h( 'input', { id, name: id, type: 'number', value, onChange: ( e ) => update( Number( e.target.value ) ) } );
@@ -372,7 +397,7 @@ export function SettingsForm() {
 					h( 'strong', null, label ),
 					h( InfoTip, { help: settingHelp( mod, key ), label } )
 				),
-				h( 'span', null, id )
+				advanced && h( 'span', null, id )
 			),
 			h( 'div', { className: 'ts-row__control' }, control )
 		);
@@ -405,7 +430,7 @@ function ListField( { value, onCommit, id } ) {
 		id, name: id,
 		rows: 3,
 		value: text,
-		placeholder: 'One per line',
+		placeholder: __( 'One per line', 'loyal-security' ),
 		onFocus: () => setFocused( true ),
 		onChange: ( e ) => setText( e.target.value ),
 		onBlur: commit,

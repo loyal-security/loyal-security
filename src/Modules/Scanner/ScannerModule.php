@@ -48,6 +48,7 @@ class ScannerModule extends AbstractModule {
 	public function register_hooks(): void {
 		add_action( Cron::SCAN, array( $this, 'run_scheduled' ) );
 		add_action( self::CONTINUE_HOOK, array( $this, 'continue_scan' ), 10, 1 );
+		add_action( Cron::PRUNE_LOGS, array( $this, 'prune_stale_lists' ) );
 
 		// Weekly automatic full scan ("Scheduled Scan" setting, on by default).
 		add_action( 'init', array( $this, 'ensure_free_weekly_scan' ) );
@@ -98,15 +99,49 @@ class ScannerModule extends AbstractModule {
 	}
 
 	private function scans_dir(): string {
-		$dir = BanStore::storage_dir() . '/scans';
+		$storage = BanStore::storage_dir();
+		if ( '' === $storage ) {
+			return ''; // Never fall back to a "/scans" path at the filesystem root.
+		}
+		$dir = $storage . '/scans';
 		if ( ! is_dir( $dir ) ) {
 			wp_mkdir_p( $dir );
 		}
 		return $dir;
 	}
 
+	/**
+	 * Delete file lists left behind by scans that never finished (a finished scan deletes its
+	 * own). Runs on the daily prune; a list untouched for a week belongs to no live scan.
+	 */
+	public function prune_stale_lists(): int {
+		$deleted = 0;
+		$dir     = $this->scans_dir();
+		if ( '' === $dir ) {
+			return 0;
+		}
+		$state = new ScanState();
+		foreach ( (array) glob( $dir . '/*.list' ) as $file ) {
+			if ( ! is_string( $file ) || ( time() - (int) @filemtime( $file ) ) <= WEEK_IN_SECONDS ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors
+				continue;
+			}
+			// The list is written once when a scan starts, so its age says nothing about a scan
+			// still making progress: keep it while that scan is running and recently updated.
+			$row = $state->get( basename( $file, '.list' ) );
+			if ( is_array( $row ) && 'running' === ( $row['status'] ?? '' )
+				&& ( time() - (int) strtotime( (string) ( $row['updated_at'] ?? '' ) . ' UTC' ) ) <= WEEK_IN_SECONDS ) {
+				continue;
+			}
+			if ( Filesystem::delete( $file ) ) {
+				++$deleted;
+			}
+		}
+		return $deleted;
+	}
+
 	private function list_file( string $scan_id ): string {
-		return $this->scans_dir() . '/' . preg_replace( '/[^a-z0-9_]/i', '', $scan_id ) . '.list';
+		$dir = $this->scans_dir();
+		return '' === $dir ? '' : $dir . '/' . preg_replace( '/[^a-z0-9_]/i', '', $scan_id ) . '.list';
 	}
 
 	private function findings_table(): string {
@@ -125,7 +160,7 @@ class ScannerModule extends AbstractModule {
 		$walker  = new FileWalker( (array) $this->setting( 'extensions', array( 'php' ) ) );
 
 		$list  = $this->list_file( $scan_id );
-		$fh    = fopen( $list, 'w' ); // phpcs:ignore WordPress.WP.AlternativeFunctions
+		$fh    = '' === $list ? false : fopen( $list, 'w' ); // phpcs:ignore WordPress.WP.AlternativeFunctions
 		$total = 0;
 		if ( $fh ) {
 			foreach ( $walker->roots_for( $type ) as $root ) {
@@ -460,7 +495,9 @@ class ScannerModule extends AbstractModule {
 		// Annotate file-system findings with whether the path still exists.
 		foreach ( $rows as &$row ) {
 			$path = (string) ( $row['path'] ?? '' );
-			$row['file_missing'] = ( '' !== $path && ! $this->is_db_finding_path( $path ) && ! file_exists( $path ) );
+			$rule = (string) ( $row['rule'] ?? '' );
+			// A "core file missing" finding is about the file being absent: never "gone".
+			$row['file_missing'] = ( '' !== $path && 'integrity-core-missing' !== $rule && ! $this->is_db_finding_path( $path ) && ! file_exists( $this->finding_disk_path( $path, $rule ) ) );
 		}
 		unset( $row );
 		return $rows;
@@ -722,6 +759,22 @@ class ScannerModule extends AbstractModule {
 	 */
 	private function is_db_finding_path( string $path ): bool {
 		return DatabaseScanner::is_location( $path );
+	}
+
+	/**
+	 * Where a finding's file is on disk. Malware findings store an absolute path; integrity
+	 * findings store one relative to the plugins folder (`integrity-plugin-*`: `slug/file.php`)
+	 * or to the WordPress root (core). Checking file_exists() on the relative path called every
+	 * integrity finding "missing", and refresh_findings() then resolved them all.
+	 */
+	private function finding_disk_path( string $path, string $rule ): string {
+		if ( path_is_absolute( $path ) ) {
+			return $path;
+		}
+		if ( 0 === strpos( $rule, 'integrity-plugin' ) ) {
+			return trailingslashit( WP_PLUGIN_DIR ) . ltrim( $path, '/\\' );
+		}
+		return \LoyalSecurity\Support\Paths::root() . ltrim( $path, '/\\' );
 	}
 
 	/**

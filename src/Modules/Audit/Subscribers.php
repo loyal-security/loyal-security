@@ -387,7 +387,7 @@ class Subscribers {
 			if ( ! $created ) {
 				$this->logger->log(
 					EventCatalog::CRITICAL_OPTION_CHANGED,
-					array( 'option' => $option, 'preview' => '(secret value not logged)' ),
+					array( 'option' => $option, 'preview' => __( '(secret value not logged)', 'loyal-security' ) ),
 					EventCatalog::SEV_CRITICAL
 				);
 			}
@@ -473,7 +473,8 @@ class Subscribers {
 			EventCatalog::CRITICAL_OPTION_CHANGED,
 			array(
 				'option'  => 'cron',
-				'reason'  => sprintf( 'A scheduled task contained a suspicious pattern (%s).', $hit ),
+				/* translators: %s: the suspicious code pattern found. */
+				'reason'  => sprintf( __( 'A scheduled task contained a suspicious pattern (%s).', 'loyal-security' ), $hit ),
 				'hooks'   => array_slice( array_keys( $hooks ), 0, 20 ),
 				'preview' => substr( serialize( $value ), 0, 200 ), // phpcs:ignore
 			),

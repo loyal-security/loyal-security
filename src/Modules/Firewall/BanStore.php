@@ -316,13 +316,10 @@ class BanStore {
 	}
 
 	/**
-	 * Resolve the private storage directory shared with the prepend.
+	 * Resolve the private storage directory shared with the prepend: the randomly named
+	 * `uploads/loyal-security/data-<key>` folder (see {@see \LoyalSecurity\Support\Storage}).
 	 */
 	public static function storage_dir(): string {
-		$uploads = wp_upload_dir();
-		if ( ! empty( $uploads['error'] ) ) {
-			return '';
-		}
-		return trailingslashit( $uploads['basedir'] ) . 'loyal-security';
+		return \LoyalSecurity\Support\Storage::private_dir();
 	}
 }

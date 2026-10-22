@@ -63,15 +63,15 @@ class WizardController extends AbstractController {
 		$ip = sanitize_text_field( (string) $request->get_param( 'ip' ) );
 
 		if ( ! filter_var( $ip, FILTER_VALIDATE_IP ) ) {
-			return $this->fail( 'Invalid IP address.' );
+			return $this->fail( 'loyalsec_bad_ip', __( 'Invalid IP address.', 'loyal-security' ), 422 );
 		}
 		if ( BanStore::is_proxy_address( $ip ) ) {
-			return $this->fail( __( 'That address belongs to a proxy or CDN in front of your site (such as Cloudflare), so allowing it would let every visitor through. Turn on "Trust Cloudflare" or add the proxy under Trusted proxies so your own address is seen.', 'loyal-security' ) );
+			return $this->fail( 'loyalsec_proxy_ip', __( 'That address belongs to a proxy or CDN in front of your site (such as Cloudflare), so allowing it would let every visitor through. Turn on "Trust Cloudflare" or add the proxy under Trusted proxies so your own address is seen.', 'loyal-security' ), 422 );
 		}
 
 		$firewall = Plugin::instance()->module( 'firewall' );
 		if ( ! $firewall ) {
-			return $this->fail( 'Firewall module unavailable.' );
+			return $this->fail( 'module_unavailable', __( 'Firewall module unavailable.', 'loyal-security' ), 503 );
 		}
 
 		$list = (array) $this->container->make( 'settings' )->get( 'firewall', 'ip_whitelist', array() );

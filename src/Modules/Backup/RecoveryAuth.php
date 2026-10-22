@@ -50,10 +50,12 @@ class RecoveryAuth {
 	}
 
 	/**
-	 * Private, web-denied directory for the state file, inside the plugin's uploads storage.
+	 * Web-denied directory for the state file, in the storage root rather than the private
+	 * data folder: downloaded copies of the recovery tool have this path built in, and the
+	 * state file is PHP that exits without output when requested.
 	 */
 	private function recovery_dir(): string {
-		$storage = \LoyalSecurity\Modules\Firewall\BanStore::storage_dir();
+		$storage = \LoyalSecurity\Support\Storage::root();
 		if ( '' === $storage ) {
 			return '';
 		}
@@ -169,6 +171,24 @@ class RecoveryAuth {
 			$result['otp_secret'] = $otp_secret;
 		}
 		return $result;
+	}
+
+	/**
+	 * Point an enabled recovery state at the current backups folder (after the storage moved,
+	 * see Core\StorageMigration). The token, OTP secret and lockout are kept, so downloaded
+	 * copies of the tool keep working. Returns false only when a needed write failed.
+	 */
+	public function sync_storage_path(): bool {
+		$state = $this->read_state();
+		if ( empty( $state['enabled'] ) ) {
+			return true;
+		}
+		$current = wp_normalize_path( ( new BackupStore() )->dir() );
+		if ( '' === $current || ( $state['storage'] ?? '' ) === $current ) {
+			return true;
+		}
+		$state['storage'] = $current;
+		return $this->write_state( $state );
 	}
 
 	/**
