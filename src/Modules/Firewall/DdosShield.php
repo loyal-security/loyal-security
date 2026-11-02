@@ -36,12 +36,31 @@ class DdosShield {
 			return null;
 		}
 
+		// One burst counter per address, whatever its spelling (the key below is namespaced, so
+		// the rate store cannot canonicalise it itself).
+		$ip     = \LoyalSecurity\Support\Ip::canonical( $ip );
 		$burst  = (int) $this->settings->get( 'firewall', 'ddos_burst', 60 );  // requests…
 		$window = (int) $this->settings->get( 'firewall', 'ddos_window', 10 ); // …per N seconds.
 
 		$result = $this->limiter->hit( 'ddos:' . $ip, $burst, $window );
 		if ( ! empty( $result['exceeded'] ) ) {
 			$ban_secs = (int) $this->settings->get( 'firewall', 'ddos_ban', 900 );
+
+			// Temporary escalating ban: a repeat offender inside the memory window is banned for
+			// base x multiplier^(offences-1), capped. The ban check runs before this shield (step
+			// 1 of inspect_request), so a banned IP never reaches here again until its ban lapses
+			// — the offence counter therefore advances once per ban, not once per request. Mirrors
+			// the Optimized-Mode prepend so both modes escalate identically.
+			if ( $this->settings->get( 'firewall', 'ddos_escalation_enabled', true ) ) {
+				$mult   = max( 1, (int) $this->settings->get( 'firewall', 'ddos_escalation_multiplier', 2 ) );
+				$memory = max( 1, (int) $this->settings->get( 'firewall', 'ddos_escalation_window', WEEK_IN_SECONDS ) );
+				$cap    = max( $ban_secs, (int) $this->settings->get( 'firewall', 'ddos_escalation_cap', DAY_IN_SECONDS ) );
+				$offense = (int) ( $this->limiter->hit( 'ddosesc:' . $ip, PHP_INT_MAX, $memory )['count'] ?? 1 );
+				if ( $offense > 1 ) {
+					$ban_secs = (int) min( $cap, $ban_secs * ( $mult ** min( $offense - 1, 20 ) ) );
+				}
+			}
+
 			$this->bans->add( $ip, __( 'DDoS burst protection', 'loyal-security' ), 'temporary', $ban_secs, 'ddos' );
 			return 'ddos_burst:' . $result['count'];
 		}

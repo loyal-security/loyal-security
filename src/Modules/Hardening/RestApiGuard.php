@@ -86,6 +86,16 @@ class RestApiGuard {
 		if ( is_user_logged_in() ) {
 			return $result;
 		}
+		// Sign-in starts before a user can authenticate. Exempt only the public WebAuthn
+		// challenge, leaving registration/management protected by the API and route checks.
+		// Use the same parsed route as core dispatch so pretty and ?rest_route URLs agree.
+		$route  = $GLOBALS['wp']->query_vars['rest_route'] ?? null;
+		$method = $_SERVER['REQUEST_METHOD'] ?? '';
+		if ( defined( 'REST_REQUEST' ) && REST_REQUEST && is_string( $route )
+			&& '/' . LOYALSEC_REST_NAMESPACE . '/auth/passkey/login-options' === untrailingslashit( $route )
+			&& in_array( $method, array( 'GET', 'HEAD' ), true ) ) {
+			return $result;
+		}
 		if ( $this->public_namespaces && $this->current_route_is_public() ) {
 			return $result;
 		}

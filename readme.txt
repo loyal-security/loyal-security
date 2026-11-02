@@ -4,7 +4,7 @@ Tags: security, firewall, malware scanner, waf, two factor authentication
 Requires at least: 6.6
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 1.5.4
+Stable tag: 1.5.5
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -70,8 +70,8 @@ website, that adds automation and agency tools on top.
 Loyal Security Pro is a separate plugin for people running security across many sites. It is
 not needed for anything listed above. It adds:
 
-* **Hourly threat-intelligence updates** — the same feed, delivered every hour instead of twice
-  a day.
+* **Hourly threat-intelligence updates**, plus extra firewall and malware rules published for
+  Pro sites.
 * **Under Attack Mode** — a one-click emergency shield with automatic expiry.
 * **Faster scheduled scans & auto-quarantine** — daily or twice-daily scans, and infected files
   isolated the moment they are found.
@@ -92,8 +92,9 @@ WordPress's default user agent (which includes the site's URL).
 
 Our own service, used for:
 
-* **Threat-intelligence feed (on by default).** Keeps the firewall rules, malware signatures,
-  virtual patches and the vulnerability (CVE) database up to date. Twice a day, and when you
+* **Threat-intelligence feed (on by default).** Keeps the vulnerability (CVE) database up to
+  date, and delivers new firewall rules, malware signatures and virtual patches whenever we
+  publish them. Twice a day, and when you
   click "Sync now", the plugin requests each dataset and sends: the dataset name, the version
   it already has, the feed channel ("free", or "pro" with the separate Pro plugin), the
   subscription key if Pro stored one, and — for the vulnerability dataset only — the slugs (folder names) of the
@@ -226,8 +227,8 @@ it unlocks nothing in this one.
 
 = Which outside services does the plugin contact? =
 
-By default, three: our threat-intelligence feed (twice a day, to keep the firewall and scanner
-rules current), Have I Been Pwned's Pwned Passwords range API (at login, k-anonymous), and
+By default, three: our threat-intelligence feed (twice a day, to keep the vulnerability database
+current and deliver new firewall and scanner rules whenever we publish them), Have I Been Pwned's Pwned Passwords range API (at login, k-anonymous), and
 WordPress.org's own checksum service (with the weekly file-integrity check, the same service
 WordPress uses for updates). All three can be switched off in Settings. Everything else —
 CAPTCHA, Safe Browsing, bypass reports, the CSP scanner — is off until you enable it or click
@@ -292,6 +293,28 @@ add its address under Firewall → Trusted proxies.
 4. Live Traffic monitor — real-time request feed with user-agent classification.
 
 == Changelog ==
+
+= 1.5.5 =
+* Fix: Two-factor recovery codes now work with current WordPress password hashing.
+* Fix: Custom Login URL handling of redirects and login-related links. On Nginx, see the updated server rules in the plugin.
+* Fix: Passkey sign-in works on sites that require REST API authentication.
+* New: The burst/DDoS shield now works in Optimized Mode, stopping floods before WordPress loads.
+* New: Repeat flooding from the same address is banned for progressively longer, up to a limit you set.
+* New: Burst-shield settings, a "Recommended for your server" suggestion, and a Detection-only test mode.
+* New: Warnings when a flood-protection value is too tight or too loose for your server.
+* New: Optional web-server-level IP blocking for Apache and LiteSpeed, self-tested and rolled back automatically if the site stops answering. Nginx servers get a deny-list include file. Not effective behind a CDN, where the web server only sees the CDN's address.
+* Fix: Improved Optimized Mode stability and activation handling, including right after an update.
+* Fix: Reduced first-request overhead after updating a site in Optimized Mode.
+* Fix: The Setup Wizard recognises OpenResty, Angie and Tengine as nginx-style servers.
+* Fix: Vulnerability findings link to the matching virtual patch whether it is built in or delivered by the feed.
+* Fix: IPv6 addresses are handled consistently in bans and allowlists in both firewall modes, and existing bans are updated automatically.
+* New: Signed file manifests let the integrity scanner verify Loyal Security and Loyal Security Pro files offline.
+* Fix: Integrity checks use the current signed manifest after updates.
+* Fix: The malware scanner ignores the plugin's own repair-backup copies.
+* Fix: Hardening checks on nginx-style servers no longer raise false file-exposure warnings.
+* Fix: Vulnerability information refreshes after each scheduled feed sync.
+* Fix: Settings search scrolls to toggle switches.
+* Fix: Passkey sign-in button spacing.
 
 = 1.5.4 =
 * New: Author archive pages can be sent to your home page, to a page you choose, or made to answer "not found" -- and a name that does not exist gets the same answer as one that does.
@@ -429,6 +452,9 @@ add its address under Firewall → Trusted proxies.
 * Fix: `Tested up to` bumped to the current WordPress release.
 
 == Upgrade Notice ==
+
+= 1.5.5 =
+If you use Custom Login URL on Nginx, re-copy the updated server rules shown in the plugin after updating.
 
 = 1.5.4 =
 Security update, recommended for all users. On Nginx and similar servers the plugin's data folder was reachable over the web and is now moved automatically. Also updates the firewall signatures, hardens forwarded-address handling, and adds author-privacy options.

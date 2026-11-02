@@ -120,11 +120,25 @@ class FirewallModule extends AbstractModule {
 			'bruteforce_escalation_cap'        => DAY_IN_SECONDS,
 			'bruteforce_escalation_window'     => WEEK_IN_SECONDS,
 
-			// DDoS shield.
-			'ddos_enabled'        => true,
-			'ddos_burst'          => 60,
-			'ddos_window'         => 10,
-			'ddos_ban'            => 900,
+			// DDoS burst shield. Burst/window model legitimate per-IP behaviour (a real browser
+			// loads a page with a handful of PHP hits, not dozens a second), so a spike well above
+			// it is a flood. Defaults are spec-aware: DdosCapacity tightens them on low-worker
+			// hosts so the ban fires before the pool collapses, and never loosens them on large
+			// ones (a big machine is not a licence to absorb a flood). Enforced in both modes.
+			'ddos_enabled'                     => true,
+			'ddos_burst'                       => 60,
+			'ddos_window'                      => 10,
+			'ddos_ban'                         => 900,
+			// Temporary escalating ban: a repeat offender inside ddos_escalation_window is banned
+			// for base x multiplier^(offences-1), capped at ddos_escalation_cap.
+			'ddos_escalation_enabled'          => true,
+			'ddos_escalation_multiplier'       => 2,
+			'ddos_escalation_cap'              => DAY_IN_SECONDS,
+			'ddos_escalation_window'           => WEEK_IN_SECONDS,
+			// Also refuse banned addresses at the web server (.htaccess on Apache/LiteSpeed, an
+			// include-ready deny snippet on nginx), so a ban costs no PHP worker at all. Opt-in:
+			// it writes to the site-root .htaccess (with a self-test and automatic revert).
+			'webserver_ban'                    => false,
 
 			// Bots.
 			'block_empty_ua'      => false,
@@ -230,8 +244,19 @@ class FirewallModule extends AbstractModule {
 		// is what this project's actual update workflow depends on.
 		add_action( 'init', array( $this, 'maybe_resync_deployed_kernel' ) );
 
+		// Next self-test of an Optimized Mode deploy that is not confirmed yet (see
+		// PrependInstaller::run_check()).
+		add_action( \LoyalSecurity\Setup\PrependInstaller::VERIFY_HOOK, array( $this, 'run_prepend_check' ) );
+
 		// Rate-file GC piggybacks on the ban GC cron.
 		add_action( \LoyalSecurity\Core\Cron::GC_BANS, array( $this, 'gc' ) );
+
+		// Web-server ban block (opt-in): mirror the active ban list into .htaccess / an nginx
+		// snippet so a banned address is refused before PHP runs. Rebuilt on every ban change and
+		// on a settings save (turning the feature on or off); gc() also rebuilds it to drop expiries.
+		add_action( 'loyalsec_ban_added', array( $this, 'refresh_webserver_bans' ), 20, 0 );
+		add_action( 'loyalsec_ban_removed', array( $this, 'refresh_webserver_bans' ), 20, 0 );
+		add_action( 'update_option_' . LOYALSEC_OPTION_SETTINGS, array( $this, 'refresh_webserver_bans' ), 20, 0 );
 
 		// Auto-whitelist admins on login so they can never lock themselves out.
 		add_action( 'wp_login', array( $this, 'maybe_whitelist_admin_ip' ), 10, 2 );
@@ -438,9 +463,12 @@ class FirewallModule extends AbstractModule {
 		// Drop proxy addresses (Cloudflare edges, configured trusted proxies), including any
 		// added before this check existed: each one carries many visitors' traffic, so an
 		// allowlisted proxy lets all of them skip the firewall whenever the client IP is unresolved.
+		// Entries in the canonical spelling ({@see \LoyalSecurity\Support\Ip::canonical()}), which
+		// both modes compare the visitor's canonicalised address against: an allowlisted
+		// 2001:DB8::1 must cover a visitor seen as 2001:db8::1.
 		$resolver = new IpResolver( $this->settings() );
 		$list     = array_filter(
-			array_unique( array_merge( $manual, $active ) ),
+			array_unique( array_map( array( \LoyalSecurity\Support\Ip::class, 'canonical' ), array_merge( $manual, $active ) ) ),
 			static fn( $ip ) => ! $resolver->is_proxy( (string) $ip )
 		);
 		return array_values( $list );
@@ -578,7 +606,7 @@ class FirewallModule extends AbstractModule {
 
 		// Explicit IP whitelist bypasses all checks, including active bans.
 		$whitelist = $this->effective_ip_whitelist();
-		if ( in_array( $ip, $whitelist, true ) ) {
+		if ( in_array( \LoyalSecurity\Support\Ip::canonical( $ip ), $whitelist, true ) ) {
 			return;
 		}
 
@@ -797,7 +825,7 @@ class FirewallModule extends AbstractModule {
 
 		// Explicit IP whitelist bypasses all checks here too, same as inspect_request_unsafe().
 		$ip = $this->ip->current();
-		if ( in_array( $ip, $this->effective_ip_whitelist(), true ) ) {
+		if ( in_array( \LoyalSecurity\Support\Ip::canonical( $ip ), $this->effective_ip_whitelist(), true ) ) {
 			return;
 		}
 
@@ -1376,6 +1404,17 @@ class FirewallModule extends AbstractModule {
 			// PREPEND_EVENTS_FIRE_HOOK).
 			/** This action is documented in src/Modules/Audit/Logger.php */
 			do_action( 'loyalsec_event_logged', $type, $data, (int) $wpdb->insert_id );
+
+			// A DDoS burst ban the prepend added lives only in bans.json until now; record it in
+			// the authoritative BanStore (DB) so the next DB -> file re-sync preserves it instead
+			// of clobbering it. Detection-only rows (audit_only) never banned, so they are skipped.
+			if ( EventCatalog::WAF_DDOS === $type && empty( $ev['context']['audit_only'] ) ) {
+				$ban_ttl = isset( $ev['context']['ban_ttl'] ) ? (int) $ev['context']['ban_ttl'] : 0;
+				$ban_ip  = isset( $ev['ip'] ) ? (string) $ev['ip'] : '';
+				if ( '' !== $ban_ip && $ban_ttl > 0 ) {
+					$this->bans->add( $ban_ip, __( 'DDoS burst protection', 'loyal-security' ), 'temporary', $ban_ttl, 'ddos' );
+				}
+			}
 		}
 	}
 
@@ -1385,6 +1424,16 @@ class FirewallModule extends AbstractModule {
 		if ( '' !== $dir ) {
 			( new \LoyalSecurity\Waf\FileStore( $dir ) )->gc_bot_verdicts( DAY_IN_SECONDS * max( 1, (int) $this->setting( 'bot_verify_ttl_days', 30 ) ) );
 		}
+		// Expired bans leave the web-server block here (the PHP-layer check already ignores them).
+		$this->refresh_webserver_bans();
+	}
+
+	/**
+	 * Rebuild the opt-in web-server ban block ({@see WebServerBan}) from the active ban list.
+	 * A no-op write when nothing changed; removes the block when the feature is off.
+	 */
+	public function refresh_webserver_bans(): void {
+		( new WebServerBan( $this->settings() ) )->refresh();
 	}
 
 	/* --------------------------- WAF config writer -------------------------- */
@@ -1441,6 +1490,20 @@ class FirewallModule extends AbstractModule {
 				'enabled' => (bool) $s->get( 'firewall', 'rate_limit_enabled', true ),
 				'limit'   => (int) $s->get( 'firewall', 'rate_limit_requests', 240 ),
 				'window'  => (int) $s->get( 'firewall', 'rate_limit_window', 60 ),
+			),
+			// DDoS burst shield (Optimized Mode): short-window volume spike -> temporary,
+			// escalating ban, enforced before WordPress loads. Mirrors Standard Mode's DdosShield
+			// so both modes behave identically. The prepend adds the ban to bans.json immediately;
+			// import_prepend_events() then records it in the BanStore (DB) so it survives re-sync.
+			'ddos'                 => array(
+				'enabled'               => (bool) $s->get( 'firewall', 'ddos_enabled', true ),
+				'burst'                 => (int) $s->get( 'firewall', 'ddos_burst', 60 ),
+				'window'                => (int) $s->get( 'firewall', 'ddos_window', 10 ),
+				'ban'                   => (int) $s->get( 'firewall', 'ddos_ban', 900 ),
+				'escalation_enabled'    => (bool) $s->get( 'firewall', 'ddos_escalation_enabled', true ),
+				'escalation_multiplier' => (int) $s->get( 'firewall', 'ddos_escalation_multiplier', 2 ),
+				'escalation_cap'        => (int) $s->get( 'firewall', 'ddos_escalation_cap', DAY_IN_SECONDS ),
+				'escalation_window'     => (int) $s->get( 'firewall', 'ddos_escalation_window', WEEK_IN_SECONDS ),
 			),
 			// Verified-bot rate tier: the prepend only ever READS a cached verdict (never a live
 			// DNS lookup — see BotVerifier, which runs this site's only lookup, off the request
@@ -1614,7 +1677,16 @@ class FirewallModule extends AbstractModule {
 	public const CONFIG_STALE_OPTION = 'loyalsec_waf_config_stale';
 
 	/** Which LOYALSEC_VERSION the deployed Optimized-Mode bundle was last synced from. */
-	private const WAF_KERNEL_VERSION_OPTION = 'loyalsec_waf_kernel_version';
+	public const WAF_KERNEL_VERSION_OPTION = 'loyalsec_waf_kernel_version';
+
+	/** Lock row held while one request resyncs the bundle (see maybe_resync_deployed_kernel()). */
+	private const RESYNC_LOCK_OPTION = 'loyalsec_waf_resync_lock';
+
+	/** Seconds after which a resync lock counts as abandoned: well past a deploy's 10 s self-test. */
+	private const RESYNC_LOCK_TTL = 120;
+
+	/** When to retry a resync whose bundle could not be written: version, attempts, next_at. */
+	private const RESYNC_RETRY_OPTION = 'loyalsec_waf_resync_retry';
 
 	/**
 	 * Absolute path to the deployed `waf-config.php` — inside the relocated bundle
@@ -1701,19 +1773,90 @@ class FirewallModule extends AbstractModule {
 		if ( get_option( self::WAF_KERNEL_VERSION_OPTION, '' ) === LOYALSEC_VERSION ) {
 			return;
 		}
-
-		$bundler = new \LoyalSecurity\Setup\WafKernelBundler();
-		if ( ! $bundler->sync() ) {
-			return; // Leave the version option unset so this retries next request.
+		// The deploy below self-tests with a request to this site, which boots WordPress, sees
+		// the same mismatch and would deploy (and self-test) again, nesting until the first
+		// self-test timed out. The request that started the resync finishes it.
+		if ( \LoyalSecurity\Setup\PrependInstaller::is_selftest_request() ) {
+			return;
 		}
-		$this->write_waf_config();
+		// A bundle that could not be written is retried with a growing delay, not on every request.
+		$retry = get_option( self::RESYNC_RETRY_OPTION, array() );
+		$retry = ( is_array( $retry ) && LOYALSEC_VERSION === ( $retry['version'] ?? '' ) ) ? $retry : array();
+		if ( time() < (int) ( $retry['next_at'] ?? 0 ) ) {
+			return;
+		}
+		// One resync at a time: the first requests after an update arrive together.
+		$lock = $this->acquire_resync_lock();
+		if ( '' === $lock ) {
+			return;
+		}
 
-		// Redeploy the auto_prepend_file directive unconditionally — idempotent (PrependInstaller
-		// strips and re-adds its own marked block) and the only way to guarantee an install whose
-		// directive still points at an old/removed in-plugin path gets migrated, with the existing
-		// self-test + auto-rollback as a safety net against a bad redeploy.
-		( new \LoyalSecurity\Setup\PrependInstaller( new \LoyalSecurity\Setup\ServerProbe() ) )->deploy();
+		try {
+			// Another request may have finished the resync after this one read the option.
+			if ( LOYALSEC_VERSION === \LoyalSecurity\Support\Storage::read_option_uncached( self::WAF_KERNEL_VERSION_OPTION ) ) {
+				return;
+			}
 
-		update_option( self::WAF_KERNEL_VERSION_OPTION, LOYALSEC_VERSION, false );
+			$bundler = new \LoyalSecurity\Setup\WafKernelBundler();
+			if ( ! $bundler->sync() ) {
+				$attempts = (int) ( $retry['attempts'] ?? 0 ) + 1;
+				update_option(
+					self::RESYNC_RETRY_OPTION,
+					array(
+						'version'  => LOYALSEC_VERSION,
+						'attempts' => $attempts,
+						'next_at'  => time() + min( HOUR_IN_SECONDS, MINUTE_IN_SECONDS * ( 2 ** min( 6, $attempts - 1 ) ) ),
+					),
+					false
+				);
+				return;
+			}
+
+			// Recorded before the deploy, so nothing that runs while it self-tests starts another.
+			update_option( self::WAF_KERNEL_VERSION_OPTION, LOYALSEC_VERSION, false );
+			delete_option( self::RESYNC_RETRY_OPTION );
+			$this->write_waf_config();
+
+			// Redeploy the auto_prepend_file directive unconditionally — idempotent (PrependInstaller
+			// strips and re-adds its own marked block) and the only way to guarantee an install whose
+			// directive still points at an old/removed in-plugin path gets migrated, with the
+			// self-test as a safety net against a bad redeploy. Only a server error rolls it back
+			// here; a self-test this (possibly busy) request cannot complete, or a .user.ini still
+			// cached by PHP, leaves the deploy pending for a later check instead of quietly
+			// switching an upgraded site back to Standard Mode.
+			( new \LoyalSecurity\Setup\PrependInstaller( new \LoyalSecurity\Setup\ServerProbe() ) )->deploy();
+		} finally {
+			\LoyalSecurity\Support\Storage::delete_option_if( self::RESYNC_LOCK_OPTION, $lock );
+		}
+	}
+
+	/**
+	 * Take the resync lock: an options row created only if absent, holding "<time>|<token>".
+	 * A lock older than RESYNC_LOCK_TTL belongs to a request that died before releasing it and
+	 * is taken over with a compare-and-set, so only one request can take it.
+	 *
+	 * @return string The lock value to release it with, or '' when another request holds it.
+	 */
+	private function acquire_resync_lock(): string {
+		$value   = time() . '|' . wp_generate_password( 12, false );
+		$created = \LoyalSecurity\Support\Storage::insert_option_if_absent( self::RESYNC_LOCK_OPTION, $value, false );
+		if ( true === $created ) {
+			return $value;
+		}
+		if ( null === $created ) {
+			return '';
+		}
+		$held = \LoyalSecurity\Support\Storage::read_option_uncached( self::RESYNC_LOCK_OPTION );
+		if ( null === $held || time() - (int) $held < self::RESYNC_LOCK_TTL ) {
+			return '';
+		}
+		return \LoyalSecurity\Support\Storage::swap_option( self::RESYNC_LOCK_OPTION, $held, $value ) ? $value : '';
+	}
+
+	/**
+	 * WP-Cron: self-test an Optimized Mode deploy that is waiting for its verdict.
+	 */
+	public function run_prepend_check(): void {
+		( new \LoyalSecurity\Setup\PrependInstaller( new \LoyalSecurity\Setup\ServerProbe() ) )->run_check();
 	}
 }

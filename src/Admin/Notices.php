@@ -26,12 +26,14 @@ class Notices {
 	public function register_hooks(): void {
 		add_action( 'admin_notices', array( $this, 'setup_notice' ) );
 		add_action( 'admin_notices', array( $this, 'autorollback_notice' ) );
+		add_action( 'admin_notices', array( $this, 'waf_activation_notice' ) );
 		add_action( 'admin_notices', array( $this, 'waf_config_stale_notice' ) );
 		add_action( 'admin_notices', array( $this, 'proxy_misconfig_notice' ) );
 		add_action( 'admin_notices', array( $this, 'feed_stale_notice' ) );
 		add_action( 'admin_notices', array( $this, 'backup_budget_notice' ) );
 		add_action( 'admin_init', array( $this, 'maybe_dismiss_backup_budget' ) );
 		add_action( 'admin_init', array( $this, 'maybe_dismiss_autorollback' ) );
+		add_action( 'admin_init', array( $this, 'maybe_dismiss_waf_activation' ) );
 		add_action( 'admin_init', array( $this, 'maybe_dismiss_feed_stale' ) );
 		add_action( 'admin_init', array( $this, 'maybe_dismiss_setup' ) );
 		add_action( 'admin_init', array( $this, 'maybe_redirect_after_activation' ) );
@@ -346,6 +348,66 @@ class Notices {
 		}
 		check_admin_referer( 'loyalsec_dismiss_rollback' );
 		delete_option( \LoyalSecurity\Modules\Incident\RepairGuard::NOTICE_OPTION );
+	}
+
+	/**
+	 * Tell the admin when Optimized Mode was switched off because its self-test showed a
+	 * problem, or could not be confirmed at all (see PrependInstaller::run_check()). A deploy
+	 * still activating is confirmed here first, from this real request, once PHP's settings
+	 * cache has expired; while it is activating the Setup Wizard and Firewall screens say so.
+	 */
+	public function waf_activation_notice(): void {
+		if ( ! \LoyalSecurity\Core\Capabilities::can_manage() ) {
+			return;
+		}
+		if ( \LoyalSecurity\Setup\PrependInstaller::confirm_from_request() ) {
+			return;
+		}
+		$info  = \LoyalSecurity\Setup\PrependInstaller::activation_status();
+		$state = (string) ( $info['state'] ?? '' );
+		if ( 'failed' !== $state && 'unverified' !== $state ) {
+			return;
+		}
+
+		$failed  = ( 'failed' === $state );
+		$dismiss = wp_nonce_url( add_query_arg( 'loyalsec_dismiss_waf_activation', '1' ), 'loyalsec_dismiss_waf_activation' );
+
+		printf(
+			'<div class="notice notice-%1$s"><p><strong>%2$s</strong> %3$s</p><p><code>%4$s</code></p><p><a href="%5$s" class="button button-secondary">%6$s</a> <a href="%7$s" class="button-link">%8$s</a></p></div>',
+			$failed ? 'error' : 'warning',
+			esc_html(
+				$failed
+					? __( 'Loyal Security: Optimized Mode was switched off.', 'loyal-security' )
+					: __( 'Loyal Security: Optimized Mode could not be confirmed.', 'loyal-security' )
+			),
+			esc_html(
+				$failed
+					? __( 'Its self-test showed a problem, so the site was returned to Standard Mode automatically. Standard Mode still inspects every request once WordPress starts. You can try again from the Setup Wizard.', 'loyal-security' )
+					: __( 'The site did not answer the self-test, often because the server was busy or does not allow requests to itself. Optimized Mode stays on, and Standard Mode inspects any request it misses. Open the Setup Wizard and click Verify to check again.', 'loyal-security' )
+			),
+			esc_html( (string) ( $info['reason'] ?? '' ) ),
+			esc_url( admin_url( 'admin.php?page=loyal-security#/wizard' ) ),
+			esc_html__( 'Open Setup Wizard', 'loyal-security' ),
+			esc_url( $dismiss ),
+			esc_html__( 'Dismiss', 'loyal-security' )
+		);
+	}
+
+	/**
+	 * Clear the Optimized Mode activation notice when the admin dismisses it.
+	 */
+	public function maybe_dismiss_waf_activation(): void {
+		if ( empty( $_GET['loyalsec_dismiss_waf_activation'] ) ) {
+			return;
+		}
+		if ( ! \LoyalSecurity\Core\Capabilities::can_manage() ) {
+			return;
+		}
+		check_admin_referer( 'loyalsec_dismiss_waf_activation' );
+		$state = (string) ( \LoyalSecurity\Setup\PrependInstaller::activation_status()['state'] ?? '' );
+		if ( 'failed' === $state || 'unverified' === $state ) {
+			delete_option( \LoyalSecurity\Setup\PrependInstaller::STATUS_OPTION );
+		}
 	}
 
 	/**

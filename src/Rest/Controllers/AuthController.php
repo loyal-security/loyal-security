@@ -554,7 +554,7 @@ class AuthController extends AbstractController {
 			return $this->fail( 'loyalsec_banned', __( 'Access from your IP address has been temporarily blocked due to suspicious activity.', 'loyal-security' ), 403 );
 		}
 		try {
-			return $this->ok( ( new WebAuthnCeremony() )->begin_login() );
+			return $this->ok_no_store( ( new WebAuthnCeremony() )->begin_login() );
 		} catch ( \Throwable $e ) {
 			return $this->fail( 'loyalsec_passkey_unsupported', __( 'Passkey login is not available on this server.', 'loyal-security' ), 500 );
 		}

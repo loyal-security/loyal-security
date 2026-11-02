@@ -19,6 +19,12 @@ use LoyalSecurity\Support\Http;
  * already outside the one trust source most integrity tooling relies on. Each unverifiable
  * plugin instead falls back to the same custom {@see Baseline} drift-detection themes use — an
  * operator-initiated snapshot, then drift-from-that-snapshot on every later run.
+ *
+ * A vendor that signs its own builds can do better than a local snapshot: the release carries
+ * its own signed file list, which {@see ManifestChecksums} verifies. Loyal Security Pro ships
+ * one. That reference is authoritative from the moment of install rather than from whenever an
+ * operator remembered to snapshot, and it cannot fall behind the files it describes, because it
+ * travels with them.
  */
 class PluginChecksums {
 
@@ -47,7 +53,15 @@ class PluginChecksums {
 	/**
 	 * Verify every active/installed plugin.
 	 *
-	 * @return array{verified:int,unverifiable:array<int,array{slug:string,has_baseline:bool,modified:string[],added:string[],deleted:string[]}>,modified:array<int,array{slug:string,file:string}>}
+	 * Three sources, in order of authority: WordPress.org's published checksums, then the signed
+	 * manifest a release ships inside itself ({@see ManifestChecksums}), then the local
+	 * {@see Baseline}. The first is unavailable for a plugin WordPress.org does not host; the
+	 * second only exists for a vendor that signs its builds; the baseline always applies, and
+	 * stays on as an independent second opinion even when a manifest verified cleanly — it is
+	 * the one reference that does not live in the plugin folder, so it is the only one an
+	 * attacker who can write files cannot also rewrite.
+	 *
+	 * @return array{verified:int,unverifiable:array<int,array{slug:string,has_baseline:bool,modified:string[],added:string[],deleted:string[]}>,modified:array<int,array{slug:string,file:string}>,manifest:array<int,array<string,mixed>>}
 	 */
 	public function verify_all(): array {
 		if ( ! function_exists( 'get_plugins' ) ) {
@@ -57,6 +71,7 @@ class PluginChecksums {
 		$verified      = 0;
 		$unverifiable  = array();
 		$modified      = array();
+		$manifests     = array();
 
 		foreach ( get_plugins() as $file => $data ) {
 			$slug    = dirname( $file );
@@ -68,7 +83,12 @@ class PluginChecksums {
 
 			$result = $this->verify_plugin( $slug, $version );
 			if ( null === $result ) {
-				$unverifiable[] = $this->baseline_diff( $file );
+				$manifest = ( new ManifestChecksums() )->verify_plugin( $slug, $version );
+				if ( null !== $manifest ) {
+					$manifests[] = $manifest;
+					$this->heal_baseline( $file, $manifest );
+				}
+				$unverifiable[] = $this->baseline_diff( $file, $manifest );
 				continue;
 			}
 			$verified++;
@@ -81,7 +101,39 @@ class PluginChecksums {
 			'verified'     => $verified,
 			'unverifiable' => $unverifiable,
 			'modified'     => $modified,
+			'manifest'     => $manifests,
 		);
+	}
+
+	/**
+	 * Re-take a stale baseline once the signed manifest has proved the folder is a clean
+	 * official release.
+	 *
+	 * This is what stops a legitimate update from reading as tampering forever. The baseline is
+	 * refreshed by `upgrader_process_complete` when WordPress performs the update, but a plugin
+	 * deployed any other way — a direct file copy, a restored backup, a staging sync — fires no
+	 * such hook, and from then on every file that release changed is reported as drift on every
+	 * scan. A signature-verified manifest naming this exact version is positive proof the files
+	 * are the vendor's, which is a sounder reason to re-baseline than a hook that only says
+	 * "WordPress did this".
+	 *
+	 * Deliberately narrow: only when the signature verifies, only when the manifest names this
+	 * installed version, and only when nothing is modified, added or missing. A folder that is
+	 * provably the official release has nothing worth preserving in an older snapshot; anything
+	 * less than provably clean keeps its existing baseline, so a real change still has an
+	 * untouched reference to be caught against.
+	 *
+	 * @param string                    $file     Plugin file, e.g. "my-plugin/my-plugin.php".
+	 * @param array<string, mixed>|null $manifest Result from {@see ManifestChecksums::verify_plugin()}.
+	 */
+	private function heal_baseline( string $file, ?array $manifest ): void {
+		if ( null === $manifest || empty( $manifest['trusted'] ) ) {
+			return;
+		}
+		if ( ! empty( $manifest['modified'] ) || ! empty( $manifest['added'] ) || ! empty( $manifest['missing'] ) ) {
+			return;
+		}
+		$this->refresh_baseline( $file );
 	}
 
 	/**
@@ -143,14 +195,40 @@ class PluginChecksums {
 	}
 
 	/**
+	 * Diff a plugin against its local baseline, discounting whatever the signed release vouches
+	 * for.
+	 *
+	 * When a trusted manifest says a file's current content is exactly what the vendor shipped,
+	 * a difference from an older snapshot is the record of a legitimate update, not a finding —
+	 * reporting it would train the operator to dismiss this alert, which is worse than silence.
+	 * Files the manifest does not cover keep their baseline result untouched, so the snapshot
+	 * still carries the weight for anything the release does not account for.
+	 *
+	 * @param string                    $file     Plugin file, e.g. "my-plugin/my-plugin.php".
+	 * @param array<string, mixed>|null $manifest Result from {@see ManifestChecksums::verify_plugin()}.
 	 * @return array{slug:string,has_baseline:bool,modified:string[],added:string[],deleted:string[]}
 	 */
-	private function baseline_diff( string $file ): array {
+	private function baseline_diff( string $file, ?array $manifest = null ): array {
 		[ $source, $root, $is_dir ] = $this->baseline_target( $file );
 		$diff         = $is_dir
 			? $this->baseline->diff( $source, $root )
 			: $this->baseline->diff_files( $source, $root, array( basename( $file ) ) );
 		$diff['slug'] = dirname( $file ) === '.' ? basename( $file ) : dirname( $file );
+
+		if ( null !== $manifest && ! empty( $manifest['trusted'] ) && ! empty( $manifest['official'] ) ) {
+			$official = $manifest['official'];
+			foreach ( array( 'modified', 'added' ) as $bucket ) {
+				$diff[ $bucket ] = array_values(
+					array_filter(
+						$diff[ $bucket ],
+						static function ( $rel ) use ( $official ) {
+							return ! isset( $official[ $rel ] );
+						}
+					)
+				);
+			}
+		}
+
 		return $diff;
 	}
 

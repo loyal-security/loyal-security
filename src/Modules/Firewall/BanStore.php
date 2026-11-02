@@ -35,7 +35,7 @@ class BanStore {
 	 * @return bool False when the address is invalid or is a proxy in front of the site.
 	 */
 	public function add( string $ip, string $reason = '', string $type = 'temporary', ?int $ttl = null, string $source = 'manual', string $cidr = '' ): bool {
-		$ban = compact( 'ip', 'reason', 'type', 'ttl', 'source', 'cidr' );
+		$ban = self::canonical_ban( compact( 'ip', 'reason', 'type', 'ttl', 'source', 'cidr' ) );
 		if ( ! $this->write_row( $ban ) ) {
 			return false;
 		}
@@ -57,13 +57,15 @@ class BanStore {
 			if ( ! is_array( $ban ) ) {
 				continue;
 			}
-			$ban = array(
-				'ip'     => (string) ( $ban['ip'] ?? '' ),
-				'reason' => (string) ( $ban['reason'] ?? '' ),
-				'type'   => (string) ( $ban['type'] ?? 'temporary' ),
-				'ttl'    => isset( $ban['ttl'] ) ? (int) $ban['ttl'] : null,
-				'source' => (string) ( $ban['source'] ?? 'manual' ),
-				'cidr'   => (string) ( $ban['cidr'] ?? '' ),
+			$ban = self::canonical_ban(
+				array(
+					'ip'     => (string) ( $ban['ip'] ?? '' ),
+					'reason' => (string) ( $ban['reason'] ?? '' ),
+					'type'   => (string) ( $ban['type'] ?? 'temporary' ),
+					'ttl'    => isset( $ban['ttl'] ) ? (int) $ban['ttl'] : null,
+					'source' => (string) ( $ban['source'] ?? 'manual' ),
+					'cidr'   => (string) ( $ban['cidr'] ?? '' ),
+				)
 			);
 			if ( $this->write_row( $ban ) ) {
 				$written[] = $ban;
@@ -107,6 +109,21 @@ class BanStore {
 			}
 		}
 		return false;
+	}
+
+	/**
+	 * The ban with its address (and range) in the one spelling it is stored and looked up by
+	 * ({@see Ip::canonical()}): IPv6 compressed and lower case, IPv4-mapped as IPv4. The `ip`
+	 * column of a range ban holds either the range's base address (manual bans) or the whole
+	 * range (reputation feeds); each keeps its shape, only re-spelled.
+	 *
+	 * @param array<string, mixed> $ban ip, reason, type, ttl, source, cidr.
+	 * @return array<string, mixed>
+	 */
+	private static function canonical_ban( array $ban ): array {
+		$ban['ip']   = Ip::canonical_cidr( (string) $ban['ip'] );
+		$ban['cidr'] = Ip::canonical_cidr( (string) $ban['cidr'] );
+		return $ban;
 	}
 
 	/**
@@ -197,12 +214,22 @@ class BanStore {
 	}
 
 	/**
-	 * Remove a ban by IP.
+	 * Remove a ban by IP, in any spelling of the address.
 	 */
 	public function remove( string $ip ): bool {
 		global $wpdb;
+		$ip      = Ip::canonical_cidr( $ip );
 		$deleted = $wpdb->delete( $this->table(), array( 'ip' => $ip ) ); // phpcs:ignore WordPress.DB
 		$this->sync_to_file();
+		if ( $deleted ) {
+			/**
+			 * Fires after a ban is removed. Used by integrations that mirror the ban list elsewhere
+			 * (the web-server ban block, Cloudflare sync).
+			 *
+			 * @param string $ip Unbanned address.
+			 */
+			do_action( 'loyalsec_ban_removed', $ip );
+		}
 		return (bool) $deleted;
 	}
 
@@ -218,6 +245,10 @@ class BanStore {
 		global $wpdb;
 		$deleted = $wpdb->delete( $this->table(), array( 'source' => $source ) ); // phpcs:ignore WordPress.DB
 		$this->sync_to_file();
+		if ( $deleted ) {
+			/** This action is documented in src/Modules/Firewall/BanStore.php */
+			do_action( 'loyalsec_ban_removed', '' );
+		}
 		return (int) $deleted;
 	}
 
@@ -234,16 +265,17 @@ class BanStore {
 	}
 
 	/**
-	 * Is an IP currently banned?
+	 * Is an IP currently banned? Any spelling of the address matches.
 	 */
 	public function is_banned( string $ip ): bool {
 		global $wpdb;
+		$ip  = Ip::canonical( $ip );
 		$row = $wpdb->get_row( // phpcs:ignore WordPress.DB
 			$wpdb->prepare( "SELECT type, expires_at FROM %i WHERE ip = %s", $this->table(), $ip ),
 			ARRAY_A
 		);
 		if ( $row ) {
-			// NULL expiry is treated as permanent regardless of type — this matches the
+			// NULL expiry is treated as permanent regardless of type â€” this matches the
 			// prepend exactly (sync_to_file() maps it to expiry 0, which FileStore::is_banned()
 			// reads as permanent), so both modes agree.
 			if ( 'permanent' === $row['type'] || null === $row['expires_at'] ) {
@@ -254,7 +286,7 @@ class BanStore {
 			}
 			// An EXPIRED exact match must not short-circuit the range check below: the IP can
 			// still sit inside a permanently banned CIDR block (a lapsed 1-hour ban on one
-			// address was un-banning it from its whole banned /24 — while the prepend's
+			// address was un-banning it from its whole banned /24 â€” while the prepend's
 			// FileStore, which does fall through to ranges, kept blocking it: mode drift).
 		}
 
@@ -306,12 +338,126 @@ class BanStore {
 			if ( 'permanent' !== $row['type'] && ! empty( $row['expires_at'] ) ) {
 				$expiry = (int) strtotime( $row['expires_at'] . ' UTC' );
 			}
-			$ips[ $row['ip'] ] = $expiry;
+			// Keyed by the canonical spelling the prepend looks up; should two rows still spell
+			// one address differently, the stronger ban wins (0 = permanent).
+			$key = Ip::canonical( (string) $row['ip'] );
+			if ( isset( $ips[ $key ] ) && ( 0 === $ips[ $key ] || ( 0 !== $expiry && $ips[ $key ] >= $expiry ) ) ) {
+				continue;
+			}
+			$ips[ $key ] = $expiry;
 		}
 
 		$dir = self::storage_dir();
 		if ( $dir ) {
 			( new FileStore( $dir ) )->write_bans( $ips, $ranges );
+		}
+	}
+
+	/**
+	 * One-time upgrade (LOYALSEC_DB_VERSION 1.4.0, run by {@see \LoyalSecurity\Core\Installer}):
+	 * rewrite stored addresses into their canonical spelling, so bans saved before lookups were
+	 * canonicalised still match. Then refresh the prepend's ban file, whose keys must use the same
+	 * spelling â€” on `init` when called earlier, because the private storage folder is only
+	 * settled after the storage migration (init priority 0).
+	 */
+	public static function upgrade_stored_ips(): bool {
+		$store   = new self();
+		$changed = $store->canonicalise_stored();
+		if ( false === $changed ) {
+			return false;
+		}
+		if ( 0 === $changed ) {
+			return true;
+		}
+		if ( did_action( 'init' ) ) {
+			$store->sync_to_file();
+		} else {
+			add_action( 'init', array( $store, 'sync_to_file' ), 5 );
+		}
+		return true;
+	}
+
+	/**
+	 * Rewrite every stored ban into the canonical spelling of its address. Rows that turn out to
+	 * be the same address are merged into one: the strongest ban is kept (permanent, else the
+	 * latest expiry, then a range over a single address, then the oldest row) and the others are
+	 * deleted BEFORE it is renamed, so the unique `ip` key is never hit. Idempotent: a second run
+	 * finds nothing to change. The rewrite is atomic: any failed read or write rolls back,
+	 * and the caller leaves the old database version in place so the next request can retry.
+	 *
+	 * @return int|false Rows updated or deleted, or false when the rewrite did not commit.
+	 */
+	public function canonicalise_stored(): int|false {
+		global $wpdb;
+		$quiet     = $wpdb->suppress_errors( true );
+		$started   = false;
+		$committed = false;
+		try {
+			// A non-transactional table cannot safely undo duplicate deletion on a later
+			// rename failure. Refuse the rewrite instead of claiming rollback protection.
+			$engine = $wpdb->get_var( $wpdb->prepare( 'SELECT ENGINE FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = %s', $this->table() ) ); // phpcs:ignore WordPress.DB
+			if ( 'innodb' !== strtolower( (string) $engine ) || false === $wpdb->query( 'START TRANSACTION' ) ) { // phpcs:ignore WordPress.DB
+				return false;
+			}
+			$started = true;
+			$rows = $wpdb->get_results( // phpcs:ignore WordPress.DB
+				$wpdb->prepare( "SELECT id, ip, cidr, type, expires_at FROM %i ORDER BY id ASC FOR UPDATE", $this->table() ),
+				ARRAY_A
+			);
+			if ( ! is_array( $rows ) || '' !== $wpdb->last_error ) {
+				return false;
+			}
+			$groups = array();
+			foreach ( (array) $rows as $row ) {
+				$groups[ Ip::canonical_cidr( (string) $row['ip'] ) ][] = $row;
+			}
+
+			$strength = static function ( array $row ): string {
+				// Sorts as text: 'z' (permanent, or no expiry, which is_banned() also reads as
+				// permanent) above any 'Y-m-d H:i:s' expiry.
+				return ( 'permanent' === $row['type'] || null === $row['expires_at'] ) ? 'z' : (string) $row['expires_at'];
+			};
+
+			$changed = 0;
+			foreach ( $groups as $canonical => $group ) {
+				$canonical = (string) $canonical;
+				if ( 1 === count( $group ) && $canonical === $group[0]['ip']
+					&& ( empty( $group[0]['cidr'] ) || Ip::canonical_cidr( (string) $group[0]['cidr'] ) === $group[0]['cidr'] ) ) {
+					continue;
+				}
+				usort(
+					$group,
+					static function ( $a, $b ) use ( $strength ) {
+						return array( $strength( $b ), ! empty( $b['cidr'] ), -(int) $b['id'] ) <=> array( $strength( $a ), ! empty( $a['cidr'] ), -(int) $a['id'] );
+					}
+				);
+				$keep = array_shift( $group );
+				foreach ( $group as $dup ) {
+					$deleted = $wpdb->delete( $this->table(), array( 'id' => (int) $dup['id'] ) ); // phpcs:ignore WordPress.DB
+					if ( false === $deleted ) {
+						return false;
+					}
+					$changed += $deleted;
+				}
+				$cidr = empty( $keep['cidr'] ) ? $keep['cidr'] : Ip::canonical_cidr( (string) $keep['cidr'] );
+				if ( $canonical !== $keep['ip'] || $cidr !== $keep['cidr'] ) {
+					$updated = $wpdb->update( $this->table(), array( 'ip' => $canonical, 'cidr' => $cidr ), array( 'id' => (int) $keep['id'] ) ); // phpcs:ignore WordPress.DB
+					if ( false === $updated ) {
+						return false;
+					}
+					$changed += $updated;
+				}
+			}
+			if ( false === $wpdb->query( 'COMMIT' ) ) { // phpcs:ignore WordPress.DB
+				return false;
+			}
+			$committed = true;
+			return $changed;
+		} finally {
+			if ( $started && ! $committed ) {
+				$wpdb->query( 'ROLLBACK' ); // phpcs:ignore WordPress.DB
+			}
+			$wpdb->suppress_errors( $quiet );
 		}
 	}
 

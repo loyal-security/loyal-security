@@ -37,13 +37,24 @@ class ServerInfo {
 	 * @param string|null $software Override for SERVER_SOFTWARE (tests).
 	 */
 	public static function is_nginx_family( ?string $software = null ): bool {
+		return '' !== self::nginx_product( $software );
+	}
+
+	/**
+	 * Which member of the Nginx family is running ('nginx', 'openresty', 'angie' or 'tengine'),
+	 * or an empty string when the server is not in the family. Lets a screen show the real
+	 * product name while every decision still goes through is_nginx_family().
+	 *
+	 * @param string|null $software Override for SERVER_SOFTWARE (tests).
+	 */
+	public static function nginx_product( ?string $software = null ): string {
 		$software = self::software( $software );
 		foreach ( self::NGINX_FAMILY as $needle ) {
 			if ( false !== strpos( $software, $needle ) ) {
-				return true;
+				return $needle;
 			}
 		}
-		return false;
+		return '';
 	}
 
 	/**

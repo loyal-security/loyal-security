@@ -201,6 +201,27 @@ class LoginUrlInstaller {
 				),
 			);
 		}
+		// A correct custom location alone is insufficient: the ordinary PHP/proxy locations
+		// must replace client-supplied original-URI headers too. Test the path signal even
+		// before the guard is enabled, when the original login form is still accessible.
+		$token = wp_generate_password( 32, false );
+		set_transient( LoginUrlGuard::PROBE_TRANSIENT, $token, 2 * MINUTE_IN_SECONDS );
+		$negative = wp_remote_get(
+			add_query_arg( LoginUrlGuard::PROBE_ARG, $token, trailingslashit( site_url( '/' ) ) . 'wp-login.php' ),
+			array(
+				'timeout' => 8, 'sslverify' => \LoyalSecurity\Support\Http::local_sslverify(), 'redirection' => 0,
+				'headers' => array( self::ORIGINAL_URI_HEADER => (string) wp_parse_url( home_url( '/' . $slug ), PHP_URL_PATH ) ),
+			)
+		);
+		delete_transient( LoginUrlGuard::PROBE_TRANSIENT );
+		$negative_path = is_wp_error( $negative ) ? '' : wp_remote_retrieve_header( $negative, 'x-loyalsec-login-path' );
+		$negative_path = is_array( $negative_path ) ? (string) reset( $negative_path ) : (string) $negative_path;
+		if ( '' === $negative_path || strtolower( trim( $slug, '/' ) ) === $negative_path ) {
+			return array(
+				'ok'      => false,
+				'message' => __( 'The server did not reject a forged original-address header on wp-login.php. In every public Nginx proxy or PHP location, overwrite X-LoyalSec-Original-Uri with the real request URI, then reload Nginx and try again. Adding it only in the custom-login location is not sufficient.', 'loyal-security' ),
+			);
+		}
 		return array( 'ok' => true, 'message' => __( 'Verified.', 'loyal-security' ) );
 	}
 
@@ -213,8 +234,10 @@ class LoginUrlInstaller {
 	 * the time PHP sees REQUEST_URI, which breaks LoginUrlGuard's slug-vs-direct-hit check —
 	 * it would 404 legitimate requests through the slug exactly like it 404s a direct hit on
 	 * /wp-login.php. The header line below carries the original path across that gap;
-	 * LoginUrlGuard::request_path() prefers it when present. Harmless to include even on a
-	 * simple single-block vhost where it isn't strictly needed.
+	 * LoginUrlGuard::request_path() prefers it on Nginx. Every other public proxy/FastCGI
+	 * location MUST overwrite the same header with its real request URI too, so a visitor
+	 * cannot forge the custom path. Server-level inheritance is insufficient when locations
+	 * already define their own proxy_set_header/fastcgi_param directives.
 	 *
 	 * Kept for the save-failure response; returns the complete rules in the variant that
 	 * best fits this server ({@see self::nginx_rules()}).
@@ -289,6 +312,12 @@ class LoginUrlInstaller {
 			'#    ' . $loc . ' returns 404; the plugin tests it first and will not switch on.',
 			'# Keep the ' . self::ORIGINAL_URI_HEADER . ' line exactly as written: the plugin reads it',
 			'# to tell this address apart from a direct hit on wp-login.php.',
+			'# SECURITY: in EVERY OTHER public proxy/PHP location, overwrite this header too.',
+			'# Add the matching line below INSIDE each existing location (not just server { }):',
+			'#   proxy_set_header X-LoyalSec-Original-Uri $request_uri;  # proxy_pass locations',
+			'#   fastcgi_param HTTP_X_LOYALSEC_ORIGINAL_URI $request_uri;  # direct PHP-FPM locations',
+			'# Never forward a client-supplied value. Limit internal backend ports to loopback.',
+			'# The plugin verifies that a forged header cannot open the original login path.',
 		);
 
 		if ( 'fastcgi' === $variant ) {

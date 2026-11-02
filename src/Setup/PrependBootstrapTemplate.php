@@ -218,7 +218,10 @@ if ( ! function_exists( 'loyalsec_waf_block' ) ) {
 		// including active bans — that is the anti-lockout contract of auto_whitelist_admins —
 		// so mirror it exactly here; otherwise an admin caught by a rate-limit ban stays locked
 		// out precisely in the mode where the ban is enforced before WordPress can lift it.
-		if ( ! $ip_unresolved && in_array( $req->ip, array_map( 'strval', (array) ( $config['ip_whitelist'] ?? array() ) ), true ) ) {
+		// The baked list is in canonical spelling (FirewallModule::effective_ip_whitelist()), so the
+		// visitor's address is compared in that spelling too. Ip.php is deployed with this file by
+		// WafKernelBundler::sync(), so the two always come from the same plugin version.
+		if ( ! $ip_unresolved && in_array( \LoyalSecurity\Support\Ip::canonical( $req->ip ), array_map( 'strval', (array) ( $config['ip_whitelist'] ?? array() ) ), true ) ) {
 			return;
 		}
 
@@ -346,7 +349,45 @@ if ( ! function_exists( 'loyalsec_waf_block' ) ) {
 			}
 		}
 
-		// 2) Rate limiting.
+		// 2) DDoS burst shield — a volume spike far above any legitimate per-IP behaviour within a
+		// very short window (distinct from the steady-state rate limit below) earns a temporary,
+		// escalating ban. The ban is the point: once set, every further request from the address
+		// takes the ban fast-path at step 1 (a shared read, no per-IP lock or per-request log
+		// write), which is what actually sheds a flood from a low-worker host — the 429-only rate
+		// limit never does, since each 429 still costs a PHP worker. Runs before the rate limit so
+		// a flood is banned as fast as possible. The pre-WordPress mirror of Standard Mode's
+		// {@see \LoyalSecurity\Modules\Firewall\DdosShield}; honours detection-only (log, no ban).
+		if ( ! $ip_unresolved && ! $loyalsec_own_server && ! empty( $config['ddos']['enabled'] ) ) {
+			$ddos_burst  = (int) ( $config['ddos']['burst'] ?? 60 );
+			$ddos_window = (int) ( $config['ddos']['window'] ?? 10 );
+			$ddos_hit    = $store->hit_burst( $req->ip, $ddos_burst, $ddos_window );
+			if ( ! empty( $ddos_hit['exceeded'] ) ) {
+				$ddos_ban = (int) ( $config['ddos']['ban'] ?? 900 );
+				$ddos_ctx = array( 'reason' => 'ddos_burst', 'count' => $ddos_hit['count'], 'burst' => $ddos_burst, 'window' => $ddos_window );
+				if ( ! empty( $config['detection_only'] ) ) {
+					$ddos_ctx['audit_only'] = true;
+					( new \LoyalSecurity\Waf\Logger( $storage ) )->record( 'waf.ddos', $req, $ddos_ctx );
+				} else {
+					// Escalating ban length for a repeat offender inside the memory window
+					// (base x multiplier^(offences-1), capped). Only counted when actually banning.
+					if ( ! empty( $config['ddos']['escalation_enabled'] ) ) {
+						$ddos_mult   = max( 1, (int) ( $config['ddos']['escalation_multiplier'] ?? 2 ) );
+						$ddos_memory = max( 1, (int) ( $config['ddos']['escalation_window'] ?? 604800 ) );
+						$ddos_cap    = max( $ddos_ban, (int) ( $config['ddos']['escalation_cap'] ?? 86400 ) );
+						$ddos_count  = $store->record_ddos_offense( $req->ip, $ddos_memory );
+						if ( $ddos_count > 1 ) {
+							$ddos_ban = (int) min( $ddos_cap, $ddos_ban * ( $ddos_mult ** min( $ddos_count - 1, 20 ) ) );
+						}
+					}
+					$ddos_ctx['ban_ttl'] = $ddos_ban;
+					$store->add_ban( $req->ip, $ddos_ban );
+					loyalsec_waf_block( $req, $storage, 'waf.ddos', $ddos_ctx, (int) ( $config['block_status'] ?? 403 ) );
+					return;
+				}
+			}
+		}
+
+		// 3) Rate limiting.
 		if ( ! $ip_unresolved && ! $loyalsec_own_server && ! empty( $config['rate_limit']['enabled'] ) ) {
 			if ( null !== $loyalsec_bot_rate ) {
 				$limit  = (int) $loyalsec_bot_rate['requests'];

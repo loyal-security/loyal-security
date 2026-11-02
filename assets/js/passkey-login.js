@@ -102,7 +102,10 @@
 		setMessage( __( 'Requesting your passkey…', 'loyal-security' ), false );
 
 		try {
-			var optRes = await window.fetch( restBase + '/auth/passkey/login-options' );
+			// Bypass an older challenge already retained by a browser/CDN. This is a cache
+			// key only; the server generates the single-use authentication challenge itself.
+			var requestKey = Date.now().toString( 36 ) + '-' + Math.random().toString( 36 ).slice( 2 );
+			var optRes = await window.fetch( restBase + '/auth/passkey/login-options?request=' + requestKey, { cache: 'no-store' } );
 			var optResult = unwrapRest( await optRes.json(), optRes.ok );
 			if ( ! optResult.ok ) {
 				throw new Error( optResult.message || __( 'Could not start passkey sign-in.', 'loyal-security' ) );

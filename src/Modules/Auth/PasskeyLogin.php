@@ -162,7 +162,7 @@ class PasskeyLogin {
 			'loyalsec-passkey-login',
 			LOYALSEC_URL . 'assets/js/passkey-login.js',
 			array( 'wp-i18n' ),
-			defined( 'LOYALSEC_VERSION' ) ? LOYALSEC_VERSION : false,
+			defined( 'LOYALSEC_VERSION' ) ? LOYALSEC_VERSION . '.' . filemtime( LOYALSEC_PATH . 'assets/js/passkey-login.js' ) : false,
 			true
 		);
 		wp_set_script_translations( 'loyalsec-passkey-login', 'loyal-security', LOYALSEC_PATH . 'languages' );

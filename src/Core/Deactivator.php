@@ -53,6 +53,13 @@ class Deactivator {
 		} catch ( \Throwable $e ) { // phpcs:ignore Generic.CodeAnalysis.EmptyStatement
 		}
 
+		// Web-server ban block: never leave addresses refused by Apache/nginx once the plugin that
+		// manages (and expires) them is gone.
+		try {
+			( new \LoyalSecurity\Modules\Firewall\WebServerBan( new \LoyalSecurity\Core\Settings() ) )->clear();
+		} catch ( \Throwable $e ) { // phpcs:ignore Generic.CodeAnalysis.EmptyStatement
+		}
+
 		flush_rewrite_rules();
 	}
 }

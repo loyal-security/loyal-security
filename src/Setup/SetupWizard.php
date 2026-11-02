@@ -34,9 +34,14 @@ class SetupWizard {
 	public function status(): array {
 		$info       = $this->probe->detect();
 		$kernel_dir = trailingslashit( ( new WafKernelBundler() )->deploy_dir() );
+		PrependInstaller::confirm_from_request();
 		return array(
 			'server'          => $info,
 			'mode'            => get_option( 'loyalsec_waf_mode', 'standard' ),
+			// Whether the prepend ran on this very request (the admin's browser, not a loopback),
+			// and the state of an activation still waiting for, or that failed, its self-test.
+			'live'            => defined( 'LOYALSEC_WAF_PREPEND' ),
+			'activation'      => PrependInstaller::activation_status(),
 			'prepend_exists'  => is_file( $kernel_dir . 'loyalsec-waf.php' ),
 			'config_exists'   => is_file( $kernel_dir . 'waf-config.php' ),
 			'setup_complete'  => (bool) get_option( 'loyalsec_setup_complete', false ),
@@ -52,18 +57,22 @@ class SetupWizard {
 	 * @return array<string, mixed>
 	 */
 	public function deploy_optimized(): array {
-		( new WafKernelBundler() )->sync();
+		// The bundle is now this version's: record it before the deploy, as the resync on `init`
+		// does, so neither the deploy's own self-test nor the next visitor redeploys it.
+		if ( ( new WafKernelBundler() )->sync() ) {
+			update_option( FirewallModule::WAF_KERNEL_VERSION_OPTION, LOYALSEC_VERSION, false );
+		}
 		$this->write_config();
 		return $this->installer->deploy();
 	}
 
 	/**
-	 * Verify Optimized Mode is live.
+	 * Verify Optimized Mode is live (and settle a pending activation — see run_check()).
 	 *
 	 * @return array<string, mixed>
 	 */
 	public function verify(): array {
-		return $this->installer->verify();
+		return $this->installer->run_check();
 	}
 
 	/**

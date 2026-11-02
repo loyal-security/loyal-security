@@ -29,7 +29,10 @@ class ExposureScanner {
 	/** Bump when the meaning of a stored finding changes so older results are re-scanned. */
 	// Bumped to 4 in 1.5.4 when check_dotfiles() was added, so a stored result from before it
 	// existed is re-scanned rather than shown as a complete report that is missing a check.
-	private const CACHE_SCHEMA = 4;
+	// Bumped to 5 when check_readme_license() started live-probing on a server that ignores
+	// .htaccess instead of assuming reachable: an older cached "unverified, assume exposed"
+	// result for readme_license is stale and would otherwise sit there until the next manual scan.
+	private const CACHE_SCHEMA = 5;
 
 	/** Backup/secret file patterns checked in the web root (non-recursive). */
 	private const BACKUP_PATTERNS = array(
@@ -206,11 +209,12 @@ class ExposureScanner {
 		$readme  = is_file( \LoyalSecurity\Support\Paths::root() . 'readme.html' );
 		$license = is_file( \LoyalSecurity\Support\Paths::root() . 'license.txt' );
 		$applied = ( new ServerRules() )->is_applied();
+		$title   = __( 'Version disclosure via readme.html / license.txt', 'loyal-security' );
 
 		if ( ! $readme && ! $license ) {
 			return array(
 				'id'       => 'readme_license',
-				'title'    => __( 'Version disclosure via readme.html / license.txt', 'loyal-security' ),
+				'title'    => $title,
 				'severity' => EventCatalog::SEV_WARNING,
 				'status'   => 'protected',
 				'detail'   => __( 'readme.html and license.txt were not found.', 'loyal-security' ),
@@ -221,7 +225,7 @@ class ExposureScanner {
 		if ( $applied ) {
 			return array(
 				'id'       => 'readme_license',
-				'title'    => __( 'Version disclosure via readme.html / license.txt', 'loyal-security' ),
+				'title'    => $title,
 				'severity' => EventCatalog::SEV_WARNING,
 				'status'   => 'protected',
 				'detail'   => __( 'Server rules are applied and block direct access to these files.', 'loyal-security' ),
@@ -229,11 +233,50 @@ class ExposureScanner {
 			);
 		}
 
+		// On Apache (.htaccess honoured) "not applied" alone is proof enough — the file is
+		// reachable, no ambiguity, no probe needed. On a server that ignores .htaccess the plugin
+		// has never been able to apply a rule here, so "not applied" says nothing either way;
+		// check with a live request instead of assuming reachable, the same way check_dotfiles()
+		// already does for this exact scenario.
+		if ( ServerRules::htaccess_honoured() ) {
+			return $this->server_rule_item(
+				'readme_license',
+				$title,
+				EventCatalog::SEV_WARNING,
+				__( 'readme.html/license.txt are present and directly reachable, revealing the exact WordPress version to attackers.', 'loyal-security' )
+			);
+		}
+
+		$reachable = array();
+		foreach ( array(
+			'readme.html'  => $readme,
+			'license.txt'  => $license,
+		) as $rel => $exists ) {
+			if ( $exists && true === $this->probe_reachable( $rel ) ) {
+				$reachable[] = $rel;
+			}
+		}
+
+		if ( empty( $reachable ) ) {
+			return array(
+				'id'       => 'readme_license',
+				'title'    => $title,
+				'severity' => EventCatalog::SEV_WARNING,
+				'status'   => 'protected',
+				'detail'   => __( 'readme.html/license.txt exist, but a live request confirmed they are not publicly reachable — already blocked by something outside this plugin.', 'loyal-security' ),
+				'fix'      => null,
+			);
+		}
+
 		return $this->server_rule_item(
 			'readme_license',
-			__( 'Version disclosure via readme.html / license.txt', 'loyal-security' ),
+			$title,
 			EventCatalog::SEV_WARNING,
-			__( 'readme.html/license.txt are present and directly reachable, revealing the exact WordPress version to attackers.', 'loyal-security' )
+			sprintf(
+				/* translators: %s: comma-separated list of confirmed-reachable file names */
+				__( '%s confirmed publicly reachable, revealing the exact WordPress version to attackers.', 'loyal-security' ),
+				implode( ', ', $reachable )
+			)
 		);
 	}
 

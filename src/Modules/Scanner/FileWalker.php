@@ -49,7 +49,11 @@ class FileWalker {
 	/**
 	 * Absolute folders this plugin writes itself and never needs scanning: the generated
 	 * firewall bundle (a copy of the plugin's own rules), the signed threat-feed rules (they
-	 * are detection patterns, so they match themselves), backups and quarantined files.
+	 * are detection patterns, so they match themselves), backups, quarantined files, and repair
+	 * snapshots. Every one of these is a byte-for-byte copy of a file scanned at its real, live
+	 * path — never a write surface of its own — and the containing storage dir is already
+	 * deny-all hardened ({@see \LoyalSecurity\Support\Storage::harden()}), so skipping them here
+	 * hides nothing that is reachable or that wasn't already caught at the original path.
 	 *
 	 * @return string[] Normalized paths without a trailing slash.
 	 */
@@ -65,6 +69,7 @@ class FileWalker {
 			$data    = untrailingslashit( wp_normalize_path( $data ) );
 			$skips[] = $data . '/backups';
 			$skips[] = $data . '/quarantine';
+			$skips[] = $data . '/repair-backups';
 		}
 		return $skips;
 	}

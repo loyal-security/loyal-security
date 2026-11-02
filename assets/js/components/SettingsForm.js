@@ -288,6 +288,7 @@ export function SettingsForm() {
 							onClick: ( e ) => e.stopPropagation(),
 						},
 							h( Toggle, {
+								id: mod + '.enabled',
 								checked: !! draft.enabled,
 								disabled: busy === mod,
 								label: draft.enabled ? __( 'Enabled', 'loyal-security' ) : __( 'Disabled', 'loyal-security' ),
@@ -368,7 +369,7 @@ export function SettingsForm() {
 		if ( READONLY.includes( key ) ) {
 			control = h( 'span', { style: { padding: '4px 8px', background: '#f6f7f7', borderRadius: '4px' } }, 'channel' === key ? ( 'pro' === value ? __( 'Pro', 'loyal-security' ) : __( 'Free', 'loyal-security' ) ) : String( value ?? '' ) );
 		} else if ( typeof value === 'boolean' ) {
-			control = h( Toggle, { checked: value, onChange: ( v ) => update( v ) } );
+			control = h( Toggle, { id, name: id, checked: value, onChange: ( v ) => update( v ) } );
 		} else if ( ENUMS[ id ] ) {
 			control = h( 'select', { id, name: id, value, onChange: ( e ) => update( e.target.value ) },
 				ENUMS[ id ].map( ( opt ) => h( 'option', { key: opt, value: opt }, ENUM_LABELS[ opt ] || opt ) )

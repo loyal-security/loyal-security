@@ -18,21 +18,20 @@ use LoyalSecurity\Modules\Audit\Logger;
  * there is no double-bootstrap trick here — this class only decides, once wp-login.php is
  * already executing, whether the request arrived via the intended slug (let it run) or hit
  * the original /wp-login.php path directly (404 it, unless the request is one of the
- * actions that must keep working regardless of the slug: logout links, emailed
- * password-reset links, and the post-logout/check-email landing screens, none of which are
- * brute-forceable and none of which are generated through the `login_url` filter this class
- * also provides).
+ * actions that must keep working regardless of the slug: validated password-reset/logout
+ * links and the public post-password/privacy-confirmation handlers). Credential and
+ * confirmation screens use the custom route.
  */
 class LoginUrlGuard {
 
 	/**
-	 * Actions (and query-only states) that must always work on the literal /wp-login.php path,
+	 * Actions whose core-generated links retain the literal /wp-login.php path,
 	 * because WordPress core generates them via site_url()/network_site_url() directly rather
 	 * than through the wp_login_url() function this class filters.
 	 *
 	 * @var string[]
 	 */
-	private const ALLOWED_ACTIONS = array( 'logout', 'rp', 'resetpass', 'postpass', 'confirmaction', 'interim-login', 'register' );
+	private const ALLOWED_ACTIONS = array( 'logout', 'rp', 'resetpass', 'postpass', 'confirmaction' );
 
 	/** Query arg + transient for LoginUrlInstaller::verify()'s "what path did the guard see" probe. */
 	public const PROBE_ARG       = 'loyalsec_lu_probe';
@@ -60,12 +59,16 @@ class LoginUrlGuard {
 		add_filter( 'login_url', array( $this, 'rewrite_login_url' ), 10, 3 );
 		add_filter( 'site_url', array( $this, 'rewrite_login_post_url' ), 10, 3 );
 		add_filter( 'network_site_url', array( $this, 'rewrite_login_post_url' ), 10, 3 );
-		add_action( 'init', array( $this, 'intercept' ), 0 );
+		add_filter( 'wp_redirect', array( $this, 'rewrite_login_redirect' ) );
+		// Core otherwise advertises wp_login_url() to anonymous /login and /login.php probes.
+		remove_action( 'template_redirect', 'wp_redirect_admin_locations', 1000 );
+		// The Customizer can call auth_redirect() during setup_theme, before init.
+		add_action( 'setup_theme', array( $this, 'intercept' ), -1 );
 	}
 
 	/**
-	 * Point every core-generated plain login link (including auth_redirect()'s redirect of a
-	 * logged-out wp-admin visitor) at the custom slug.
+	 * Point core-generated plain login links at the custom slug. Anonymous wp-admin page
+	 * requests are rejected by intercept() before core can disclose it through auth_redirect().
 	 *
 	 * @param string $login_url    Generated login URL.
 	 * @param string $redirect     Redirect-to target, if any.
@@ -116,6 +119,24 @@ class LoginUrlGuard {
 		return '' === $query ? $target : $target . '?' . $query;
 	}
 
+	/** Keep core's relative registration/lost-password confirmation redirects on the custom route. */
+	public function rewrite_login_redirect( $location ) {
+		if ( $this->request_path() !== $this->slug ) {
+			return $location;
+		}
+		$parts = wp_parse_url( $location );
+		$site = wp_parse_url( site_url( '/' ) );
+		$site_path = rtrim( (string) ( $site['path'] ?? '' ), '/' ) . '/wp-login.php';
+		if ( ! is_array( $parts ) || ! isset( $parts['path'] ) || ! in_array( $parts['path'], array( 'wp-login.php', $site_path ), true ) ) {
+			return $location;
+		}
+		if ( isset( $parts['host'] ) && ( ! isset( $site['host'] ) || strtolower( $parts['host'] ) !== strtolower( $site['host'] ) ) ) {
+			return $location;
+		}
+		$query = isset( $parts['query'] ) ? '?' . $parts['query'] : '';
+		return $this->rewrite_login_post_url( $location, 'wp-login.php' . $query, 'login' );
+	}
+
 	/**
 	 * Gate direct requests to wp-login.php. Requests that arrived via the Apache rewrite from
 	 * `/<slug>` carry the original path in REQUEST_URI (Apache rewrites the served script, not
@@ -135,6 +156,20 @@ class LoginUrlGuard {
 		}
 
 		$script = isset( $_SERVER['SCRIPT_FILENAME'] ) ? basename( sanitize_text_field( wp_unslash( (string) $_SERVER['SCRIPT_FILENAME'] ) ) ) : '';
+		// Core's admin.php calls auth_redirect() after boot. Letting it reach that point
+		// reveals the slug in the Location header, even though wp-login.php itself is hidden.
+		// These two public dispatchers intentionally support unauthenticated actions and do
+		// not run admin.php's authentication redirect. Do not exempt arbitrary AJAX requests
+		// or action parameters: neither makes an admin page safe to expose.
+		if ( is_admin() && ! in_array( $script, array( 'admin-ajax.php', 'admin-post.php' ), true ) ) {
+			// Match auth_redirect()'s cookie check, rather than is_user_logged_in(): a valid
+			// front-end logged_in cookie alone cannot authenticate an admin request. Otherwise
+			// an expired/missing admin cookie would still trigger the revealing redirect.
+			$scheme = apply_filters( 'auth_redirect_scheme', '' );
+			if ( ! wp_validate_auth_cookie( '', $scheme ) ) {
+				$this->block_request( 'admin' );
+			}
+		}
 		if ( 'wp-login.php' !== $script ) {
 			return;
 		}
@@ -143,15 +178,50 @@ class LoginUrlGuard {
 			return; // Arrived via the intended rewrite — let wp-login.php run normally.
 		}
 
-		$action = isset( $_REQUEST['action'] ) ? sanitize_key( wp_unslash( $_REQUEST['action'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- read-only routing decision on wp-login.php (core's own login form carries no nonce).
-		// phpcs:ignore WordPress.Security.NonceVerification
-		if ( in_array( $action, self::ALLOWED_ACTIONS, true ) || isset( $_GET['loggedout'] ) || isset( $_GET['checkemail'] ) ) {
+		// Match core's routing exactly: normalizing POSTPASS to postpass here would allow a
+		// request that core treats as its default login form. Core also overrides the action
+		// when key/checkemail is present, regardless of an otherwise allowed action value.
+		$action = isset( $_REQUEST['action'] ) && is_string( $_REQUEST['action'] ) ? $_REQUEST['action'] : ''; // phpcs:ignore WordPress.Security.NonceVerification.Recommended,WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- only exact fixed action strings below are allowed.
+		if ( isset( $_GET['key'] ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended
+			$action = 'resetpass';
+		}
+		if ( isset( $_GET['checkemail'] ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended
+			$action = 'checkemail';
+		}
+		if ( in_array( $action, array( 'postpass', 'confirmaction' ), true ) ) {
+			return;
+		}
+		if ( 'logout' === $action && is_user_logged_in() && isset( $_REQUEST['_wpnonce'] ) && is_string( $_REQUEST['_wpnonce'] ) && wp_verify_nonce( wp_unslash( $_REQUEST['_wpnonce'] ), 'log-out' ) ) {
+			return;
+		}
+		if ( in_array( $action, array( 'rp', 'resetpass' ), true ) && $this->valid_reset_request() ) {
 			return;
 		}
 
+		$this->block_request( sanitize_key( $action ) ?: 'login' );
+	}
+
+	/** Only a real emailed key or its core reset cookie may open the legacy reset handler. */
+	private function valid_reset_request(): bool {
+		$login = '';
+		$key   = '';
+		// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- the reset key authenticates this request.
+		if ( isset( $_GET['key'], $_GET['login'] ) && is_string( $_GET['key'] ) && is_string( $_GET['login'] ) ) {
+			$key   = wp_unslash( $_GET['key'] ); // phpcs:ignore WordPress.Security.NonceVerification.Recommended
+			$login = wp_unslash( $_GET['login'] ); // phpcs:ignore WordPress.Security.NonceVerification.Recommended
+		} elseif ( isset( $_COOKIE[ 'wp-resetpass-' . COOKIEHASH ] ) && is_string( $_COOKIE[ 'wp-resetpass-' . COOKIEHASH ] ) ) {
+			$parts = explode( ':', wp_unslash( $_COOKIE[ 'wp-resetpass-' . COOKIEHASH ] ), 2 );
+			$login = $parts[0];
+			$key   = $parts[1] ?? '';
+		}
+		return '' !== $key && '' !== $login && ! is_wp_error( check_password_reset_key( $key, $login ) );
+	}
+
+	/** Reject a public probe without redirecting to, or otherwise disclosing, the slug. */
+	private function block_request( string $action ): void {
 		$this->logger->log(
 			EventCatalog::LOGIN_URL_PROBE_BLOCKED,
-			array( 'ip' => \LoyalSecurity\Modules\Firewall\IpResolver::request_ip(), 'action' => $action ?: 'login' ), // phpcs:ignore WordPress.Security.NonceVerification
+			array( 'ip' => \LoyalSecurity\Modules\Firewall\IpResolver::request_ip(), 'action' => $action ),
 			EventCatalog::SEV_WARNING
 		);
 
@@ -184,7 +254,8 @@ class LoginUrlGuard {
 	 * but the requester's own path, and only to a request carrying a fresh admin-issued token.
 	 */
 	public static function register_probe(): void {
-		add_action( 'login_init', array( self::class, 'answer_probe' ), 0 );
+		// Answer before the guard can 404 the negative (spoofed-header) verification request.
+		add_action( 'setup_theme', array( self::class, 'answer_probe' ), -2 );
 	}
 
 	/**
@@ -213,7 +284,10 @@ class LoginUrlGuard {
 		// alone isn't trustworthy on every Nginx vhost topology. Absent on Apache (and on Nginx
 		// vhosts that haven't added the header from nginx_snippet()), where REQUEST_URI is
 		// already correct. The header name must match LoginUrlInstaller::ORIGINAL_URI_HEADER.
-		$raw = isset( $_SERVER['HTTP_X_LOYALSEC_ORIGINAL_URI'] )
+		// Apache preserves REQUEST_URI through its rewrite and must never trust a client
+		// header. Nginx requires the vhost to overwrite this header in EVERY public proxy/
+		// FastCGI location; verify() checks that spoofing it cannot impersonate the slug.
+		$raw = LoginUrlInstaller::is_nginx() && isset( $_SERVER['HTTP_X_LOYALSEC_ORIGINAL_URI'] )
 			? sanitize_text_field( wp_unslash( (string) $_SERVER['HTTP_X_LOYALSEC_ORIGINAL_URI'] ) )
 			: ( isset( $_SERVER['REQUEST_URI'] ) ? sanitize_text_field( wp_unslash( (string) $_SERVER['REQUEST_URI'] ) ) : '' );
 		$uri = (string) strtok( $raw, '?' );

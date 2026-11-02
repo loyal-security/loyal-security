@@ -14,7 +14,9 @@ use LoyalSecurity\Modules\Firewall\BanStore;
 use LoyalSecurity\Modules\Firewall\CompetitorImporter;
 use LoyalSecurity\Modules\Firewall\CustomBotRules;
 use LoyalSecurity\Modules\Firewall\CustomVirtualPatches;
+use LoyalSecurity\Modules\Firewall\DdosCapacity;
 use LoyalSecurity\Modules\Firewall\FirewallModule;
+use LoyalSecurity\Modules\Firewall\WebServerBan;
 use LoyalSecurity\Waf\BotSignatures;
 use LoyalSecurity\Modules\Audit\Logger;
 use LoyalSecurity\Modules\Audit\EventCatalog;
@@ -193,6 +195,26 @@ class FirewallController extends AbstractController {
 				'permission_callback' => array( $this, 'permission_check' ),
 			)
 		);
+		// Spec-aware DDoS burst-shield recommendation for this server, plus warnings about the
+		// values currently saved. Drives the "Recommended for your server" hint in the UI.
+		register_rest_route(
+			$ns,
+			'/firewall/ddos-advice',
+			array(
+				'methods'             => 'GET',
+				'callback'            => array( $this, 'ddos_advice' ),
+				'permission_callback' => array( $this, 'permission_check' ),
+			)
+		);
+		register_rest_route(
+			$ns,
+			'/firewall/ddos-apply-recommended',
+			array(
+				'methods'             => 'POST',
+				'callback'            => array( $this, 'ddos_apply_recommended' ),
+				'permission_callback' => array( $this, 'permission_check' ),
+			)
+		);
 	}
 
 	/**
@@ -208,6 +230,59 @@ class FirewallController extends AbstractController {
 	 */
 	public function import_run( WP_REST_Request $request ) {
 		return $this->ok( array( 'results' => ( new CompetitorImporter() )->import() ) );
+	}
+
+	/**
+	 * Spec-aware DDoS burst-shield advice: what the plugin recommends for this server (derived
+	 * from detected capacity) and any warnings about the values currently saved. The UI shows the
+	 * recommendation beside the fields and an "Apply recommended" action; it never changes a
+	 * setting on its own.
+	 */
+	public function ddos_advice( WP_REST_Request $request ) { // phpcs:ignore Generic.CodeAnalysis.UnusedFunctionParameter
+		$capacity  = new DdosCapacity();
+		$s         = $this->settings();
+		$burst     = (int) $s->get( 'firewall', 'ddos_burst', 60 );
+		$window    = (int) $s->get( 'firewall', 'ddos_window', 10 );
+		$ban       = (int) $s->get( 'firewall', 'ddos_ban', 900 );
+
+		return $this->ok(
+			array(
+				'recommended' => $capacity->recommend(),
+				'current'     => array(
+					'enabled' => (bool) $s->get( 'firewall', 'ddos_enabled', true ),
+					'burst'   => $burst,
+					'window'  => $window,
+					'ban'     => $ban,
+				),
+				'warnings'    => $capacity->assess( $burst, $window, $ban ),
+				// Web-server ban layer: which mode applies here, how many addresses are pushed, the
+				// nginx snippet path, and whether a proxy/CDN in front makes the layer ineffective.
+				'webserver'   => ( new WebServerBan( $s ) )->status(),
+			)
+		);
+	}
+
+	/**
+	 * Apply the spec-aware burst-shield recommendation to the firewall settings (a safe merge —
+	 * only the DDoS keys change). Used by the "Apply recommended" action in the dashboard and the
+	 * Setup Wizard, so the owner never has to work out the numbers themselves.
+	 */
+	public function ddos_apply_recommended( WP_REST_Request $request ) { // phpcs:ignore Generic.CodeAnalysis.UnusedFunctionParameter
+		$rec = ( new DdosCapacity() )->recommend();
+		$this->settings()->update_module(
+			'firewall',
+			array(
+				'ddos_enabled'               => true,
+				'ddos_burst'                 => (int) $rec['burst'],
+				'ddos_window'                => (int) $rec['window'],
+				'ddos_ban'                   => (int) $rec['ban'],
+				'ddos_escalation_enabled'    => (bool) $rec['escalation_enabled'],
+				'ddos_escalation_multiplier' => (int) $rec['escalation_multiplier'],
+				'ddos_escalation_cap'        => (int) $rec['escalation_cap'],
+				'ddos_escalation_window'     => (int) $rec['escalation_window'],
+			)
+		);
+		return $this->ddos_advice( $request );
 	}
 
 	/**
@@ -246,10 +321,13 @@ class FirewallController extends AbstractController {
 			if ( ! Ip::is_valid( (string) $subnet ) || ! ctype_digit( (string) $bits ) || (int) $bits < 0 || (int) $bits > $max ) {
 				return $this->fail( 'loyalsec_bad_ip', __( 'Invalid IP address or CIDR range.', 'loyal-security' ), 422 );
 			}
-			$cidr = $subnet . '/' . (int) $bits;
-			$ip   = (string) $subnet;
+			$cidr = Ip::canonical_cidr( $subnet . '/' . (int) $bits );
+			$ip   = explode( '/', $cidr, 2 )[0];
 		} elseif ( ! Ip::is_valid( $ip ) ) {
 			return $this->fail( 'loyalsec_bad_ip', __( 'Invalid IP address or CIDR range.', 'loyal-security' ), 422 );
+		} else {
+			// Stored, logged and returned in the one spelling every lookup uses.
+			$ip = Ip::canonical( $ip );
 		}
 
 		$store = new BanStore();
@@ -263,7 +341,7 @@ class FirewallController extends AbstractController {
 	}
 
 	public function remove_ban( WP_REST_Request $request ) {
-		$ip = trim( (string) $request->get_param( 'ip' ) );
+		$ip = Ip::canonical_cidr( (string) $request->get_param( 'ip' ) ); // Any spelling unbans.
 		( new BanStore() )->remove( $ip );
 		$this->logger()->log( EventCatalog::WAF_BAN_REMOVED, array( 'ip' => $ip ) );
 		return $this->ok( array( 'removed' => $ip ) );
@@ -306,10 +384,13 @@ class FirewallController extends AbstractController {
 
 		return $this->ok(
 			array(
-				'mode'      => get_option( 'loyalsec_waf_mode', 'standard' ),
-				'by_type'   => is_array( $by_type ) ? $by_type : array(),
-				'top_ips'   => is_array( $top_ips ) ? $top_ips : array(),
-				'patch_gap' => $patch_gap,
+				'mode'       => get_option( 'loyalsec_waf_mode', 'standard' ),
+				// Whether the prepend ran on this request, and an activation still being checked.
+				'live'       => defined( 'LOYALSEC_WAF_PREPEND' ),
+				'activation' => (string) ( \LoyalSecurity\Setup\PrependInstaller::activation_status()['state'] ?? '' ),
+				'by_type'    => is_array( $by_type ) ? $by_type : array(),
+				'top_ips'    => is_array( $top_ips ) ? $top_ips : array(),
+				'patch_gap'  => $patch_gap,
 			)
 		);
 	}

@@ -51,6 +51,9 @@ export function FirewallPanel() {
 	const [ importBusy, setImportBusy ] = useState( false );
 	const [ importResults, setImportResults ] = useState( null );
 	const [ loginProtectionModalOpen, setLoginProtectionModalOpen ] = useState( false );
+	// Spec-aware DDoS burst-shield recommendation + warnings for the saved values (see
+	// /firewall/ddos-advice and the DdosCapacity class). Reloaded after the fields change.
+	const [ ddosAdvice, setDdosAdvice ] = useState( null );
 	// Summary stats for the collapsed Bot Management card — the detailed cards (rules table, AI
 	// suggestions, faceted-search settings) still load their data on panel mount as before; only
 	// their on-screen presentation moved into the popup, so these counts are ready before it opens.
@@ -81,6 +84,7 @@ export function FirewallPanel() {
 	const loadSuggestions = () => api.get( '/firewall/patch-suggestions' ).then( ( d ) => { setSuggestions( d.items || [] ); setPatchError( null ); } ).catch( ( e ) => { setSuggestions( [] ); setPatchError( e.message || __( 'Failed to load virtual patches.', 'loyal-security' ) ); } );
 	const loadVirtualPatches = () => api.get( '/firewall/virtual-patches' ).then( ( d ) => { setVirtualPatches( d.items || [] ); setPatchError( null ); } ).catch( ( e ) => { setVirtualPatches( [] ); setPatchError( e.message || __( 'Failed to load virtual patches.', 'loyal-security' ) ); } );
 	const loadBotRules = () => api.get( '/firewall/bot-rules' ).then( ( d ) => { setBotRules( d.items || [] ); setBotRulesError( null ); } ).catch( ( e ) => { setBotRules( [] ); setBotRulesError( e.message || __( 'Failed to load bot rules.', 'loyal-security' ) ); } );
+	const loadDdosAdvice = () => api.get( '/firewall/ddos-advice' ).then( setDdosAdvice ).catch( () => {} );
 
 
 	useEffect( () => {
@@ -89,6 +93,7 @@ export function FirewallPanel() {
 		loadSuggestions();
 		loadVirtualPatches();
 		loadBotRules();
+		loadDdosAdvice();
 		api.get( '/settings' ).then( ( d ) => d.firewall && setSettings( d.firewall ) ).catch( () => {} );
 		api.get( '/firewall/import/detect' ).then( ( d ) => setImportSources( d.sources || {} ) ).catch( () => setImportSources( {} ) );
 	}, [] );
@@ -235,6 +240,43 @@ export function FirewallPanel() {
 		try {
 			const saved = await api.post( '/settings/firewall', next );
 			setSettings( saved );
+		} catch ( e ) {
+			setSettings( prev );
+			store.toast( e.message, 'error' );
+		}
+	};
+
+	// Commit one DDoS burst-shield field, then refresh the recommendation/warnings so the hint
+	// below the fields reflects the value just saved.
+	const commitDdos = async ( key, value ) => {
+		await toggleSetting( key, value );
+		loadDdosAdvice();
+	};
+
+	// Apply the server-derived recommendation to every burst-shield field in a single save.
+	const applyRecommendedDdos = async () => {
+		const rec = ddosAdvice && ddosAdvice.recommended;
+		if ( ! rec ) {
+			return;
+		}
+		const prev = settings;
+		const next = {
+			...settings,
+			ddos_enabled: true,
+			ddos_burst: rec.burst,
+			ddos_window: rec.window,
+			ddos_ban: rec.ban,
+			ddos_escalation_enabled: rec.escalation_enabled,
+			ddos_escalation_multiplier: rec.escalation_multiplier,
+			ddos_escalation_cap: rec.escalation_cap,
+			ddos_escalation_window: rec.escalation_window,
+		};
+		setSettings( next );
+		try {
+			const saved = await api.post( '/settings/firewall', next );
+			setSettings( saved );
+			store.toast( __( 'Applied the recommended burst-shield settings for your server.', 'loyal-security' ), 'success' );
+			loadDdosAdvice();
 		} catch ( e ) {
 			setSettings( prev );
 			store.toast( e.message, 'error' );
@@ -524,6 +566,135 @@ export function FirewallPanel() {
 
 		h(
 			Card,
+			{ title: __( '🚦 DDoS / Burst Protection', 'loyal-security' ) },
+			settings === null
+				? h( Spinner, null )
+				: h(
+					Fragment,
+					null,
+					h( 'p', { className: 'ts-hint', style: { marginTop: 0 } },
+						__( 'Bans an IP that floods the site with far more requests in a few seconds than any real visitor makes. In Optimized Mode this is enforced before WordPress loads, so a banned flood is rejected on the cheap fast-path. Static files (images, CSS, JS) are served by the web server and never count toward the limit.', 'loyal-security' ) ),
+					settingRow(
+						__( 'Burst shield', 'loyal-security' ),
+						__( 'Turn the burst/DDoS ban on or off. This is separate from the steady-state rate limit.', 'loyal-security' ),
+						settings.ddos_enabled !== false,
+						( v ) => commitDdos( 'ddos_enabled', v )
+					),
+					settings.ddos_enabled !== false && h(
+						Fragment,
+						null,
+						h( NumberRow, {
+							id: 'firewall.ddos_burst',
+							label: __( 'Requests before ban', 'loyal-security' ),
+							hint: __( 'Requests from one IP within the window below that trip a ban. Set it above what a real visitor does, but low enough that a flood is caught before it piles up.', 'loyal-security' ),
+							value: settings.ddos_burst ?? 60,
+							onCommit: ( v ) => commitDdos( 'ddos_burst', v ),
+						} ),
+						h( NumberRow, {
+							id: 'firewall.ddos_window',
+							label: __( 'Burst window', 'loyal-security' ),
+							hint: __( 'The short window those requests are counted over. Around 10 seconds catches a flood while it is still building.', 'loyal-security' ),
+							value: settings.ddos_window ?? 10,
+							suffix: __( 'seconds', 'loyal-security' ),
+							onCommit: ( v ) => commitDdos( 'ddos_window', v ),
+						} ),
+						h( NumberRow, {
+							id: 'firewall.ddos_ban',
+							label: __( 'Base ban length', 'loyal-security' ),
+							hint: __( 'How long a first-time flood ban lasts. Repeat offenders get progressively longer bans below.', 'loyal-security' ),
+							value: settings.ddos_ban ?? 900,
+							suffix: __( 'seconds', 'loyal-security' ),
+							onCommit: ( v ) => commitDdos( 'ddos_ban', v ),
+						} ),
+						ddosAdvice && ddosAdvice.recommended && h(
+							'div',
+							{ className: 'ts-notice ts-notice--info', style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', flexWrap: 'wrap' } },
+							h( 'div', null,
+								h( 'strong', null, __( 'Recommended for your server', 'loyal-security' ) ),
+								h( 'p', { className: 'ts-hint', style: { margin: '4px 0 0' } }, sprintf(
+									/* translators: 1: request count, 2: window seconds, 3: ban seconds, 4: basis sentence. */
+									__( 'Burst %1$d requests / %2$d s, ban %3$d s. %4$s', 'loyal-security' ),
+									ddosAdvice.recommended.burst,
+									ddosAdvice.recommended.window,
+									ddosAdvice.recommended.ban,
+									ddosAdvice.recommended.basis
+								) )
+							),
+							h( Button, { variant: 'secondary', onClick: applyRecommendedDdos }, __( 'Apply recommended', 'loyal-security' ) )
+						),
+						( ddosAdvice && ddosAdvice.warnings || [] ).map( ( w, i ) => h(
+							'p',
+							{ key: 'ddosw' + i, className: 'ts-notice ts-notice--warning', style: { marginBottom: 0 } },
+							'⚠️ ' + w
+						) ),
+						settingRow(
+							__( 'Escalating bans for repeat offenders', 'loyal-security' ),
+							__( 'Each time the same IP floods again within the memory window, its ban multiplies instead of staying flat.', 'loyal-security' ),
+							settings.ddos_escalation_enabled !== false,
+							( v ) => commitDdos( 'ddos_escalation_enabled', v )
+						),
+						settings.ddos_escalation_enabled !== false && h(
+							Fragment,
+							null,
+							h( NumberRow, {
+								id: 'firewall.ddos_escalation_multiplier',
+								label: __( 'Escalation multiplier', 'loyal-security' ),
+								hint: __( 'Each repeat ban is this many times longer than the last, up to the cap below.', 'loyal-security' ),
+								value: settings.ddos_escalation_multiplier ?? 2,
+								suffix: '×',
+								onCommit: ( v ) => commitDdos( 'ddos_escalation_multiplier', v ),
+							} ),
+							h( NumberRow, {
+								id: 'firewall.ddos_escalation_cap',
+								label: __( 'Maximum ban', 'loyal-security' ),
+								hint: __( 'Escalation never pushes a temporary ban past this length.', 'loyal-security' ),
+								value: settings.ddos_escalation_cap ?? 86400,
+								suffix: __( 'seconds', 'loyal-security' ),
+								onCommit: ( v ) => commitDdos( 'ddos_escalation_cap', v ),
+							} ),
+							h( NumberRow, {
+								id: 'firewall.ddos_escalation_window',
+								label: __( 'Escalation memory', 'loyal-security' ),
+								hint: __( 'How far back past floods still count as repeat offenses before they age out.', 'loyal-security' ),
+								value: settings.ddos_escalation_window ?? 604800,
+								suffix: __( 'seconds', 'loyal-security' ),
+								onCommit: ( v ) => commitDdos( 'ddos_escalation_window', v ),
+							} )
+						)
+					),
+					settingRow(
+						__( 'Also refuse banned addresses at the web server', 'loyal-security' ),
+						__( 'Writes every active ban into your site\'s .htaccess (Apache/LiteSpeed), so a banned address is turned away before WordPress or the firewall even runs and costs no PHP worker. Applies to all bans, not only floods. Each change is self-tested and undone automatically if the site stops answering.', 'loyal-security' ),
+						settings.webserver_ban === true,
+						( v ) => commitDdos( 'webserver_ban', v )
+					),
+					( () => {
+						const ws = ddosAdvice && ddosAdvice.webserver;
+						if ( ! ws || settings.webserver_ban !== true ) {
+							return null;
+						}
+						if ( ws.behind_proxy ) {
+							return h( 'p', { className: 'ts-notice ts-notice--warning', style: { marginBottom: 0 } },
+								'⚠️ ' + __( 'This site is reached through a proxy or CDN, so the web server sees the CDN\'s address instead of the visitor\'s and cannot match banned visitors here. Block them at the CDN instead (Loyal Security Pro pushes bans to Cloudflare automatically).', 'loyal-security' ) );
+						}
+						if ( 'nginx' === ws.mode ) {
+							return h( 'p', { className: 'ts-notice ts-notice--info', style: { marginBottom: 0 } }, sprintf(
+								/* translators: %s: nginx include directive with the snippet path. */
+								__( 'Nginx can\'t be reconfigured from WordPress. Add %s inside your server { } block and reload nginx once; the file is kept up to date automatically as bans change.', 'loyal-security' ),
+								'include ' + ws.snippet + ';'
+							) );
+						}
+						return h( 'p', { className: 'ts-notice ts-notice--success', style: { marginBottom: 0 } }, sprintf(
+							/* translators: %d: number of banned addresses written to .htaccess. */
+							_n( '%d banned address is refused by the web server before WordPress loads.', '%d banned addresses are refused by the web server before WordPress loads.', ws.count, 'loyal-security' ),
+							ws.count
+						) );
+					} )()
+				)
+		),
+
+		h(
+			Card,
 			{
 				title: __( '🤖 Bot Management', 'loyal-security' ),
 				actions: h( Button, { variant: 'primary', onClick: () => setBotModalOpen( true ) }, __( 'Manage bot rules', 'loyal-security' ) ),
@@ -776,6 +947,12 @@ export function FirewallPanel() {
 				mode === 'optimized'
 					? __( 'The standalone firewall runs before WordPress loads (best protection & performance).', 'loyal-security' )
 					: __( 'The firewall runs inside WordPress. Run the Setup Wizard to enable Optimized Mode.', 'loyal-security' )
+			),
+			// The stored mode can run ahead of what requests actually do (PHP-FPM caches .user.ini).
+			mode === 'optimized' && stats && ( 'pending' === stats.activation || false === stats.live ) && h( 'p', { className: 'ts-notice ts-notice--warn' },
+				'pending' === stats.activation
+					? __( 'Optimized Mode is still activating, and is checked again automatically. Until then Standard Mode keeps inspecting every request.', 'loyal-security' )
+					: __( 'Optimized Mode is selected, but the firewall did not run before WordPress on this page load, so Standard Mode is inspecting requests instead. Open the Setup Wizard and click Verify.', 'loyal-security' )
 			),
 			stats && stats.patch_gap > 0 && h( 'p', { className: 'ts-notice ts-notice--info' },
 				interpolate(

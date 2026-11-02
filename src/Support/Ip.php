@@ -249,6 +249,67 @@ final class Ip {
 	}
 
 	/**
+	 * One spelling per address, for storing and comparing: `2001:db8::1`, `2001:DB8:0:0:0:0:0:1`
+	 * and `2001:0db8:0000:0000:0000:0000:0000:0001` are the same address, and a ban entered in one
+	 * form must match a request seen in another. IPv6 comes back compressed and in lower case
+	 * (inet_ntop()); IPv4 comes back as it was, only trimmed.
+	 *
+	 * An IPv4-mapped IPv6 address (`::ffff:1.2.3.4`) is canonicalised to the IPv4 address: on a
+	 * dual-stack socket REMOTE_ADDR can arrive in either form for the same visitor, and a ban or
+	 * allowlist entry for 1.2.3.4 has to hold both ways. Invalid input is returned trimmed and
+	 * otherwise unchanged (never an exception), so callers keep validating with {@see is_valid()}.
+	 * Used by the pre-WordPress prepend too, so it must stay free of WordPress functions.
+	 *
+	 * @param string $ip Address as typed or received.
+	 */
+	public static function canonical( string $ip ): string {
+		$ip = trim( $ip );
+		if ( ! self::is_valid( $ip ) ) {
+			return $ip;
+		}
+		$bin = @inet_pton( $ip ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- validated above; a failure just keeps the input.
+		if ( false === $bin ) {
+			return $ip;
+		}
+		if ( 16 === strlen( $bin ) && 0 === strncmp( $bin, str_repeat( "\0", 10 ) . "\xff\xff", 12 ) ) {
+			$bin = substr( $bin, 12 );
+		}
+		$out = @inet_ntop( $bin ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- the packed form came from inet_pton().
+		return false === $out ? $ip : strtolower( $out );
+	}
+
+	/**
+	 * {@see canonical()} for a CIDR range: the address part canonicalised, the prefix kept. An
+	 * IPv4-mapped range with a prefix of 96 or more becomes the IPv4 range it covers (so it
+	 * matches the IPv4 form {@see canonical()} gives the request address); anything that is not a
+	 * well-formed range is returned trimmed and unchanged. A plain address goes to canonical().
+	 *
+	 * @param string $cidr Range such as `2001:DB8::/32`.
+	 */
+	public static function canonical_cidr( string $cidr ): string {
+		$cidr = trim( $cidr );
+		if ( false === strpos( $cidr, '/' ) ) {
+			return self::canonical( $cidr );
+		}
+		[ $base, $bits ] = explode( '/', $cidr, 2 );
+		if ( ! self::is_valid( $base ) || ! ctype_digit( $bits ) ) {
+			return $cidr;
+		}
+		$bits = (int) $bits;
+		$bin  = @inet_pton( $base ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- validated above.
+		if ( false === $bin || $bits > strlen( $bin ) * 8 ) {
+			return $cidr;
+		}
+		$mapped = 16 === strlen( $bin ) && 0 === strncmp( $bin, str_repeat( "\0", 10 ) . "\xff\xff", 12 );
+		if ( $mapped && $bits < 96 ) {
+			// Wider than the mapped block: keep it an IPv6 range, only re-spelled.
+			$out = @inet_ntop( $bin ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+			return false === $out ? $cidr : strtolower( $out ) . '/' . $bits;
+		}
+		return self::canonical( $base ) . '/' . ( $mapped ? $bits - 96 : $bits );
+	}
+
+	/**
 	 * Test whether an IP falls within any of the given CIDR ranges or exact IPs.
 	 *
 	 * @param string   $ip     Candidate IP.

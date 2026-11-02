@@ -114,6 +114,26 @@ export const SETTINGS_HELP = {
 		on: __( 'A longer ban keeps an attacking IP out while the burst subsides.', 'loyal-security' ),
 		off: __( 'Too short and the flood resumes immediately; too long risks holding a legitimate spike IP.', 'loyal-security' ),
 	},
+	'firewall.ddos_escalation_multiplier': {
+		what: __( 'How much longer each repeat flood ban is than the one before it.', 'loyal-security' ),
+		on: __( 'A source that floods again within the memory window is banned for this many times longer, up to the cap.', 'loyal-security' ),
+		off: __( 'Set to 1 to keep every ban the same length instead of escalating.', 'loyal-security' ),
+	},
+	'firewall.ddos_escalation_cap': {
+		what: __( 'The longest (seconds) an escalating flood ban can ever reach.', 'loyal-security' ),
+		on: __( 'Escalation stops growing the ban once it hits this ceiling.', 'loyal-security' ),
+		off: __( 'Keep it reasonable so a legitimate IP caught once is never banned for an excessive time.', 'loyal-security' ),
+	},
+	'firewall.webserver_ban': {
+		what: __( 'Copies active bans into the web server configuration (.htaccess on Apache/LiteSpeed; an include-ready file on nginx).', 'loyal-security' ),
+		on: __( 'Banned addresses are refused by the web server itself, before WordPress loads, so a flood from a banned address costs no PHP worker.', 'loyal-security' ),
+		off: __( 'Bans are still enforced, but inside PHP, so each banned request still occupies a PHP worker briefly. Has no effect behind a CDN or proxy, where the web server only sees the CDN.', 'loyal-security' ),
+	},
+	'firewall.ddos_escalation_window': {
+		what: __( 'How far back (seconds) past floods still count as repeat offenses.', 'loyal-security' ),
+		on: __( 'Floods within this window compound the ban length; older ones age out and stop escalating the next.', 'loyal-security' ),
+		off: __( 'A shorter memory forgives occasional spikes sooner; a longer one punishes persistent attackers harder.', 'loyal-security' ),
+	},
 	'firewall.block_empty_ua': {
 		what: __( 'Blocks requests that send no User-Agent (browser identity) string.', 'loyal-security' ),
 		on: __( 'Filters out lazy bots and scripts, most of which omit a User-Agent.', 'loyal-security' ),

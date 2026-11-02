@@ -196,19 +196,20 @@ class TwoFactor {
 		if ( ! is_array( $hashes ) ) {
 			return false;
 		}
-		require_once \LoyalSecurity\Support\Paths::includes() . '/class-phpass.php';
-		$hasher = new \PasswordHash( 8, true );
-
 		foreach ( $hashes as $idx => $hash ) {
-			if ( $hash && $hasher->CheckPassword( $code, $hash ) ) {
+			// Match wp_hash_password(), including modern WordPress-prefixed bcrypt and
+			// historical phpass hashes. Do not associate a recovery code with a user password.
+			if ( is_string( $hash ) && '' !== $hash && wp_check_password( $code, $hash ) ) {
 				unset( $hashes[ $idx ] ); // One-time use.
 				global $wpdb;
-				$wpdb->update( // phpcs:ignore WordPress.DB
+				$updated = $wpdb->update( // phpcs:ignore WordPress.DB
 					$this->table(),
 					array( 'backup_codes' => wp_json_encode( array_values( $hashes ) ), 'last_used' => time() ),
-					array( 'user_id' => $user_id )
+					// Consume only the exact list we checked. A concurrent request may already
+					// have used the code; a failed write must not grant an authenticated session.
+					array( 'user_id' => $user_id, 'backup_codes' => (string) $row['backup_codes'] )
 				);
-				return true;
+				return 1 === $updated;
 			}
 		}
 		return false;

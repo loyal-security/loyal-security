@@ -1,11 +1,16 @@
 /**
  * Loyal Security — "Sign in with a passkey" button on wp-login.php.
  */
-.loyalsec-passkey {
+#loginform .loyalsec-passkey {
 	margin-top: 12px;
+	margin-bottom: 26px;
 }
 .loyalsec-passkey .button {
 	width: 100%;
+	box-sizing: border-box;
+	min-height: 40px;
+	line-height: 38px;
+	padding: 0 16px;
 }
 .loyalsec-passkey-msg {
 	margin-top: 6px;

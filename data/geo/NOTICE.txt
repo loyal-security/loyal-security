@@ -1,7 +1,7 @@
 country.dat - IP address to country data
 
 IP Geolocation by DB-IP: https://db-ip.com
-Source: "IP to Country Lite" database, release 2026-10 (dbip-country-lite-2026-10.csv.gz),
+Source: "IP to Country Lite" database, release 2026-11 (dbip-country-lite-2026-11.csv.gz),
 downloaded from https://db-ip.com/db/lite.php
 
 Licence: Creative Commons Attribution 4.0 International (CC BY 4.0)

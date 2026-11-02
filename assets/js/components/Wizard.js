@@ -5,7 +5,7 @@ import { h, useState, useEffect, Fragment } from '../el.js';
 import { api } from '../api.js';
 import { Card, Button, Badge, Spinner } from './ui.js';
 import { useStore } from '../store.js';
-import { __, interpolate } from '../i18n.js';
+import { __, sprintf, interpolate } from '../i18n.js';
 
 export function Wizard() {
 	const store = useStore();
@@ -13,6 +13,8 @@ export function Wizard() {
 	const [ busy, setBusy ] = useState( '' );
 	const [ ipInput, setIpInput ] = useState( '' );
 	const [ tele, setTele ] = useState( null );
+	// Spec-aware DDoS burst-shield recommendation for this server (see /firewall/ddos-advice).
+	const [ ddos, setDdos ] = useState( null );
 
 	const load = () => api.get( '/wizard/status' ).then( ( s ) => {
 		setStatus( s );
@@ -21,8 +23,22 @@ export function Wizard() {
 	} ).catch( ( e ) => store.toast( e.message, 'error' ) );
 
 	const loadTelemetry = () => api.get( '/telemetry/status' ).then( setTele ).catch( () => {} );
+	const loadDdos = () => api.get( '/firewall/ddos-advice' ).then( setDdos ).catch( () => {} );
 
-	useEffect( () => { load(); loadTelemetry(); }, [] );
+	useEffect( () => { load(); loadTelemetry(); loadDdos(); }, [] );
+
+	const applyDdos = async () => {
+		setBusy( 'ddos' );
+		try {
+			const d = await api.post( '/firewall/ddos-apply-recommended', {} );
+			setDdos( d );
+			store.toast( __( 'Flood protection tuned for your server.', 'loyal-security' ), 'success' );
+		} catch ( e ) {
+			store.toast( e.message, 'error' );
+		} finally {
+			setBusy( '' );
+		}
+	};
 
 	const setConsent = async ( accepted ) => {
 		setBusy( 'consent' );
@@ -62,6 +78,13 @@ export function Wizard() {
 
 	const srv = status.server || {};
 	const optimized = status.mode === 'optimized';
+	// The stored mode alone can disagree with what requests actually run: on PHP-FPM a changed
+	// .user.ini only reaches every PHP worker after its cache expires. `live` says whether the
+	// firewall ran before WordPress on this very page load; `activation` is a deploy still
+	// waiting for its self-test, or one that failed or could not be confirmed.
+	const activation = status.activation || {};
+	const activating = optimized && activation.state === 'pending';
+	const unconfirmed = optimized && ! activating && ! status.live;
 	// Only .htaccess and .user.ini can be written automatically; on any other server the
 	// Deploy button could only fail, so it is replaced by the manual instructions.
 	const canDeploy = srv.strategy === 'htaccess' || srv.strategy === 'user_ini';
@@ -75,7 +98,7 @@ export function Wizard() {
 		h(
 			Card,
 			{ title: __( 'Step 1 — Environment', 'loyal-security' ), actions: h( Badge, { tone: optimized ? 'success' : 'info' }, optimized ? __( 'Optimized', 'loyal-security' ) : __( 'Standard', 'loyal-security' ) ) },
-			row( __( 'Web server', 'loyal-security' ), srv.server && 'unknown' !== srv.server ? srv.server : __( 'unknown', 'loyal-security' ) ),
+			row( __( 'Web server', 'loyal-security' ), srv.server && 'unknown' !== srv.server ? ( srv.product || srv.server ) : __( 'unknown', 'loyal-security' ) ),
 			row( __( 'PHP SAPI', 'loyal-security' ), srv.sapi || '—' ),
 			row( __( 'Recommended deploy', 'loyal-security' ), srv.playground ? __( 'Not available (WordPress Playground)', 'loyal-security' ) : srv.strategy === 'htaccess' ? '.htaccess (php_value)' : srv.strategy === 'user_ini' ? srv.user_ini_name : __( 'Manual', 'loyal-security' ) ),
 			row( __( 'Prepend script', 'loyal-security' ), status.prepend_exists ? __( '✅ present', 'loyal-security' ) : __( '❌ missing', 'loyal-security' ) ),
@@ -111,8 +134,27 @@ export function Wizard() {
 
 		h(
 			Card,
-			{ title: __( 'Step 3 — Optimized Mode', 'loyal-security' ), actions: h( Badge, { tone: optimized ? 'success' : 'info' }, optimized ? __( 'Current: Optimized', 'loyal-security' ) : __( 'Current: Standard', 'loyal-security' ) ) },
-			h( 'p', null, __( 'Optimized Mode runs the firewall before WordPress loads via PHP\'s auto_prepend_file. Deployment is backed up and self-tested automatically; if the test fails it rolls back to Standard Mode.', 'loyal-security' ) ),
+			{
+				title: __( 'Step 3 — Optimized Mode', 'loyal-security' ),
+				actions: h( Badge, { tone: activating || unconfirmed ? 'warning' : optimized ? 'success' : 'info' },
+					activating ? __( 'Current: Optimized (activating)', 'loyal-security' )
+						: unconfirmed ? __( 'Current: Optimized (not confirmed)', 'loyal-security' )
+							: optimized ? __( 'Current: Optimized', 'loyal-security' ) : __( 'Current: Standard', 'loyal-security' ) ),
+			},
+			h( 'p', null, __( 'Optimized Mode runs the firewall before WordPress loads via PHP\'s auto_prepend_file. Deployment is backed up and self-tested automatically; if the test shows the site is broken it rolls back to Standard Mode and tells you why.', 'loyal-security' ) ),
+			activating && h( 'p', { className: 'ts-notice ts-notice--info' }, __( 'Optimized Mode is activating. PHP re-reads its settings file only every few minutes, so the plugin checks again automatically once every request can run the firewall. Until then Standard Mode keeps inspecting every request.', 'loyal-security' ) ),
+			unconfirmed && h( 'p', { className: 'ts-notice ts-notice--warn' }, __( 'Optimized Mode is selected, but the firewall did not run before WordPress on this page load, so Standard Mode is inspecting requests instead. Click Verify to check again.', 'loyal-security' ) ),
+			! optimized && status.live && h( 'p', { className: 'ts-notice ts-notice--info' }, __( 'Standard Mode is selected, but the firewall still ran before WordPress on this page load. PHP can keep its cached settings for a few minutes; this clears by itself.', 'loyal-security' ) ),
+			! optimized && activation.state === 'failed' && h( 'p', { className: 'ts-notice ts-notice--error' }, sprintf(
+				/* translators: %s: why the self-test failed. */
+				__( 'Optimized Mode was switched off automatically because its self-test failed: %s', 'loyal-security' ),
+				activation.reason || ''
+			) ),
+			optimized && activation.state === 'unverified' && activation.reason && h( 'p', { className: 'ts-hint' }, sprintf(
+				/* translators: %s: why the self-test could not confirm Optimized Mode. */
+				__( 'Last self-test: %s', 'loyal-security' ),
+				activation.reason
+			) ),
 			h( 'div', { className: 'ts-actions-row' },
 				optimized
 					? h( Button, { variant: 'primary', disabled: !! busy, onClick: () => run( 'rollback', '/wizard/rollback', null, __( 'Reverted to Standard Mode.', 'loyal-security' ) ) }, busy === 'rollback' ? __( 'Reverting…', 'loyal-security' ) : __( 'Deploy Standard Mode', 'loyal-security' ) )
@@ -126,6 +168,30 @@ export function Wizard() {
 					__( 'Automatic deployment is unavailable on this server. Add <directive /> to your PHP configuration manually.', 'loyal-security' ),
 					{ directive: h( 'code', null, `auto_prepend_file = "${ srv.prepend_path }"` ) }
 				)
+			),
+			// Flood (DDoS) burst shield — the plugin works out the right limit from the server's
+			// size so the owner does not have to guess. A bigger server only tightens it, never
+			// loosens it: a flood is never safe. Enforced in both modes; shown here as a one-click.
+			ddos && ddos.recommended && h(
+				'div',
+				{ className: 'ts-notice ts-notice--info', style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', flexWrap: 'wrap', marginTop: '12px' } },
+				h( 'div', null,
+					h( 'strong', null, __( 'Flood (DDoS) protection', 'loyal-security' ) ),
+					h( 'p', { className: 'ts-hint', style: { margin: '4px 0 0' } }, sprintf(
+						/* translators: 1: request count, 2: window seconds, 3: ban minutes, 4: basis sentence. */
+						__( 'Recommended for your server: %1$d requests / %2$d s, ban %3$d min. %4$s', 'loyal-security' ),
+						ddos.recommended.burst,
+						ddos.recommended.window,
+						Math.round( ddos.recommended.ban / 60 ),
+						ddos.recommended.basis
+					) )
+				),
+				( ddos.current && ddos.current.enabled !== false
+					&& ddos.current.burst === ddos.recommended.burst
+					&& ddos.current.window === ddos.recommended.window
+					&& ddos.current.ban === ddos.recommended.ban )
+					? h( Badge, { tone: 'success' }, __( 'Applied', 'loyal-security' ) )
+					: h( Button, { disabled: !! busy, onClick: applyDdos }, busy === 'ddos' ? __( 'Applying…', 'loyal-security' ) : __( 'Use recommended', 'loyal-security' ) )
 			)
 		),
 

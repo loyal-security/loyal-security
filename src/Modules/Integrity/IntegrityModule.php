@@ -124,6 +124,13 @@ class IntegrityModule extends AbstractModule {
 				$this->record( $scan_id, $m['slug'] . '/' . $m['file'], 'integrity-plugin-modified', 28, __( 'Plugin file modified vs WordPress.org checksum', 'loyal-security' ) );
 				$changed++;
 			}
+			// A premium plugin whose vendor signs its builds carries its own file list, so it is
+			// verifiable against the release itself rather than only against a snapshot taken on
+			// this site — see ManifestChecksums. This runs for plugins WordPress.org cannot
+			// verify, and unlike the baseline it works from the moment of install, with no
+			// operator action and no network call.
+			$changed += $this->record_manifest_findings( $scan_id, $plugins['manifest'] ?? array() );
+
 			// Plugins not on WordPress.org (premium/custom) can't be checksum-verified, but
 			// they're still watched via the same custom-baseline drift detection themes use —
 			// see PluginChecksums::baseline_diff(). Only meaningful once a baseline exists;
@@ -191,6 +198,106 @@ class IntegrityModule extends AbstractModule {
 
 		$summary['changed'] = $changed;
 		return $summary;
+	}
+
+	/**
+	 * Record findings from verification against a release's own signed manifest.
+	 *
+	 * The two layers are reported separately on purpose, because they call for different
+	 * actions. A broken *signature* means the file list and its signature disagree, so nothing
+	 * in that folder can be trusted at all — per-file results are suppressed in that case,
+	 * since an attacker able to rewrite the manifest would simply list their own hashes and
+	 * every file would read as official. A *file* that disagrees with a manifest whose
+	 * signature holds is the precise, actionable case: this file is not what the vendor
+	 * shipped.
+	 *
+	 * A manifest older than signing (`legacy`), or a host without libsodium (`unsupported`),
+	 * still gets its files compared. The comparison is then unauthenticated and would not stop
+	 * someone who rewrote the manifest too, but it costs nothing and still catches the common
+	 * case of a file edited by something that never knew the manifest was there.
+	 *
+	 * @param string                           $scan_id   Owning scan id.
+	 * @param array<int, array<string, mixed>> $manifests Results from PluginChecksums::verify_all().
+	 * @return int Findings recorded.
+	 */
+	private function record_manifest_findings( string $scan_id, array $manifests ): int {
+		$changed = 0;
+
+		foreach ( $manifests as $m ) {
+			$slug      = (string) ( $m['slug'] ?? '' );
+			$signature = (string) ( $m['signature'] ?? 'unsupported' );
+			$identity  = (string) ( $m['identity'] ?? 'unknown' );
+			if ( '' === $slug ) {
+				continue;
+			}
+
+			if ( 'invalid' === $signature ) {
+				$this->record(
+					$scan_id,
+					$slug . '/' . ManifestChecksums::MANIFEST_FILE,
+					'integrity-plugin-signature-invalid',
+					36,
+					__( 'The signature on this plugin\'s file list does not match the list itself — the plugin folder has been altered', 'loyal-security' )
+				);
+				$changed++;
+				continue;
+			}
+
+			if ( 'missing' === $signature ) {
+				$this->record(
+					$scan_id,
+					$slug . '/' . ReleaseSignature::SIGNATURE_FILE,
+					'integrity-plugin-signature-missing',
+					30,
+					__( 'This release should carry a signed file list and does not — the signature has been removed', 'loyal-security' )
+				);
+				$changed++;
+				continue;
+			}
+
+			if ( 'mismatch' === $identity ) {
+				$this->record(
+					$scan_id,
+					$slug . '/' . ManifestChecksums::MANIFEST_FILE,
+					'integrity-plugin-manifest-foreign',
+					34,
+					__( 'This plugin\'s file list belongs to a different plugin or version — it has been replaced with one from elsewhere', 'loyal-security' )
+				);
+				$changed++;
+				continue;
+			}
+
+			$official = 'valid' === $signature
+				? __( 'Plugin file does not match the vendor\'s signed release', 'loyal-security' )
+				: __( 'Plugin file does not match the file list shipped with this release', 'loyal-security' );
+
+			foreach ( (array) ( $m['modified'] ?? array() ) as $rel ) {
+				$this->record( $scan_id, $slug . '/' . $rel, 'integrity-plugin-manifest-mismatch', 30, $official );
+				$changed++;
+			}
+			foreach ( (array) ( $m['added'] ?? array() ) as $rel ) {
+				$this->record(
+					$scan_id,
+					$slug . '/' . $rel,
+					'integrity-plugin-manifest-unlisted',
+					30,
+					__( 'File is not part of this plugin\'s release — it was added after packaging', 'loyal-security' )
+				);
+				$changed++;
+			}
+			foreach ( (array) ( $m['missing'] ?? array() ) as $rel ) {
+				$this->record(
+					$scan_id,
+					$slug . '/' . $rel,
+					'integrity-plugin-manifest-missing-file',
+					22,
+					__( 'File shipped with this plugin release is missing', 'loyal-security' )
+				);
+				$changed++;
+			}
+		}
+
+		return $changed;
 	}
 
 	/**

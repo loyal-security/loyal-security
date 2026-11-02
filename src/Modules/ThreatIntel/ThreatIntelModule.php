@@ -46,15 +46,15 @@ class ThreatIntelModule extends AbstractModule {
 		// Re-apply the sync schedule whenever settings are saved (auto-sync on/off).
 		add_action( 'update_option_' . LOYALSEC_OPTION_SETTINGS, array( $this, 'maybe_reschedule' ) );
 
+		// Invalidate cached vulnerability results after CVE updates, including cron syncs.
+		add_action( 'loyalsec_feed_updated', array( $this, 'flush_vuln_cache' ) );
+
 		// Surface known vulnerabilities inline on the Plugins / Themes / Updates screens.
 		if ( is_admin() ) {
 			add_action( 'admin_enqueue_scripts', array( $this, 'enqueue_row_style' ) );
 			add_filter( 'plugin_row_meta', array( $this, 'plugin_row_vuln_notice' ), 10, 4 );
 			add_action( 'after_plugin_row', array( $this, 'after_plugin_row_warning' ), 10, 3 );
 			add_filter( 'theme_row_meta', array( $this, 'theme_row_vuln_notice' ), 10, 4 );
-
-			// Invalidate the per-slug vulnerability cache when the CVE feed changes.
-			add_action( 'loyalsec_feed_updated', array( $this, 'flush_vuln_cache' ) );
 		}
 	}
 

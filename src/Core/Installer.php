@@ -28,7 +28,10 @@ class Installer {
 		self::install();
 		Cron::clear_retired_events();
 		Assets::remove_legacy_htaccess();
-		update_option( self::VERSION_OPTION, LOYALSEC_DB_VERSION, true );
+		// 1.4.0: bans stored before addresses were canonicalised (IPv6 spellings).
+		if ( \LoyalSecurity\Modules\Firewall\BanStore::upgrade_stored_ips() ) {
+			update_option( self::VERSION_OPTION, LOYALSEC_DB_VERSION, true );
+		}
 	}
 
 	/**

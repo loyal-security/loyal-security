@@ -7,6 +7,8 @@
 
 namespace LoyalSecurity\Setup;
 
+use LoyalSecurity\Support\ServerInfo;
+
 defined( 'ABSPATH' ) || exit;
 
 /**
@@ -25,10 +27,14 @@ class ServerProbe {
 		$software = isset( $_SERVER['SERVER_SOFTWARE'] ) ? strtolower( sanitize_text_field( wp_unslash( (string) $_SERVER['SERVER_SOFTWARE'] ) ) ) : '';
 		$sapi     = PHP_SAPI;
 
+		// Nginx forks (OpenResty, Angie, Tengine) classify as 'nginx'; the shared ServerInfo
+		// list is the one place that knows them. 'product' keeps the real name for display.
+		$product = ServerInfo::nginx_product( $software );
+
 		$server = 'unknown';
 		if ( false !== strpos( $software, 'apache' ) ) {
 			$server = 'apache';
-		} elseif ( false !== strpos( $software, 'nginx' ) ) {
+		} elseif ( '' !== $product ) {
 			$server = 'nginx';
 		} elseif ( false !== strpos( $software, 'litespeed' ) ) {
 			$server = 'litespeed';
@@ -51,6 +57,7 @@ class ServerProbe {
 
 		return array(
 			'server'        => $server,
+			'product'       => '' !== $product ? $product : $server,
 			'software'      => $software,
 			'sapi'          => $sapi,
 			'strategy'      => $strategy,

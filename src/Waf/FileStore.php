@@ -72,10 +72,12 @@ class FileStore {
 	}
 
 	/**
-	 * Is the IP currently banned (exact or CIDR, honouring expiry)?
+	 * Is the IP currently banned (exact or CIDR, honouring expiry)? The ban file is keyed by the
+	 * canonical spelling ({@see Ip::canonical()}), so the address is looked up in that spelling.
 	 */
 	public function is_banned( string $ip ): bool {
 		$this->load_bans();
+		$ip  = Ip::canonical( $ip );
 		$now = time();
 
 		if ( isset( $this->bans[ $ip ] ) ) {
@@ -96,6 +98,8 @@ class FileStore {
 		if ( ! $this->ban_ranges ) {
 			return false;
 		}
+		// An IPv4-mapped address is matched as IPv4, against the IPv4 ranges.
+		$ip = Ip::canonical( $ip );
 		if ( null !== $this->ban_index ) {
 			return Ip::in_range_index( $ip, $this->ban_index );
 		}
@@ -117,6 +121,69 @@ class FileStore {
 			json_encode( array( 'ips' => $ips, 'ranges' => $ranges, 'index' => $this->ban_index ) ),
 			LOCK_EX
 		);
+	}
+
+	/**
+	 * Add (or extend) a temporary ban for a single IP, merged into `bans.json` under an exclusive
+	 * lock so a concurrent reader/writer never loses it. Only the ip => expiry map is touched; the
+	 * CIDR ranges and their index are read back and written out unchanged (a single IP never
+	 * affects them), so this is cheap enough to run on the request path. A later expiry wins — an
+	 * escalated ban never shortens one already in place, and a permanent ban (0) is left alone.
+	 *
+	 * Unlike {@see write_bans()} (the authoritative DB -> file sync), this is the pre-WordPress
+	 * prepend adding a ban it detected itself; the WP side imports the matching event into the
+	 * BanStore (DB) shortly after, so the ban survives the next authoritative re-sync.
+	 *
+	 * @param string $ip  Address to ban.
+	 * @param int    $ttl Seconds to ban for (<= 0 is a no-op).
+	 * @return bool True when the ban was written (or already covered by a longer/permanent one).
+	 */
+	public function add_ban( string $ip, int $ttl ): bool {
+		$ip = Ip::canonical( $ip );
+		if ( '' === $ip || $ttl <= 0 ) {
+			return false;
+		}
+		$now  = $this->clock ?? time();
+		$exp  = $now + $ttl;
+		$file = $this->dir . '/bans.json';
+		// phpcs:ignore WordPress.WP.AlternativeFunctions, WordPress.PHP.NoSilencedErrors -- shared WAF kernel class; WP_Filesystem is unavailable in the pre-WordPress prepend.
+		$fh = @fopen( $file, 'c+' );
+		if ( ! $fh ) {
+			return false;
+		}
+		@flock( $fh, LOCK_EX ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
+		$data = json_decode( (string) stream_get_contents( $fh ), true );
+		$data = is_array( $data ) ? $data : array();
+		$ips  = isset( $data['ips'] ) && is_array( $data['ips'] ) ? $data['ips'] : array();
+
+		$cur = isset( $ips[ $ip ] ) ? (int) $ips[ $ip ] : null;
+		// Already banned longer, or permanently: nothing to do.
+		if ( 0 === $cur || ( null !== $cur && $cur >= $exp ) ) {
+			@flock( $fh, LOCK_UN ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
+			// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose -- shared WAF kernel class; WP_Filesystem is unavailable in the pre-WordPress prepend.
+			fclose( $fh );
+			return true;
+		}
+
+		$ips[ $ip ]     = $exp;
+		$data['ips']    = $ips;
+		$data['ranges'] = isset( $data['ranges'] ) && is_array( $data['ranges'] ) ? $data['ranges'] : array();
+		if ( ! isset( $data['index'] ) ) {
+			$data['index'] = Ip::build_range_index( $data['ranges'] );
+		}
+
+		ftruncate( $fh, 0 );
+		rewind( $fh );
+		// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite, WordPress.WP.AlternativeFunctions.json_encode_json_encode -- shared WAF kernel class; WP_Filesystem and wp_json_encode() are unavailable in the pre-WordPress prepend.
+		$ok = false !== fwrite( $fh, (string) json_encode( $data ) );
+		@flock( $fh, LOCK_UN ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
+		// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose -- shared WAF kernel class; WP_Filesystem is unavailable in the pre-WordPress prepend.
+		fclose( $fh );
+
+		// Drop the cached ban map so a same-request is_banned() reflects this write.
+		$this->bans      = null;
+		$this->ban_index = null;
+		return $ok;
 	}
 
 	/* ------------------------------ Rate limit ----------------------------- */
@@ -174,11 +241,65 @@ class FileStore {
 	 * @return array{exceeded:bool,count:int}
 	 */
 	public function hit_rate( string $ip, int $limit, int $window ): array {
+		// One counter per address whatever its spelling (a namespaced key is left as it is).
+		$count = $this->count_window( Ip::canonical( $ip ), $window );
+		if ( null === $count ) {
+			return array( 'exceeded' => false, 'count' => 0 );
+		}
+		return array( 'exceeded' => $count > $limit, 'count' => $count );
+	}
+
+	/**
+	 * Burst-shield counter. Identical sliding-window counting to {@see hit_rate()} but on its
+	 * own key namespace, so a short burst window (e.g. 60 requests in 10 s) is tracked wholly
+	 * independently of the steady-state request rate (e.g. 240 in 60 s) for the same IP — one
+	 * never consumes or resets the other. Used by the Optimized-Mode prepend's DDoS shield, the
+	 * pre-WordPress mirror of Standard Mode's {@see \LoyalSecurity\Modules\Firewall\DdosShield}.
+	 *
+	 * @param string $ip     Client IP.
+	 * @param int    $burst  Max requests within the window.
+	 * @param int    $window Window length in seconds.
+	 * @return array{exceeded:bool,count:int}
+	 */
+	public function hit_burst( string $ip, int $burst, int $window ): array {
+		$count = $this->count_window( 'burst|' . Ip::canonical( $ip ), $window );
+		if ( null === $count ) {
+			return array( 'exceeded' => false, 'count' => 0 );
+		}
+		return array( 'exceeded' => $count > $burst, 'count' => $count );
+	}
+
+	/**
+	 * Record one DDoS offence (a ban moment) for an IP and report how many it has had within
+	 * $window seconds, this one included. Drives the escalating ban length: a repeat offender
+	 * inside the window is banned for longer (base x multiplier^(offences-1), capped) with no
+	 * growth in stored state beyond the shared rate buckets. Called once per ban, never per
+	 * request. Returns at least 1.
+	 *
+	 * @param string $ip     Client IP.
+	 * @param int    $window Memory window in seconds (how long repeat offences compound).
+	 * @return int Offence count within the window (>= 1).
+	 */
+	public function record_ddos_offense( string $ip, int $window ): int {
+		$count = $this->count_window( 'ddosesc|' . Ip::canonical( $ip ), max( 1, $window ) );
+		return null === $count ? 1 : max( 1, $count );
+	}
+
+	/**
+	 * Sliding-window request counter shared by {@see hit_rate()} and {@see hit_burst()}: records
+	 * one hit for $key and returns the number of hits still inside $window, or null when the
+	 * bucket file cannot be opened (fail open). See the storage-layout note above.
+	 *
+	 * @param string $key    Bucket key (an IP, or a namespaced key such as 'burst|<ip>').
+	 * @param int    $window Window length in seconds.
+	 * @return int|null
+	 */
+	private function count_window( string $key, int $window ): ?int {
 		$window = max( 1, $window );
 		$res    = max( 1, (int) ceil( $window / self::RATE_SLOTS ) );
-		$count  = $this->with_bucket(
+		return $this->with_bucket(
 			'r',
-			$ip,
+			$key,
 			self::RATE_BUCKETS,
 			self::RATE_BUCKET_ENTRIES,
 			static function ( array $entry, int $now ) use ( $window, $res ): array {
@@ -202,10 +323,6 @@ class FileStore {
 				);
 			}
 		);
-		if ( null === $count ) {
-			return array( 'exceeded' => false, 'count' => 0 );
-		}
-		return array( 'exceeded' => $count > $limit, 'count' => $count );
 	}
 
 	/**
@@ -298,7 +415,7 @@ class FileStore {
 		$per_file = max( 2, intdiv( self::QC_FILE_BUDGET, 16 * $keep + 60 ) );
 		$count    = $this->with_bucket(
 			'q',
-			$ip,
+			Ip::canonical( $ip ),
 			self::QC_BUCKETS,
 			$per_file,
 			static function ( array $entry, int $now ) use ( $sig, $keep, $window ): array {
