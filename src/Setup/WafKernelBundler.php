@@ -82,11 +82,34 @@ class WafKernelBundler {
 
 		$bootstrap_path = $dir . '/loyalsec-waf.php';
 		$ok             = $ok && Filesystem::write( $bootstrap_path, PrependBootstrapTemplate::render() );
-		if ( $ok && function_exists( 'opcache_invalidate' ) ) {
-			opcache_invalidate( $bootstrap_path, true );
+		if ( $ok ) {
+			$this->invalidate_opcache( $dir );
 		}
-
 		return $ok;
+	}
+
+	/**
+	 * Drop the compiled copy of every PHP file in the bundle. A host that never re-checks file
+	 * timestamps (opcache.validate_timestamps=0) otherwise keeps running the previous version's
+	 * classes after the files on disk have been replaced, until PHP is restarted.
+	 *
+	 * @param string $dir The bundle directory.
+	 */
+	private function invalidate_opcache( string $dir ): void {
+		if ( ! function_exists( 'opcache_invalidate' ) || ! is_dir( $dir ) ) {
+			return;
+		}
+		$files = new \RecursiveIteratorIterator( new \RecursiveDirectoryIterator( $dir, \FilesystemIterator::SKIP_DOTS ) );
+		foreach ( $files as $file ) {
+			if ( 'php' !== strtolower( $file->getExtension() ) ) {
+				continue;
+			}
+			// False means opcache is off or its API is restricted: stop, so a restricted host does
+			// not log a warning for every file.
+			if ( ! opcache_invalidate( $file->getPathname(), true ) ) {
+				return;
+			}
+		}
 	}
 
 	/**

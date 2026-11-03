@@ -4,7 +4,7 @@ Tags: security, firewall, malware scanner, waf, two factor authentication
 Requires at least: 6.6
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 1.5.5
+Stable tag: 1.5.6
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -219,6 +219,10 @@ The Optimized Mode prepend is written to fail open: if its configuration or any 
 are missing or unreadable, it does nothing rather than breaking the site. The Setup Wizard
 also self-tests the deployment and automatically rolls back if the test fails.
 
+= How do I switch Optimized Mode off by hand? =
+
+If your site does not load after a server or plugin change, open the `.htaccess` file (or `.user.ini`) in your site's root folder and delete the Loyal Security block: the lines between `# BEGIN Loyal Security WAF` and `# END Loyal Security WAF` in `.htaccess`, or the `auto_prepend_file` line that mentions Loyal Security in `.user.ini`. Leave the rest of the file alone. On `.user.ini` sites PHP can take up to five minutes to notice the change. Loyal Security puts Optimized Mode back by itself on the next visit. If you cannot edit the file, ask your host to do it.
+
 = Is anything in this plugin limited or locked? =
 
 No. Every feature in this plugin is complete and has no time, usage or licence limits.
@@ -293,6 +297,9 @@ add its address under Firewall → Trusted proxies.
 4. Live Traffic monitor — real-time request feed with user-agent classification.
 
 == Changelog ==
+
+= 1.5.6 =
+* Fix: Optimized Mode is refreshed automatically after the plugin is updated.
 
 = 1.5.5 =
 * Fix: Two-factor recovery codes now work with current WordPress password hashing.
@@ -452,6 +459,9 @@ add its address under Firewall → Trusted proxies.
 * Fix: `Tested up to` bumped to the current WordPress release.
 
 == Upgrade Notice ==
+
+= 1.5.6 =
+Recommended for sites that use Optimized Mode.
 
 = 1.5.5 =
 If you use Custom Login URL on Nginx, re-copy the updated server rules shown in the plugin after updating.

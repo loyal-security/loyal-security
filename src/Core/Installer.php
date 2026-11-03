@@ -29,8 +29,14 @@ class Installer {
 		Cron::clear_retired_events();
 		Assets::remove_legacy_htaccess();
 		// 1.4.0: bans stored before addresses were canonicalised (IPv6 spellings).
-		if ( \LoyalSecurity\Modules\Firewall\BanStore::upgrade_stored_ips() ) {
-			update_option( self::VERSION_OPTION, LOYALSEC_DB_VERSION, true );
+		// An upgrade step that cannot run leaves the old version recorded and is retried on a
+		// later request; it must never be able to stop the site loading.
+		try {
+			if ( \LoyalSecurity\Modules\Firewall\BanStore::upgrade_stored_ips() ) {
+				update_option( self::VERSION_OPTION, LOYALSEC_DB_VERSION, true );
+			}
+		} catch ( \Throwable $e ) {
+			\LoyalSecurity\Support\Debug::log( 'database upgrade postponed - ' . $e->getMessage() );
 		}
 	}
 

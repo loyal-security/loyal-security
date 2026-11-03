@@ -46,7 +46,7 @@ class PrependBootstrapTemplate {
 	 * Render the standalone WAF prepend bootstrapper source.
 	 */
 	public static function render(): string {
-		return <<<'LOYALSEC_PREPEND_BOOTSTRAP'
+		$source = <<<'LOYALSEC_PREPEND_BOOTSTRAP'
 <?php
 /**
  * Loyal Security — Standalone WAF Bootstrapper (Optimized Mode).
@@ -72,6 +72,14 @@ class PrependBootstrapTemplate {
 // Marker so the shared WAF classes (which normally require ABSPATH) may load here.
 if ( ! defined( 'LOYALSEC_WAF_PREPEND' ) ) {
 	define( 'LOYALSEC_WAF_PREPEND', true );
+}
+
+// The plugin version that rendered this copy (filled in by render()). The plugin compares it with
+// its own version before it boots: the classes this file loads stay in memory for the whole
+// request, so a copy left behind by an update must be refreshed before the new plugin runs
+// against it. See StaleKernelGuard. Defined before anything below can return early.
+if ( ! defined( 'LOYALSEC_WAF_KERNEL_VERSION' ) ) {
+	define( 'LOYALSEC_WAF_KERNEL_VERSION', '__LOYALSEC_KERNEL_VERSION__' );
 }
 
 /**
@@ -557,5 +565,7 @@ if ( ! function_exists( 'loyalsec_waf_block' ) ) {
 } )();
 
 LOYALSEC_PREPEND_BOOTSTRAP;
+
+		return str_replace( '__LOYALSEC_KERNEL_VERSION__', LOYALSEC_VERSION, $source );
 	}
 }
