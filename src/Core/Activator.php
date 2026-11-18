@@ -36,7 +36,7 @@ class Activator {
 		Installer::install();
 		// Re-activating over an older install skips Installer::maybe_install(), so its data
 		// upgrade runs here too (idempotent; nothing to do on a fresh install).
-		if ( \LoyalSecurity\Modules\Firewall\BanStore::upgrade_stored_ips() ) {
+		if ( Installer::upgrade_data() ) {
 			update_option( 'loyalsec_db_version', LOYALSEC_DB_VERSION, true );
 		}
 

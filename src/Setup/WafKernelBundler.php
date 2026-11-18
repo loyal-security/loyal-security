@@ -13,8 +13,8 @@ use LoyalSecurity\Support\Filesystem;
 use LoyalSecurity\Support\Storage;
 
 /**
- * The WAF kernel classes (`src/Waf/*.php`), `src/Support/Ip.php`, and the two bundled rule data
- * files (`data/waf-signatures.php`, `data/virtual-patches.php`) are used by BOTH Standard Mode
+ * The WAF kernel classes (`src/Waf/*.php`), `src/Support/Ip.php`, and the three bundled data
+ * files (`data/waf-signatures.php`, `data/virtual-patches.php`, `data/bot-ranges.php`) are used by BOTH Standard Mode
  * (PSR-4 autoloaded inside the plugin, after WordPress has booted) and Optimized Mode (the
  * pre-WordPress prepend). Shipping the same physical files to both consumers meant they needed a
  * guard that tolerates `ABSPATH` being undefined — which is exactly what WordPress.org's Plugin
@@ -43,6 +43,15 @@ class WafKernelBundler {
 	private const DEPLOYED_GUARD = "if ( ! defined( 'ABSPATH' ) && ! defined( 'LOYALSEC_WAF_PREPEND' ) ) {\n\texit;\n}";
 
 	/**
+	 * Root namespace of the classes in the deployed copy (KAN-80). The plugin's own classes keep
+	 * `LoyalSecurity\Waf\*` and `LoyalSecurity\Support\Ip`; the copy declares the same classes under
+	 * this root instead, so the copy that runs before WordPress can never be mistaken for, or
+	 * shadow, the plugin's own classes after an update. It is a separate root (not a child of
+	 * `LoyalSecurity\`) so the plugin's PSR-4 autoloader can never resolve one to the other.
+	 */
+	public const KERNEL_NAMESPACE = 'LoyalSecurityWafKernel';
+
+	/**
 	 * Absolute path to the deployed WAF-kernel bundle directory, or '' if the uploads directory
 	 * is unavailable.
 	 */
@@ -51,6 +60,23 @@ class WafKernelBundler {
 		// fixed path, and the bundle only holds PHP that prints nothing when requested.
 		$root = Storage::root();
 		return '' === $root ? '' : trailingslashit( $root ) . 'waf-kernel';
+	}
+
+	/**
+	 * The deployed bundle directory of the network's main site, which is the one a multisite
+	 * install's single `auto_prepend_file` directive points at. On a single site, or on the main
+	 * site itself, this is {@see deploy_dir()}.
+	 */
+	public function main_site_deploy_dir(): string {
+		if ( ! PrependInstaller::is_network_subsite() ) {
+			return $this->deploy_dir();
+		}
+		switch_to_blog( PrependInstaller::main_site_id() );
+		try {
+			return $this->deploy_dir();
+		} finally {
+			restore_current_blog();
+		}
 	}
 
 	/**
@@ -72,20 +98,41 @@ class WafKernelBundler {
 		$this->harden( $dir );
 
 		$transform = static function ( string $contents, string $relative_path ): string {
-			return str_replace( self::MASTER_GUARD, self::DEPLOYED_GUARD, $contents );
+			return self::deployed_source( $contents );
 		};
 
-		$ok = Filesystem::copy_dir( LOYALSEC_PATH . 'src/Waf', $dir . '/src/Waf', $transform );
+		$ok = Filesystem::copy_dir( LOYALSEC_PATH . 'src/Waf', $dir . '/src/Waf', $transform, true );
 		$ok = $ok && $this->guarded_copy( LOYALSEC_PATH . 'src/Support/Ip.php', $dir . '/src/Support/Ip.php' );
 		$ok = $ok && $this->guarded_copy( LOYALSEC_PATH . 'data/waf-signatures.php', $dir . '/data/waf-signatures.php' );
 		$ok = $ok && $this->guarded_copy( LOYALSEC_PATH . 'data/virtual-patches.php', $dir . '/data/virtual-patches.php' );
+		// Published IP ranges of known good bots (BotSignatures::match_range() reads them from the same relative path).
+		$ok = $ok && $this->guarded_copy( LOYALSEC_PATH . 'data/bot-ranges.php', $dir . '/data/bot-ranges.php' );
 
 		$bootstrap_path = $dir . '/loyalsec-waf.php';
-		$ok             = $ok && Filesystem::write( $bootstrap_path, PrependBootstrapTemplate::render() );
+		$ok             = $ok && Filesystem::write_atomic( $bootstrap_path, PrependBootstrapTemplate::render() );
 		if ( $ok ) {
 			$this->invalidate_opcache( $dir );
 		}
 		return $ok;
+	}
+
+	/**
+	 * Turn the source of a bundled file into the source the deployed copy gets: the direct-access
+	 * guard the prepend can satisfy, and the copy's own namespace.
+	 *
+	 * Only the namespace declaration and `use` statements of the two bundled families (`Waf`,
+	 * `Support`) are renamed; a class the bundle does not carry keeps its name. The files hold no
+	 * other reference to these namespaces (the tests fail if that changes).
+	 *
+	 * @param string $contents Source of a bundled file.
+	 */
+	public static function deployed_source( string $contents ): string {
+		$contents = str_replace( self::MASTER_GUARD, self::DEPLOYED_GUARD, $contents );
+		return (string) preg_replace(
+			'/(?<!\w)LoyalSecurity(?=\\\\(?:Waf|Support)(?:\\\\|;))/',
+			self::KERNEL_NAMESPACE,
+			$contents
+		);
 	}
 
 	/**
@@ -128,8 +175,9 @@ class WafKernelBundler {
 		if ( ! is_dir( $dir ) ) {
 			wp_mkdir_p( $dir );
 		}
-		$contents = str_replace( self::MASTER_GUARD, self::DEPLOYED_GUARD, $contents );
-		$ok       = Filesystem::write( $to, $contents );
+		$contents = self::deployed_source( $contents );
+		// Atomic: a request that includes the file while it is replaced sees the old or the new one, never half.
+		$ok       = Filesystem::write_atomic( $to, $contents );
 		if ( $ok && function_exists( 'opcache_invalidate' ) ) {
 			opcache_invalidate( $to, true );
 		}

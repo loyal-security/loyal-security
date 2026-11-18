@@ -380,9 +380,18 @@ class NotificationsController extends AbstractController {
 	 * Add an IP to the firewall's ip_whitelist setting.
 	 * The IP will bypass all firewall checks on future requests.
 	 *
-	 * @return array{action:string,value:string,description:string}
+	 * The address first gets the save-time check every other path that writes this list has (KAN-172,
+	 * {@see \LoyalSecurity\Modules\Firewall\WhitelistRanges::check_entry()}). The alerts it serves carry a plain
+	 * address, but a range is refused or normalised the same way, and the range cap is kept.
+	 *
+	 * @return array{action:string,value:string,description:string}|\WP_Error
 	 */
-	private function whitelist_ip( string $ip ): array {
+	private function whitelist_ip( string $ip ) {
+		$checked = \LoyalSecurity\Modules\Firewall\WhitelistRanges::check_entry( $ip );
+		if ( null !== $checked['error'] ) {
+			return new \WP_Error( 'loyalsec_bad_range', $checked['message'] );
+		}
+		$ip = $checked['value'];
 		if ( \LoyalSecurity\Modules\Firewall\BanStore::is_proxy_address( $ip ) ) {
 			return array(
 				'action'      => 'refused_proxy_ip',
@@ -397,6 +406,14 @@ class NotificationsController extends AbstractController {
 		$settings = $this->container->make( 'settings' );
 		$current  = array_values( array_unique( array_filter( (array) $settings->get( 'firewall', 'ip_whitelist', array() ) ) ) );
 		if ( ! in_array( $ip, $current, true ) ) {
+			$ranges = count( array_filter( $current, static fn( $e ) => is_string( $e ) && false !== strpos( $e, '/' ) ) );
+			if ( false !== strpos( $ip, '/' ) && $ranges >= \LoyalSecurity\Modules\Firewall\WhitelistRanges::MAX_RANGES ) {
+				return new \WP_Error(
+					'loyalsec_too_many_ranges',
+					/* translators: %d: the most IP ranges the allowed list can hold. */
+					sprintf( __( 'Too many IP ranges. The allowed list can hold at most %d ranges; use fewer, narrower ones.', 'loyal-security' ), \LoyalSecurity\Modules\Firewall\WhitelistRanges::MAX_RANGES )
+				);
+			}
 			$current[] = $ip;
 			$settings->update_module( 'firewall', array( 'ip_whitelist' => $current ) );
 		}

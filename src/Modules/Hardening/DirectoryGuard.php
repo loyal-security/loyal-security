@@ -178,11 +178,14 @@ class DirectoryGuard {
 			return true;
 		}
 		// WordPress clears the query vars for some 404s, so fall back to the path itself.
-		$path = (string) wp_parse_url( \LoyalSecurity\Support\RequestVars::uri(), PHP_URL_PATH );
-		if ( '' === $path ) {
+		// The path as sent (a cleaned copy would delete the characters an attacker adds), and as
+		// WordPress decodes it for rewrite matching.
+		$raw = \LoyalSecurity\Support\RequestVars::raw_path();
+		if ( '' === $raw ) {
 			return false;
 		}
-		return 1 === preg_match( '#/' . preg_quote( $this->author_base(), '#' ) . '/#i', trailingslashit( $path ) );
+		$pattern = '#/' . preg_quote( $this->author_base(), '#' ) . '/#i';
+		return 1 === preg_match( $pattern, trailingslashit( $raw ) ) || 1 === preg_match( $pattern, trailingslashit( rawurldecode( $raw ) ) );
 	}
 
 	/**
@@ -293,16 +296,42 @@ class DirectoryGuard {
 
 	/**
 	 * Whether this is a REST API request. Runs on `init`, before WordPress defines REST_REQUEST,
-	 * so it reads the path and the `rest_route` parameter.
+	 * so it makes the two tests core's rest_api_loaded() makes: a non-empty string `rest_route`
+	 * query parameter, or a path under the REST prefix (also as `/index.php/wp-json/`, and with
+	 * the prefix percent-encoded, which WordPress urldecodes before routing).
+	 *
+	 * A substring test on the raw query string (`rest_route=` anywhere in it) let `/?author=1&x=rest_route=`
+	 * pass as REST, and the author redirect then leaked the login name this guard exists to hide.
 	 */
 	private function is_rest_request(): bool {
-		$uri = \LoyalSecurity\Support\RequestVars::uri();
-		if ( false !== strpos( (string) wp_parse_url( $uri, PHP_URL_QUERY ), 'rest_route=' ) ) {
+		// Both readings are the ones WordPress acts on: `rest_route` from $_GET (not from a cleaned
+		// copy of the URI: esc_url_raw() removes %0a and `{`, so `?rest_route%0a=x` read as REST here
+		// while WordPress saw another parameter and served the page), the path from the raw URI.
+		if ( '' !== \LoyalSecurity\Support\RequestVars::rest_route() ) {
 			return true;
 		}
+		$uri    = \LoyalSecurity\Support\RequestVars::raw_uri();
 		$prefix = (string) wp_parse_url( get_rest_url(), PHP_URL_PATH );
-		$path   = (string) wp_parse_url( $uri, PHP_URL_PATH );
-		return '' !== $prefix && 0 === strpos( trailingslashit( $path ), trailingslashit( $prefix ) );
+		if ( '' === $prefix ) {
+			return false;
+		}
+		$prefix   = trailingslashit( $prefix );
+		$prefixes = array( $prefix );
+		$slug     = '/' . trim( rest_get_url_prefix(), '/' ) . '/';
+		if ( strlen( $prefix ) >= strlen( $slug ) && substr( $prefix, -strlen( $slug ) ) === $slug ) {
+			$prefixes[] = substr( $prefix, 0, -strlen( $slug ) ) . '/index.php' . $slug; // The no-rewrite spelling.
+		}
+		// WordPress trims the leading slashes of the path, so `//wp-json/...` is REST too.
+		$path = '/' . ltrim( substr( $uri, 0, strcspn( $uri, '?#' ) ), '/' );
+		foreach ( array( $path, '/' . ltrim( rawurldecode( $path ), '/' ) ) as $candidate ) {
+			$candidate = trailingslashit( $candidate );
+			foreach ( $prefixes as $p ) {
+				if ( 0 === strpos( $candidate, $p ) ) {
+					return true;
+				}
+			}
+		}
+		return false;
 	}
 
 	/**

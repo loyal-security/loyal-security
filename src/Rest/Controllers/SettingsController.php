@@ -13,6 +13,7 @@ use LoyalSecurity\Rest\AbstractController;
 use LoyalSecurity\Core\Settings;
 use LoyalSecurity\Modules\Audit\Logger;
 use LoyalSecurity\Modules\Audit\EventCatalog;
+use LoyalSecurity\Modules\Firewall\WhitelistRanges;
 use WP_REST_Request;
 
 /**
@@ -119,7 +120,106 @@ class SettingsController extends AbstractController {
 	public function get_settings( WP_REST_Request $request ) { // phpcs:ignore Generic.CodeAnalysis.UnusedFunctionParameter
 		/** @var Settings $settings */
 		$settings = $this->container->make( 'settings' );
-		return $this->ok( $this->without_retired_keys( $settings->all_merged() ) );
+		return $this->ok( $this->mask_all_secrets( $this->without_retired_keys( $settings->all_merged() ) ) );
+	}
+
+	/**
+	 * Settings that hold a secret (a licence key, an API key). Responses show only the last four
+	 * characters behind a run of bullets; a save that sends that masked text back leaves the stored
+	 * value alone, so opening a screen and saving never overwrites a key with its own mask.
+	 *
+	 * @var array<string, string[]>
+	 */
+	private const SECRET_KEYS = array(
+		'threatintel' => array( 'license_key' ),
+		'auth'        => array( 'captcha_secret_key' ),
+		'hardening'   => array( 'safe_browsing_api_key' ),
+	);
+
+	/** The bullets every masked secret starts with. */
+	private const MASK = '••••••••';
+
+	/**
+	 * A secret as shown in responses: bullets and its last four characters (all bullets when it is that short).
+	 *
+	 * @param mixed $value Stored value.
+	 * @return string '' for an empty value.
+	 */
+	public static function mask_secret( $value ): string {
+		$value = is_string( $value ) ? $value : '';
+		if ( '' === $value ) {
+			return '';
+		}
+		return self::MASK . ( strlen( $value ) > 8 ? substr( $value, -4 ) : '' );
+	}
+
+	/**
+	 * Whether a submitted value is exactly the masked text this controller sends out for the stored secret
+	 * (so it means "unchanged").
+	 *
+	 * @param mixed $value  Submitted value.
+	 * @param mixed $stored Stored secret.
+	 */
+	private static function is_unchanged_mask( $value, $stored ): bool {
+		return is_string( $value ) && '' !== $value && self::mask_secret( $stored ) === $value;
+	}
+
+	/**
+	 * A submitted secret that starts with the bullets but is not the mask of the stored one: a key typed or
+	 * pasted into a field that still showed the mask. Saving it would either keep the old key while saying "saved"
+	 * or store the bullets, so the save is refused and the owner is told to clear the field first.
+	 *
+	 * @param string              $module Module id.
+	 * @param array<string,mixed> $values Submitted values of that module.
+	 * @param Settings            $settings Settings.
+	 * @return \WP_Error|null
+	 */
+	private function check_secrets( string $module, array $values, $settings ) {
+		foreach ( self::SECRET_KEYS[ $module ] ?? array() as $key ) {
+			// Keys the plugin keeps itself are never written here, so a stale masked copy of one is no conflict.
+			if ( in_array( $key, self::INTERNAL_KEYS[ $module ] ?? array(), true ) ) {
+				continue;
+			}
+			// Any bullet inside the value means the hidden text was edited, not a real key.
+			if ( ! array_key_exists( $key, $values ) || ! is_string( $values[ $key ] ) || false === strpos( $values[ $key ], '•' ) ) {
+				continue;
+			}
+			if ( ! self::is_unchanged_mask( $values[ $key ], $settings->get( $module, $key, '' ) ) ) {
+				return $this->fail( 'loyalsec_masked_secret', __( 'A secret key field still holds the hidden text. Clear the field, then paste the full key.', 'loyal-security' ), 400 );
+			}
+		}
+		return null;
+	}
+
+	/**
+	 * Mask every secret of one module's settings.
+	 *
+	 * @param string              $module Module id.
+	 * @param array<string,mixed> $values That module's settings.
+	 * @return array<string,mixed>
+	 */
+	private function mask_secrets( string $module, array $values ): array {
+		foreach ( self::SECRET_KEYS[ $module ] ?? array() as $key ) {
+			if ( array_key_exists( $key, $values ) ) {
+				$values[ $key ] = self::mask_secret( $values[ $key ] );
+			}
+		}
+		return $values;
+	}
+
+	/**
+	 * Mask every secret of the merged settings of all modules.
+	 *
+	 * @param array<string, array<string, mixed>> $merged All settings.
+	 * @return array<string, array<string, mixed>>
+	 */
+	private function mask_all_secrets( array $merged ): array {
+		foreach ( array_keys( self::SECRET_KEYS ) as $module ) {
+			if ( isset( $merged[ $module ] ) && is_array( $merged[ $module ] ) ) {
+				$merged[ $module ] = $this->mask_secrets( $module, $merged[ $module ] );
+			}
+		}
+		return $merged;
 	}
 
 	/**
@@ -276,19 +376,42 @@ class SettingsController extends AbstractController {
 			return $this->fail( 'loyalsec_empty_batch', __( 'No settings provided.', 'loyal-security' ), 422 );
 		}
 
+		// The allowed-IP list is checked first for the whole batch: a refused range applies nothing (KAN-159).
+		foreach ( $modules as $module => $values ) {
+			if ( is_string( $module ) && is_array( $values ) ) {
+				$refusal = $this->check_whitelist( $module, $values );
+				if ( null !== $refusal ) {
+					return $refusal;
+				}
+				$modules[ $module ] = $values;
+			}
+		}
+
+		foreach ( $modules as $module => $values ) {
+			if ( is_string( $module ) && is_array( $values ) ) {
+				$conflict = $this->check_secrets( $module, $values, $settings );
+				if ( null !== $conflict ) {
+					return $conflict;
+				}
+			}
+		}
+
 		$applied = array();
 		foreach ( $modules as $module => $values ) {
 			if ( ! is_string( $module ) || ! is_array( $values ) ) {
 				continue;
 			}
-			$known = $settings->for_module( $module );
+			$known   = $settings->for_module( $module );
+			$retired = array_merge( self::RETIRED_KEYS[ $module ] ?? array(), self::INTERNAL_KEYS[ $module ] ?? array() );
 			if ( empty( $known ) ) {
 				continue; // unknown module id — skip silently
 			}
 			$cleaned = array();
 			foreach ( $values as $key => $value ) {
-				if ( array_key_exists( $key, $known ) ) {
-					$cleaned[ $key ] = $this->coerce( $known[ $key ], $value );
+				// Keys the plugin keeps itself (and the retired ones) are never written through this route.
+				if ( array_key_exists( $key, $known ) && ! in_array( $key, $retired, true )
+					&& ! ( in_array( $key, self::SECRET_KEYS[ $module ] ?? array(), true ) && self::is_unchanged_mask( $value, $known[ $key ] ) ) ) {
+					$cleaned[ $key ] = $this->coerce_setting( $module, $key, $known[ $key ], $value );
 				}
 			}
 			if ( ! empty( $cleaned ) ) {
@@ -319,13 +442,25 @@ class SettingsController extends AbstractController {
 			unset( $values['module'] );
 		}
 
+		// The firewall's allowed-IP list: ranges are checked and normalised, a refused one is a 400 (KAN-159).
+		$refusal = $this->check_whitelist( $module, $values );
+		if ( null !== $refusal ) {
+			return $refusal;
+		}
+
+		$conflict = $this->check_secrets( $module, $values, $settings );
+		if ( null !== $conflict ) {
+			return $conflict;
+		}
+
 		// Only allow keys that already exist in the module's defaults (whitelist).
 		$known   = $settings->for_module( $module );
 		$retired = array_merge( self::RETIRED_KEYS[ $module ] ?? array(), self::INTERNAL_KEYS[ $module ] ?? array() );
 		$cleaned = array();
 		foreach ( $values as $key => $value ) {
-			if ( array_key_exists( $key, $known ) && ! in_array( $key, $retired, true ) ) {
-				$cleaned[ $key ] = $this->coerce( $known[ $key ], $value );
+			if ( array_key_exists( $key, $known ) && ! in_array( $key, $retired, true )
+				&& ! ( in_array( $key, self::SECRET_KEYS[ $module ] ?? array(), true ) && self::is_unchanged_mask( $value, $known[ $key ] ) ) ) {
+				$cleaned[ $key ] = $this->coerce_setting( $module, $key, $known[ $key ], $value );
 			}
 		}
 
@@ -339,7 +474,54 @@ class SettingsController extends AbstractController {
 		$logger = $this->container->make( 'logger' );
 		$logger->log( EventCatalog::SETTING_CHANGED, array( 'module' => $module, 'keys' => array_keys( $cleaned ) ) );
 
-		return $this->ok( $settings->for_module( $module ) );
+		// Same view as GET /settings: retired settings never come back, secrets stay masked.
+		$shown = $this->without_retired_keys( array( $module => $settings->for_module( $module ) ) );
+		return $this->ok( $this->mask_secrets( $module, $shown[ $module ] ) );
+	}
+
+	/**
+	 * Check the firewall's allowed-IP list when one is submitted: every CIDR range must be within the floor the
+	 * matcher enforces (IPv4 /16, IPv6 /32), is stored with its host bits cleared, and at most 50 are kept
+	 * ({@see WhitelistRanges}). Plain entries pass as typed. The normalised list replaces the submitted one.
+	 *
+	 * @param string               $module Module id.
+	 * @param array<string,mixed> &$values Submitted values of that module.
+	 * @return WP_Error|null A 400 naming the entry, or null.
+	 */
+	private function check_whitelist( string $module, array &$values ) {
+		if ( 'firewall' !== $module || ! array_key_exists( 'ip_whitelist', $values ) || ! is_array( $values['ip_whitelist'] ) ) {
+			return null;
+		}
+		$res = WhitelistRanges::check_list( $values['ip_whitelist'] );
+		if ( null !== $res['error'] ) {
+			return $this->fail( 'loyalsec_bad_whitelist', $res['message'], 400 );
+		}
+		$values['ip_whitelist'] = $res['list'];
+		return null;
+	}
+
+	/**
+	 * Coerce one submitted setting, with the range rules of the few that have them. The CSP
+	 * readiness periods are clamped here as well as on the CSP screen's own route (and again when
+	 * they are read), so a value written through this generic route can never be 0 or absurd; a
+	 * value that is not a number leaves the stored one alone.
+	 *
+	 * @param string $module  Module id.
+	 * @param string $key     Setting key.
+	 * @param mixed  $current Current (or default) value.
+	 * @param mixed  $value   Submitted value.
+	 * @return mixed
+	 */
+	private function coerce_setting( string $module, string $key, $current, $value ) {
+		if ( 'csp' === $module && in_array( $key, array( 'cooldown_hours', 'enforce_ready_days' ), true ) ) {
+			if ( ! \LoyalSecurity\Modules\Csp\CspModule::is_window_input( $value ) ) {
+				return $current;
+			}
+			return 'cooldown_hours' === $key
+				? \LoyalSecurity\Modules\Csp\CspModule::normalise_quiet_hours( $value )
+				: \LoyalSecurity\Modules\Csp\CspModule::normalise_enforce_days( $value );
+		}
+		return $this->coerce( $current, $value );
 	}
 
 	/**

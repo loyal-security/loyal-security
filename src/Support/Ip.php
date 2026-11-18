@@ -335,6 +335,123 @@ final class Ip {
 	}
 
 	/**
+	 * Narrowest prefix an allowed-IP (firewall whitelist) range may have (KAN-159): IPv4 /16, IPv6 /32. An entry
+	 * on that list skips the whole firewall, so the Settings screen and the Setup Wizard refuse anything wider when
+	 * it is saved (class BotTrust's "wide" floor, kept equal); this is the same floor again at match time, so an
+	 * option edited by hand can never make "allowed" mean "everybody". A prefix of 0 never matches.
+	 */
+	public const WHITELIST_MIN_BITS_V4 = 16;
+	public const WHITELIST_MIN_BITS_V6 = 32;
+
+	/**
+	 * Whether an address is inside one of a list of CIDR ranges, with a floor on how wide a range may be: an
+	 * entry that is malformed, has no prefix, or has a prefix shorter than the floor for its family is skipped
+	 * (never matches). Any IPv6 spelling matches, an IPv4-mapped IPv6 address is looked up as the IPv4 address
+	 * it carries, and a prefix that is not on a byte boundary (`/29`) is compared bit by bit. An invalid address
+	 * matches nothing. No WordPress, no DNS, no data file: the same answer in Standard Mode and in the
+	 * Optimized-Mode copy.
+	 *
+	 * @param string            $ip           Client address, any valid spelling.
+	 * @param array<int,mixed>  $ranges       CIDR text (`203.0.113.0/24`, `2001:db8::/32`); other values are skipped.
+	 * @param int               $min_bits_v4  Narrowest allowed IPv4 prefix length.
+	 * @param int               $min_bits_v6  Narrowest allowed IPv6 prefix length.
+	 */
+	public static function in_range_list( string $ip, array $ranges, int $min_bits_v4, int $min_bits_v6 ): bool {
+		if ( ! $ranges || false === filter_var( trim( $ip ), FILTER_VALIDATE_IP ) ) {
+			return false;
+		}
+		$ip  = self::canonical( $ip );
+		$bin = @inet_pton( $ip ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- validated above.
+		if ( false === $bin ) {
+			return false;
+		}
+		$is_v4 = 4 === strlen( $bin );
+		foreach ( $ranges as $range ) {
+			if ( ! is_string( $range ) ) {
+				continue;
+			}
+			$range = trim( $range );
+			$slash = strpos( $range, '/' );
+			if ( false === $slash ) {
+				continue;
+			}
+			$bits_text = substr( $range, $slash + 1 );
+			if ( '' === $bits_text || ! ctype_digit( $bits_text ) ) {
+				continue;
+			}
+			$cidr = self::canonical_cidr( $range );
+			$base = substr( $cidr, 0, (int) strpos( $cidr . '/', '/' ) );
+			$net  = @inet_pton( $base ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- malformed entries are skipped.
+			if ( false === $net || ( 4 === strlen( $net ) ) !== $is_v4 ) {
+				continue;
+			}
+			$bits = (int) substr( $cidr, (int) strpos( $cidr . '/', '/' ) + 1 );
+			if ( $bits < ( $is_v4 ? $min_bits_v4 : $min_bits_v6 ) || $bits > 8 * strlen( $net ) ) {
+				continue;
+			}
+			if ( self::cidr_match( $ip, $base . '/' . $bits ) ) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/**
+	 * Whether a visitor's address is on the firewall's allowed-IP list (KAN-159): equal to an entry (any spelling of
+	 * an IPv6 address; an IPv4-mapped IPv6 address is its IPv4 address) or inside an entry that is a CIDR range no
+	 * wider than {@see WHITELIST_MIN_BITS_V4} / {@see WHITELIST_MIN_BITS_V6}. Entries that are not valid are skipped.
+	 *
+	 * @param string           $ip      Client address.
+	 * @param array<int,mixed> $entries The list: plain addresses and ranges.
+	 */
+	public static function in_whitelist( string $ip, array $entries ): bool {
+		$ip = self::canonical( $ip );
+		if ( ! self::is_valid( $ip ) ) {
+			return false;
+		}
+		$ranges = array();
+		foreach ( $entries as $entry ) {
+			if ( ! is_string( $entry ) ) {
+				continue;
+			}
+			if ( false === strpos( $entry, '/' ) ) {
+				if ( self::canonical( $entry ) === $ip ) {
+					return true;
+				}
+				continue;
+			}
+			$ranges[] = $entry;
+		}
+		return $ranges && self::in_range_list( $ip, $ranges, self::WHITELIST_MIN_BITS_V4, self::WHITELIST_MIN_BITS_V6 );
+	}
+
+	/**
+	 * Whether an allowed-IP entry is a well-formed CIDR range that is wider than the floor (so the matcher ignores
+	 * it), including a `/0`. A plain address, a range within the floor and text that is not a range are all false.
+	 *
+	 * @param string $entry One stored entry.
+	 */
+	public static function whitelist_range_too_wide( string $entry ): bool {
+		$entry = trim( $entry );
+		$slash = strpos( $entry, '/' );
+		if ( false === $slash ) {
+			return false;
+		}
+		$base = substr( $entry, 0, $slash );
+		$bits = substr( $entry, $slash + 1 );
+		if ( ! self::is_valid( $base ) || '' === $bits || ! ctype_digit( $bits ) ) {
+			return false;
+		}
+		$cidr = self::canonical_cidr( $entry );
+		$bits = (int) substr( $cidr, (int) strpos( $cidr . '/', '/' ) + 1 );
+		$v6   = false !== strpos( substr( $cidr, 0, (int) strpos( $cidr . '/', '/' ) ), ':' );
+		if ( $bits > ( $v6 ? 128 : 32 ) ) {
+			return false;
+		}
+		return $bits < ( $v6 ? self::WHITELIST_MIN_BITS_V6 : self::WHITELIST_MIN_BITS_V4 );
+	}
+
+	/**
 	 * Build a lookup index from CIDR ranges and plain IPs: per address family, the ranges as
 	 * sorted, merged [first, last] pairs of fixed-width hex, so {@see in_range_index()} can
 	 * binary-search them. Checking an IP against thousands of ranges then takes a dozen string

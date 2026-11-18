@@ -287,11 +287,13 @@ class BackupModule extends AbstractModule {
 		}
 		$root = \LoyalSecurity\Support\Storage::root();
 		if ( '' !== $root ) {
-			if ( glob( $root . '/backups/*', GLOB_ONLYDIR ) ) {
+			if ( \LoyalSecurity\Support\Filesystem::children( $root . '/backups', '', '', 'dir' ) ) {
 				return true;
 			}
-			foreach ( (array) glob( $root . '/data-*/backups/*', GLOB_ONLYDIR ) as $unused ) {
-				return true; // A data folder left by a lost key option.
+			foreach ( \LoyalSecurity\Support\Storage::data_dirs() as $data_dir ) {
+				if ( \LoyalSecurity\Support\Filesystem::children( $data_dir . '/backups', '', '', 'dir' ) ) {
+					return true; // A data folder left by a lost key option.
+				}
 			}
 		}
 		global $wpdb;
@@ -397,7 +399,7 @@ class BackupModule extends AbstractModule {
 		$root = $store->dir();
 		if ( '' !== $root ) {
 			$dirs = array();
-			foreach ( (array) glob( $root . '/*', GLOB_ONLYDIR ) as $dir ) {
+			foreach ( \LoyalSecurity\Support\Filesystem::children( $root, '', '', 'dir' ) as $dir ) {
 				$dirs[ (string) $dir ] = (int) @filemtime( (string) $dir ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
 			}
 			arsort( $dirs );

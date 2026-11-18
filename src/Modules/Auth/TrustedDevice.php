@@ -34,6 +34,17 @@ class TrustedDevice {
 	private const META_KEY = '_loyalsec_trusted_devices';
 
 	/**
+	 * Usermeta key holding the per-user trust epoch. Every device record carries the epoch that
+	 * was current when it was issued, and only records matching the current epoch are honoured.
+	 * Changing the epoch therefore invalidates every earlier record at once, whether or not the
+	 * record list itself could be cleaned up.
+	 */
+	private const EPOCH_META_KEY = '_loyalsec_td_epoch';
+
+	/** Option set once the one-time cleanup of pre-epoch records has completed. */
+	private const UPGRADE_OPTION = 'loyalsec_td_epoch_upgraded';
+
+	/**
 	 * Issue a fresh trusted-device token for a user: persist its hash in usermeta and set the
 	 * browser cookie.
 	 */
@@ -47,6 +58,13 @@ class TrustedDevice {
 			$ttl = self::COOKIE_TTL;
 		}
 
+		// Every record carries a non-empty epoch. If the user has none yet, create it first; if it
+		// cannot be stored, issue nothing (the user is simply asked for the code next time).
+		$epoch = $this->ensure_epoch( $user_id );
+		if ( '' === $epoch ) {
+			return;
+		}
+
 		$token = Crypto::token( 32 );
 		$now   = time();
 
@@ -56,10 +74,11 @@ class TrustedDevice {
 			'issued_at'  => $now,
 			'expires_at' => $now + $ttl,
 			'user_agent' => $this->current_user_agent(),
+			'epoch'      => $epoch,
 		);
 
-		// Keep the list tidy: drop expired entries before saving.
-		$devices = $this->prune( $devices );
+		// Keep the list tidy: drop expired and superseded entries before saving.
+		$devices = $this->prune( $devices, $user_id );
 		update_user_meta( $user_id, self::META_KEY, $devices );
 
 		$value = $this->encode_cookie( $user_id, $token );
@@ -87,10 +106,20 @@ class TrustedDevice {
 		$hash    = hash( 'sha256', $token );
 		$now     = time();
 		$devices = $this->get_records( $user_id );
+		$epoch   = $this->current_epoch( $user_id );
 
 		foreach ( $devices as $device ) {
+			if ( ! is_array( $device ) ) {
+				continue;
+			}
 			$stored = (string) ( $device['token_hash'] ?? '' );
 			if ( '' === $stored ) {
+				continue;
+			}
+			// A record issued under an earlier epoch (before 2FA was turned off or
+			// re-enrolled) never matches, and neither does a record with no epoch at all
+			// (issued before epochs existed) - those are always refused, never graced.
+			if ( ! $this->epoch_matches( $epoch, $device['epoch'] ?? '' ) ) {
 				continue;
 			}
 			if ( hash_equals( $stored, $hash ) && (int) ( $device['expires_at'] ?? 0 ) > $now ) {
@@ -125,8 +154,17 @@ class TrustedDevice {
 
 	/**
 	 * Revoke every trusted device for a user.
+	 *
+	 * Called whenever the user's second factor is turned off or replaced. The epoch is changed
+	 * first, so even if the record list cannot be deleted, no earlier cookie is honoured again.
+	 * The epoch is always replaced with a fresh random value, never deleted, so a later
+	 * enrolment can not bring an old record back to life.
 	 */
 	public function revoke_all_for_user( int $user_id ): void {
+		if ( $user_id <= 0 ) {
+			return;
+		}
+		update_user_meta( $user_id, self::EPOCH_META_KEY, Crypto::token( 16 ) );
 		delete_user_meta( $user_id, self::META_KEY );
 	}
 
@@ -138,7 +176,7 @@ class TrustedDevice {
 	 */
 	public function get_trusted_devices( int $user_id ): array {
 		$devices = $this->get_records( $user_id );
-		$pruned  = $this->prune( $devices );
+		$pruned  = $this->prune( $devices, $user_id );
 
 		// Persist the pruned list so expired rows do not linger.
 		if ( count( $pruned ) !== count( $devices ) ) {
@@ -207,19 +245,107 @@ class TrustedDevice {
 	}
 
 	/**
-	 * Drop expired records.
+	 * The user's current trust epoch ('' until the first revoke-all).
+	 */
+	private function current_epoch( int $user_id ): string {
+		$epoch = get_user_meta( $user_id, self::EPOCH_META_KEY, true );
+		return is_string( $epoch ) ? $epoch : '';
+	}
+
+	/**
+	 * Drop expired records and records issued under an earlier epoch.
 	 *
 	 * @param array<int, array<string, mixed>> $devices Records.
+	 * @param int                              $user_id Owner of the records.
 	 * @return array<int, array<string, mixed>>
 	 */
-	private function prune( array $devices ): array {
-		$now = time();
+	private function prune( array $devices, int $user_id ): array {
+		$now   = time();
+		$epoch = $this->current_epoch( $user_id );
 		return array_values(
 			array_filter(
 				$devices,
-				static fn( $d ) => is_array( $d ) && (int) ( $d['expires_at'] ?? 0 ) > $now
+				fn( $d ) => is_array( $d )
+					&& (int) ( $d['expires_at'] ?? 0 ) > $now
+					&& $this->epoch_matches( $epoch, $d['epoch'] ?? '' )
 			)
 		);
+	}
+
+	/**
+	 * A record is honoured only if it carries a non-empty epoch equal to the user's current one.
+	 * An empty epoch on either side never matches (fail closed).
+	 *
+	 * @param string $current Current epoch of the user.
+	 * @param mixed  $record  Epoch stored on the record.
+	 */
+	private function epoch_matches( string $current, $record ): bool {
+		$record = is_string( $record ) ? $record : '';
+		return '' !== $current && '' !== $record && hash_equals( $current, $record );
+	}
+
+	/**
+	 * Current epoch, creating one for a user who has none. Returns '' if it cannot be stored.
+	 */
+	private function ensure_epoch( int $user_id ): string {
+		$epoch = $this->current_epoch( $user_id );
+		if ( '' !== $epoch ) {
+			return $epoch;
+		}
+		update_user_meta( $user_id, self::EPOCH_META_KEY, Crypto::token( 16 ) );
+		return $this->current_epoch( $user_id );
+	}
+
+	/**
+	 * One-time cleanup (KAN-78): revoke every user whose trusted-device list still holds records
+	 * from before the trust epoch existed.
+	 *
+	 * Security does not depend on this running: verify_token() and prune() already refuse any
+	 * record without an epoch. This only removes the dead records and gives every such user a
+	 * fresh epoch. Idempotent and safe to run twice (a user whose records all carry an epoch is
+	 * skipped; the done-flag is only stored after a complete pass). Never throws - a failure
+	 * leaves the flag unset and the pass is retried on a later request.
+	 *
+	 * Hooked on `init`, where the flag check is a single autoloaded option read.
+	 */
+	public static function upgrade_legacy_records(): bool {
+		try {
+			if ( '1' === (string) get_option( self::UPGRADE_OPTION, '' ) ) {
+				return true;
+			}
+
+			$self  = new self();
+			$users = get_users(
+				array(
+					'meta_key'     => self::META_KEY, // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_key
+					'meta_compare' => 'EXISTS',
+					'fields'       => 'ID',
+					'blog_id'      => 0, // Usermeta is network-wide; do not limit to this site's users.
+					'number'       => -1,
+				)
+			);
+
+			foreach ( $users as $user_id ) {
+				$user_id = (int) $user_id;
+				$records = $self->get_records( $user_id );
+				$legacy  = false;
+				foreach ( $records as $record ) {
+					if ( ! is_array( $record ) || '' === (string) ( $record['epoch'] ?? '' ) ) {
+						$legacy = true;
+						break;
+					}
+				}
+				if ( $legacy ) {
+					$self->revoke_all_for_user( $user_id );
+				}
+			}
+
+			update_option( self::UPGRADE_OPTION, '1', true );
+			return true;
+		} catch ( \Throwable $e ) {
+			\LoyalSecurity\Support\Debug::log( 'trusted-device upgrade postponed - ' . $e->getMessage() );
+			return false;
+		}
 	}
 
 	private function current_user_agent(): string {

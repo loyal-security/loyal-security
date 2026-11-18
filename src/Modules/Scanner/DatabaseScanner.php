@@ -30,6 +30,22 @@ class DatabaseScanner {
 	/** Upper bound on candidate rows read per source, to keep one scan step bounded. */
 	private const MAX_ROWS = 20000;
 
+	/** The sources of the content scan, in the order they run. */
+	public const SOURCES = array( 'posts', 'postmeta', 'terms', 'termmeta', 'options', 'comments', 'usermeta', 'snippets', 'site_address', 'admins' );
+
+	/** Ids covered by one query window to begin with. */
+	private const WINDOW = 5000;
+
+	/** Smallest and largest window the adaptive size moves between. */
+	private const MIN_WINDOW = 500;
+	private const MAX_WINDOW = 20000;
+
+	/** A window that took longer than this (seconds) halves the next one; one under a quarter of it doubles it. */
+	private const WINDOW_SECONDS = 0.25;
+
+	/** Candidate rows after which one scan step hands its findings back, however much time is left. */
+	private const STEP_ROWS = 2000;
+
 	/**
 	 * The translated description of a PATTERNS entry (constants cannot call __()).
 	 *
@@ -85,6 +101,12 @@ class DatabaseScanner {
 	private array $code_rules;
 
 	private string $rules_version;
+
+	/** @var callable|null Test seam: returns the current time in seconds (float). */
+	private $clock = null;
+
+	/** @var int|null Test seam: fixed window size in ids. */
+	private ?int $fixed_window = null;
 
 	/** @var string[] Hosts allowed in <script src> / <iframe src> (this site plus KNOWN_HOSTS plus the filter). */
 	private array $allowed_hosts;
@@ -145,23 +167,24 @@ class DatabaseScanner {
 	}
 
 	/**
-	 * Run the database scan and return findings.
+	 * Run the whole database scan at once and return the findings. The scanner module runs it
+	 * in steps instead ({@see scan_step()}); both give the same findings.
 	 *
 	 * @return Finding[]
 	 */
 	public function scan(): array {
-		return array_merge(
-			$this->scan_posts(),
-			$this->scan_postmeta(),
-			$this->scan_terms(),
-			$this->scan_termmeta(),
-			$this->scan_options(),
-			$this->scan_comments(),
-			$this->scan_usermeta(),
-			$this->scan_snippets(),
-			$this->check_site_address(),
-			$this->audit_admins()
-		);
+		$findings = array();
+		foreach ( $this->sources() as $source ) {
+			$cursor = array();
+			do {
+				$step = $this->scan_step( $source, $cursor, INF );
+				foreach ( $step['findings'] as $finding ) {
+					$findings[] = $finding;
+				}
+				$cursor = $step['cursor'];
+			} while ( ! $step['done'] );
+		}
+		return $findings;
 	}
 
 	/* ------------------------------ Content checks ------------------------------ */
@@ -251,267 +274,646 @@ class DatabaseScanner {
 	/* --------------------------------- Sources --------------------------------- */
 
 	/**
-	 * Every post of every type and status except revisions, auto-drafts and trash.
-	 *
-	 * @return Finding[]
+	 * Tokens a row must contain (case-insensitively) to be read from PHP; every pattern above
+	 * needs at least one of them. One list per source.
 	 */
-	private function scan_posts(): array {
+	private const TOKENS_POSTS     = array( '<script', '<iframe', 'eval(', 'atob(', 'unescape(', 'display:none', 'display: none', 'position:absolute', 'viagra', 'cialis', 'casino', 'payday', 'pills' );
+	private const TOKENS_POSTMETA  = array( '<script', '<iframe', 'eval(', 'atob(', 'base64_decode' );
+	private const TOKENS_TERMS     = array( '<script', '<iframe', 'eval(', '<a ' );
+	private const TOKENS_META      = array( '<script', '<iframe', 'eval(', 'base64_decode' );
+	private const TOKENS_COMMENTS  = array( '<script', '<iframe', 'eval(', '<a ', 'display:none', 'display: none' );
+
+	/**
+	 * The ids of the sources that run, in the order they run: those of {@see self::SOURCES} the
+	 * `loyalsec_db_scan_sources` filter leaves in.
+	 *
+	 * @return string[]
+	 */
+	public function sources(): array {
+		/**
+		 * Filters which parts of the database the content scan reads. Each entry is one source:
+		 * posts, postmeta, terms, termmeta, options, comments, usermeta, snippets, site_address,
+		 * admins. They always run in that order; unknown entries are ignored.
+		 *
+		 * @since 1.6.0
+		 *
+		 * @param string[] $sources Source ids. Default all of them.
+		 */
+		$wanted = apply_filters( 'loyalsec_db_scan_sources', self::SOURCES );
+		$wanted = is_array( $wanted ) ? array_filter( $wanted, 'is_string' ) : array();
+		return array_values( array_intersect( self::SOURCES, $wanted ) );
+	}
+
+	/**
+	 * Position of a source in {@see self::SOURCES} (-1 when it is not one).
+	 */
+	public static function source_index( string $source ): int {
+		$at = array_search( $source, self::SOURCES, true );
+		return false === $at ? -1 : (int) $at;
+	}
+
+	/**
+	 * The first enabled source at or after $saved: $saved itself unless the filter turned it off
+	 * (or it is not a known source, in which case the first enabled one). Null when none is left.
+	 */
+	public function resolve_source( string $saved ): ?string {
+		return $this->enabled_from( max( 0, self::source_index( $saved ) ) );
+	}
+
+	/**
+	 * The first enabled source after $source, or null after the last one.
+	 */
+	public function next_source( string $source ): ?string {
+		return $this->enabled_from( self::source_index( $source ) + 1 );
+	}
+
+	private function enabled_from( int $index ): ?string {
+		foreach ( $this->sources() as $source ) {
+			if ( self::source_index( $source ) >= $index ) {
+				return $source;
+			}
+		}
+		return null;
+	}
+
+	/**
+	 * Replace the clock and the window size (tests only).
+	 *
+	 * @internal
+	 *
+	 * @param callable|null $clock  Returns the time in seconds (float); null for the real clock.
+	 * @param int|null      $window Fixed window size in ids (no adaptation); null for the adaptive one.
+	 */
+	public function set_runtime( ?callable $clock, ?int $window = null ): void {
+		$this->clock        = $clock;
+		$this->fixed_window = null === $window ? null : max( 1, $window );
+	}
+
+	/**
+	 * Use the given clock for the deadline and the window timing (the scanner module hands its own over).
+	 *
+	 * @internal
+	 *
+	 * @param callable|null $clock Returns the time in seconds (float); null for the real clock.
+	 */
+	public function set_clock( ?callable $clock ): void {
+		$this->clock = $clock;
+	}
+
+	private function now(): float {
+		return null === $this->clock ? microtime( true ) : (float) ( $this->clock )();
+	}
+
+	/**
+	 * One piece of the scan: continue reading $source from $cursor until it is finished or the
+	 * clock passes $deadline (a window of rows is always completed, and a step also ends after
+	 * a few thousand candidate rows, so memory stays small).
+	 *
+	 * The tables are read in windows of primary-key values (`id >= lo AND id <= hi`, `size` rows
+	 * each), each query therefore touches a bounded number of rows however sparse the matches are, and
+	 * every id (zero, negative or larger than a PHP integer) is reached. The cursor holds
+	 * `last` (the last id passed, a decimal string), `matched` (candidate rows read, capped per
+	 * source at MAX_ROWS) and `w` (the window size), plus `phase` for posts. Pass `array()` to
+	 * start a source.
+	 *
+	 * @param string               $source   One of {@see self::SOURCES}.
+	 * @param array<string, mixed> $cursor   Cursor from the previous call for this source.
+	 * @param float                $deadline Time (as the clock reads) after which no new window starts.
+	 * @return array{findings: Finding[], cursor: array<string, int|string>, done: bool}
+	 */
+	public function scan_step( string $source, array $cursor, float $deadline ): array {
+		switch ( $source ) {
+			case 'posts':
+				return $this->step_posts( $cursor, $deadline );
+			case 'postmeta':
+				return $this->step_postmeta( $cursor, $deadline );
+			case 'terms':
+				return $this->step_terms( $cursor, $deadline );
+			case 'termmeta':
+				return $this->step_termmeta( $cursor, $deadline );
+			case 'options':
+				return $this->step_options( $cursor, $deadline );
+			case 'comments':
+				return $this->step_comments( $cursor, $deadline );
+			case 'usermeta':
+				return $this->step_usermeta( $cursor, $deadline );
+			case 'snippets':
+				return $this->step_snippets( $cursor, $deadline );
+			case 'site_address':
+				return array( 'findings' => $this->check_site_address(), 'cursor' => array(), 'done' => true );
+			case 'admins':
+				return array( 'findings' => $this->audit_admins(), 'cursor' => array(), 'done' => true );
+		}
+		return array( 'findings' => array(), 'cursor' => array(), 'done' => true );
+	}
+
+	/**
+	 * Read one table window by window (a window is a run of at most `size` rows).
+	 *
+	 * Ids are never held in PHP integers: they are decimal strings all the way (an unsigned
+	 * BIGINT can exceed the largest PHP integer, tables such as the snippets one have signed ids, and 32-bit
+	 * PHP has a small integer), and the arithmetic is done by the database in DECIMAL. A window
+	 * runs from the first row above the cursor to the `size`-th one, so it always holds real rows
+	 * however far apart the ids are, gaps (and zero or negative ids) cost nothing, and every step
+	 * strictly moves the cursor or ends the source.
+	 *
+	 * @param string        $table  Table name.
+	 * @param string        $pk     Primary key column (always selected by $fetch).
+	 * @param array         $cursor Cursor ({@see self::scan_step()}).
+	 * @param callable      $fetch  fn( string $lo, string $hi, int $limit ): array|null, the candidate rows with
+	 *                              `$lo <= pk <= $hi`, in key order, at most $limit.
+	 * @param callable      $handle fn( array $row ): Finding[].
+	 * @param callable|null $probe  fn( ?string $after, int $size ): array{lo: string, hi: string}|null, the ids of
+	 *                              the first and last row of the next `$size` rows above $after (null: from the
+	 *                              start; default: any row of the table).
+	 * @return array{findings: Finding[], cursor: array<string, int|string>, done: bool}
+	 */
+	private function walk( string $table, string $pk, array $cursor, float $deadline, callable $fetch, callable $handle, ?callable $probe = null ): array {
+		$last    = isset( $cursor['last'] ) && self::is_id( (string) $cursor['last'] ) ? (string) $cursor['last'] : null;
+		$matched = max( 0, (int) ( $cursor['matched'] ?? 0 ) );
+		$size    = $this->window_size( $cursor );
+		$found   = array();
+		$taken   = 0;
+		$done    = false;
+
+		while ( true ) {
+			if ( $matched >= self::MAX_ROWS ) {
+				$done = true;
+				break;
+			}
+			$started = $this->now();
+			$window  = null === $probe ? $this->next_window( $table, $pk, $last, $size ) : $probe( $last, $size );
+			if ( null === $window ) {
+				$done = true; // No row above the cursor: the end of the table.
+				break;
+			}
+			$limit = min( self::CHUNK, self::MAX_ROWS - $matched );
+			$rows  = $fetch( $window['lo'], $window['hi'], $limit );
+			if ( ! is_array( $rows ) ) {
+				$done = true;
+				break;
+			}
+
+			$n    = 0;
+			$next = $window['hi'];
+			foreach ( $rows as $row ) {
+				$next = isset( $row[ $pk ] ) ? (string) $row[ $pk ] : $next;
+				++$n;
+				foreach ( $handle( $row ) as $finding ) {
+					$found[] = $finding;
+				}
+			}
+			$matched += $n;
+			$taken   += $n;
+
+			// A full chunk: there may be more in this window, so continue after its last row; otherwise the whole window is read.
+			$next = $n >= $limit ? $next : $window['hi'];
+			if ( ! self::is_id( $next ) || ( null !== $last && self::id_cmp( $next, $last ) <= 0 ) ) {
+				$done = true; // Cannot happen with a sound database; never repeat a step.
+				break;
+			}
+			$last = $next;
+
+			$size = $this->adapt_window( $size, $this->now() - $started );
+			if ( $taken >= self::STEP_ROWS || $this->now() >= $deadline ) {
+				break;
+			}
+		}
+
+		return array(
+			'findings' => $found,
+			'cursor'   => array( 'last' => $last, 'matched' => $matched, 'w' => $size ),
+			'done'     => $done,
+		);
+	}
+
+	/**
+	 * Whether a value is a plain decimal integer of up to 20 digits (what the cursor and the
+	 * window bounds may hold).
+	 */
+	private static function is_id( string $value ): bool {
+		return 1 === preg_match( '/^-?[0-9]{1,20}$/', $value );
+	}
+
+	/**
+	 * Compare two decimal integers given as strings (-1, 0, 1), whatever their size.
+	 */
+	private static function id_cmp( string $a, string $b ): int {
+		$na = '-' === $a[0];
+		$nb = '-' === $b[0];
+		$a  = ltrim( ltrim( $a, '-' ), '0' );
+		$b  = ltrim( ltrim( $b, '-' ), '0' );
+		$na = $na && '' !== $a; // Minus zero is zero.
+		$nb = $nb && '' !== $b;
+		if ( $na !== $nb ) {
+			return $na ? -1 : 1;
+		}
+		$by_size = strlen( $a ) <=> strlen( $b );
+		$result  = 0 !== $by_size ? $by_size : strcmp( $a, $b ) <=> 0;
+		return $na ? -$result : $result;
+	}
+
+	/**
+	 * The result of {@see self::scan_step()} for a walk (no cursor once the source is done).
+	 *
+	 * @param array<string, mixed> $walk Result of {@see self::walk()}.
+	 * @return array{findings: Finding[], cursor: array<string, int|string>, done: bool}
+	 */
+	private function step_result( array $walk, array $extra = array() ): array {
+		return array(
+			'findings' => $walk['findings'],
+			'cursor'   => $walk['done'] ? array() : array_merge( $walk['cursor'], $extra ),
+			'done'     => $walk['done'],
+		);
+	}
+
+	private function window_size( array $cursor ): int {
+		if ( null !== $this->fixed_window ) {
+			return $this->fixed_window;
+		}
+		$size = isset( $cursor['w'] ) && is_numeric( $cursor['w'] ) ? (int) $cursor['w'] : self::WINDOW;
+		return max( self::MIN_WINDOW, min( self::MAX_WINDOW, $size ) );
+	}
+
+	/**
+	 * Halve the window after a slow one, double it after a fast one.
+	 */
+	private function adapt_window( int $size, float $took ): int {
+		if ( null !== $this->fixed_window ) {
+			return $size;
+		}
+		if ( $took > self::WINDOW_SECONDS ) {
+			return max( self::MIN_WINDOW, intdiv( $size, 2 ) );
+		}
+		if ( $took < self::WINDOW_SECONDS / 4 ) {
+			return min( self::MAX_WINDOW, $size * 2 );
+		}
+		return $size;
+	}
+
+	/**
+	 * The next window of a table: the next `$size` rows above $after, as the ids of the first and the
+	 * last of them (one index range read; it also ends a table and jumps over deleted ranges, and a
+	 * table with widely spaced ids still takes `rows / size` windows). Null when no row is left.
+	 *
+	 * @return array{lo: string, hi: string}|null
+	 */
+	private function next_window( string $table, string $pk, ?string $after, int $size ): ?array {
 		global $wpdb;
-		$findings = array();
-		$last     = 0;
-		$read     = 0;
-		do {
-			$rows = $wpdb->get_results( // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- one-off scan read.
-				$wpdb->prepare(
-					"SELECT ID, post_type, post_content FROM %i WHERE ID > %d AND post_type <> 'revision' AND post_status NOT IN ('auto-draft','trash') AND (post_content LIKE %s OR post_content LIKE %s OR post_content LIKE %s OR post_content LIKE %s OR post_content LIKE %s OR post_content LIKE %s OR post_content LIKE %s OR post_content LIKE %s OR post_content LIKE %s OR post_content LIKE %s OR post_content LIKE %s OR post_content LIKE %s OR post_content LIKE %s) ORDER BY ID ASC LIMIT %d",
-					$wpdb->posts,
-					$last,
-					'%' . $wpdb->esc_like( '<script' ) . '%',
-					'%' . $wpdb->esc_like( '<iframe' ) . '%',
-					'%' . $wpdb->esc_like( 'eval(' ) . '%',
-					'%' . $wpdb->esc_like( 'atob(' ) . '%',
-					'%' . $wpdb->esc_like( 'unescape(' ) . '%',
-					'%' . $wpdb->esc_like( 'display:none' ) . '%',
-					'%' . $wpdb->esc_like( 'display: none' ) . '%',
-					'%' . $wpdb->esc_like( 'position:absolute' ) . '%',
-					'%' . $wpdb->esc_like( 'viagra' ) . '%',
-					'%' . $wpdb->esc_like( 'cialis' ) . '%',
-					'%' . $wpdb->esc_like( 'casino' ) . '%',
-					'%' . $wpdb->esc_like( 'payday' ) . '%',
-					'%' . $wpdb->esc_like( 'pills' ) . '%',
-					self::CHUNK
-				),
+		// The very first window has no lower bound: a bound below every id of an unsigned column would be clamped and exclude id 0.
+		$rows = null === $after
+			? $wpdb->get_results( // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- one-off scan read.
+				$wpdb->prepare( 'SELECT MIN(w.k) AS lo, MAX(w.k) AS hi FROM ( SELECT %i AS k FROM %i ORDER BY %i LIMIT %d ) w', $pk, $table, $pk, $size ),
+				ARRAY_A
+			)
+			: $wpdb->get_results( // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- one-off scan read.
+				$wpdb->prepare( 'SELECT MIN(w.k) AS lo, MAX(w.k) AS hi FROM ( SELECT %i AS k FROM %i WHERE %i > CAST(%s AS DECIMAL(21,0)) ORDER BY %i LIMIT %d ) w', $pk, $table, $pk, $after, $pk, $size ),
 				ARRAY_A
 			);
-			foreach ( (array) $rows as $row ) {
-				$last = (int) $row['ID'];
-				$read++;
-				$content = (string) $row['post_content'];
-				// WPCode keeps its snippets as posts: PHP and HTML, so both kinds of check.
-				if ( 'wpcode' === $row['post_type'] ) {
-					$findings = array_merge( $findings, $this->check_code( 'post:' . $row['ID'], $content ) );
-				}
-				$findings = array_merge( $findings, $this->check_content( 'post:' . $row['ID'], $content ) );
-			}
-		} while ( is_array( $rows ) && count( $rows ) === self::CHUNK && $read < self::MAX_ROWS );
+		return $this->window_from( $rows );
+	}
 
-		// WPCode snippets without any of the HTML tokens above still hold PHP.
-		$snippets = $wpdb->get_results( // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- one-off scan read.
-			$wpdb->prepare( "SELECT ID, post_content FROM %i WHERE post_type = 'wpcode' AND post_status NOT IN ('auto-draft','trash') LIMIT %d", $wpdb->posts, self::MAX_ROWS ),
+	/**
+	 * The window a probe query returned.
+	 *
+	 * @param mixed $rows Rows of the probe query.
+	 * @return array{lo: string, hi: string}|null
+	 */
+	private function window_from( $rows ): ?array {
+		$row = is_array( $rows ) && isset( $rows[0] ) && is_array( $rows[0] ) ? $rows[0] : array();
+		if ( ! isset( $row['lo'], $row['hi'] ) || ! self::is_id( (string) $row['lo'] ) || ! self::is_id( (string) $row['hi'] ) ) {
+			return null;
+		}
+		return array( 'lo' => (string) $row['lo'], 'hi' => (string) $row['hi'] );
+	}
+
+	/**
+	 * `%value%` patterns for a LIKE prefilter.
+	 *
+	 * @param string[] $tokens Tokens.
+	 * @return string[]
+	 */
+	private function like_patterns( array $tokens ): array {
+		global $wpdb;
+		$out = array();
+		foreach ( $tokens as $token ) {
+			$out[] = '%' . $wpdb->esc_like( $token ) . '%';
+		}
+		return $out;
+	}
+
+	/**
+	 * Every post of every type and status except revisions, auto-drafts and trash. A second
+	 * pass reads WPCode snippets (posts holding PHP) and checks their code, whether or not the
+	 * first pass' prefilter matched them (a post can change between the two passes), so no
+	 * finding is produced by both passes.
+	 *
+	 * @param array<string, mixed> $cursor Cursor.
+	 * @return array{findings: Finding[], cursor: array<string, int|string>, done: bool}
+	 */
+	private function step_posts( array $cursor, float $deadline ): array {
+		global $wpdb;
+
+		if ( 'wpcode' === ( $cursor['phase'] ?? '' ) ) {
+			$walk = $this->walk(
+				$wpdb->posts,
+				'ID',
+				$cursor,
+				$deadline,
+				fn( string $lo, string $hi, int $limit ) => $this->fetch_wpcode( $lo, $hi, $limit ),
+				fn( array $row ): array => $this->check_code( 'post:' . $row['ID'], (string) $row['post_content'] ),
+				fn( ?string $after, int $size ) => $this->next_wpcode_window( $after, $size )
+			);
+			return $this->step_result( $walk, array( 'phase' => 'wpcode' ) );
+		}
+
+		$walk = $this->walk(
+			$wpdb->posts,
+			'ID',
+			$cursor,
+			$deadline,
+			fn( string $lo, string $hi, int $limit ) => $this->fetch_posts( $lo, $hi, $limit ),
+			// WPCode keeps its snippets as posts: the HTML checks run here, the PHP checks in the second pass for every such post.
+			fn( array $row ): array => $this->check_content( 'post:' . $row['ID'], (string) $row['post_content'] )
+		);
+		if ( ! $walk['done'] ) {
+			return $this->step_result( $walk );
+		}
+		// First pass over: on to the snippets.
+		return array(
+			'findings' => $walk['findings'],
+			'cursor'   => array( 'phase' => 'wpcode', 'matched' => 0, 'w' => $walk['cursor']['w'] ),
+			'done'     => false,
+		);
+	}
+
+	/**
+	 * @return array<int, array<string, mixed>>|null
+	 */
+	private function fetch_posts( string $lo, string $hi, int $limit ): ?array {
+		global $wpdb;
+		return $wpdb->get_results( // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- one-off scan read.
+			$wpdb->prepare( // phpcs:ignore WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber -- the placeholders are matched one for one by the fixed token list the arguments are spread from.
+				"SELECT ID, post_type, post_content FROM %i WHERE ID >= CAST(%s AS DECIMAL(21,0)) AND ID <= CAST(%s AS DECIMAL(21,0)) AND post_type <> 'revision' AND post_status NOT IN ('auto-draft','trash') AND (post_content LIKE %s OR post_content LIKE %s OR post_content LIKE %s OR post_content LIKE %s OR post_content LIKE %s OR post_content LIKE %s OR post_content LIKE %s OR post_content LIKE %s OR post_content LIKE %s OR post_content LIKE %s OR post_content LIKE %s OR post_content LIKE %s OR post_content LIKE %s) ORDER BY ID ASC LIMIT %d",
+				...array_merge( array( $wpdb->posts, $lo, $hi ), $this->like_patterns( self::TOKENS_POSTS ), array( $limit ) )
+			),
 			ARRAY_A
 		);
-		$flagged = array();
-		foreach ( $findings as $f ) {
-			$flagged[ $f->path ] = true;
-		}
-		foreach ( (array) $snippets as $row ) {
-			if ( ! isset( $flagged[ 'post:' . $row['ID'] ] ) ) {
-				$findings = array_merge( $findings, $this->check_code( 'post:' . $row['ID'], (string) $row['post_content'] ) );
-			}
-		}
-		return $findings;
+	}
+
+	/**
+	 * The next window of WPCode posts above $after: found through the post type index, so a site
+	 * without WPCode posts costs this one query.
+	 *
+	 * @return array{lo: string, hi: string}|null
+	 */
+	private function next_wpcode_window( ?string $after, int $size ): ?array {
+		global $wpdb;
+		$rows = null === $after
+			? $wpdb->get_results( // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- one-off scan read.
+				$wpdb->prepare( "SELECT MIN(w.k) AS lo, MAX(w.k) AS hi FROM ( SELECT ID AS k FROM %i WHERE post_type = 'wpcode' AND post_status NOT IN ('auto-draft','trash') ORDER BY ID LIMIT %d ) w", $wpdb->posts, $size ),
+				ARRAY_A
+			)
+			: $wpdb->get_results( // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- one-off scan read.
+				$wpdb->prepare( "SELECT MIN(w.k) AS lo, MAX(w.k) AS hi FROM ( SELECT ID AS k FROM %i WHERE post_type = 'wpcode' AND post_status NOT IN ('auto-draft','trash') AND ID > CAST(%s AS DECIMAL(21,0)) ORDER BY ID LIMIT %d ) w", $wpdb->posts, $after, $size ),
+				ARRAY_A
+			);
+		return $this->window_from( $rows );
+	}
+
+	/**
+	 * WPCode snippets in a window of ids.
+	 *
+	 * @return array<int, array<string, mixed>>|null
+	 */
+	private function fetch_wpcode( string $lo, string $hi, int $limit ): ?array {
+		global $wpdb;
+		return $wpdb->get_results( // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- one-off scan read.
+			$wpdb->prepare(
+				"SELECT ID, post_content FROM %i WHERE ID >= CAST(%s AS DECIMAL(21,0)) AND ID <= CAST(%s AS DECIMAL(21,0)) AND post_type = 'wpcode' AND post_status NOT IN ('auto-draft','trash') ORDER BY ID ASC LIMIT %d",
+				$wpdb->posts,
+				$lo,
+				$hi,
+				$limit
+			),
+			ARRAY_A
+		);
 	}
 
 	/**
 	 * Post meta: page builders (Elementor, Divi, Beaver Builder...) keep page content here.
 	 *
-	 * @return Finding[]
+	 * @param array<string, mixed> $cursor Cursor.
+	 * @return array{findings: Finding[], cursor: array<string, int|string>, done: bool}
 	 */
-	private function scan_postmeta(): array {
+	private function step_postmeta( array $cursor, float $deadline ): array {
 		global $wpdb;
-		$findings = array();
-		$last     = 0;
-		$read     = 0;
-		do {
-			$rows = $wpdb->get_results( // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- one-off scan read.
-				$wpdb->prepare(
-					'SELECT meta_id, post_id, meta_key, meta_value FROM %i WHERE meta_id > %d AND (meta_value LIKE %s OR meta_value LIKE %s OR meta_value LIKE %s OR meta_value LIKE %s OR meta_value LIKE %s) ORDER BY meta_id ASC LIMIT %d',
-					$wpdb->postmeta,
-					$last,
-					'%' . $wpdb->esc_like( '<script' ) . '%',
-					'%' . $wpdb->esc_like( '<iframe' ) . '%',
-					'%' . $wpdb->esc_like( 'eval(' ) . '%',
-					'%' . $wpdb->esc_like( 'atob(' ) . '%',
-					'%' . $wpdb->esc_like( 'base64_decode' ) . '%',
-					self::CHUNK
-				),
-				ARRAY_A
-			);
-			foreach ( (array) $rows as $row ) {
-				$last = (int) $row['meta_id'];
-				$read++;
-				$findings = array_merge( $findings, $this->check_content( 'postmeta:' . $row['post_id'] . ':' . $row['meta_key'], (string) $row['meta_value'] ) );
-			}
-		} while ( is_array( $rows ) && count( $rows ) === self::CHUNK && $read < self::MAX_ROWS );
-		return $findings;
+		return $this->step_result(
+			$this->walk(
+				$wpdb->postmeta,
+				'meta_id',
+				$cursor,
+				$deadline,
+				function ( string $lo, string $hi, int $limit ) use ( $wpdb ): ?array {
+					return $wpdb->get_results( // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- one-off scan read.
+						$wpdb->prepare( // phpcs:ignore WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber -- the placeholders are matched one for one by the fixed token list the arguments are spread from.
+							'SELECT meta_id, post_id, meta_key, meta_value FROM %i WHERE meta_id >= CAST(%s AS DECIMAL(21,0)) AND meta_id <= CAST(%s AS DECIMAL(21,0)) AND (meta_value LIKE %s OR meta_value LIKE %s OR meta_value LIKE %s OR meta_value LIKE %s OR meta_value LIKE %s) ORDER BY meta_id ASC LIMIT %d',
+							...array_merge( array( $wpdb->postmeta, $lo, $hi ), $this->like_patterns( self::TOKENS_POSTMETA ), array( $limit ) )
+						),
+						ARRAY_A
+					);
+				},
+				fn( array $row ): array => $this->check_content( 'postmeta:' . $row['post_id'] . ':' . $row['meta_key'], (string) $row['meta_value'] )
+			)
+		);
 	}
 
 	/**
 	 * Category, tag and other term descriptions (shown on archive pages).
 	 *
-	 * @return Finding[]
+	 * @param array<string, mixed> $cursor Cursor.
+	 * @return array{findings: Finding[], cursor: array<string, int|string>, done: bool}
 	 */
-	private function scan_terms(): array {
+	private function step_terms( array $cursor, float $deadline ): array {
 		global $wpdb;
-		$findings = array();
-		$rows     = $wpdb->get_results( // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- one-off scan read.
-			$wpdb->prepare(
-				'SELECT term_id, description FROM %i WHERE description LIKE %s OR description LIKE %s OR description LIKE %s OR description LIKE %s LIMIT %d',
+		return $this->step_result(
+			$this->walk(
 				$wpdb->term_taxonomy,
-				'%' . $wpdb->esc_like( '<script' ) . '%',
-				'%' . $wpdb->esc_like( '<iframe' ) . '%',
-				'%' . $wpdb->esc_like( 'eval(' ) . '%',
-				'%' . $wpdb->esc_like( '<a ' ) . '%',
-				self::MAX_ROWS
-			),
-			ARRAY_A
+				'term_taxonomy_id',
+				$cursor,
+				$deadline,
+				function ( string $lo, string $hi, int $limit ) use ( $wpdb ): ?array {
+					return $wpdb->get_results( // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- one-off scan read.
+						$wpdb->prepare( // phpcs:ignore WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber -- the placeholders are matched one for one by the fixed token list the arguments are spread from.
+							'SELECT term_taxonomy_id, term_id, description FROM %i WHERE term_taxonomy_id >= CAST(%s AS DECIMAL(21,0)) AND term_taxonomy_id <= CAST(%s AS DECIMAL(21,0)) AND (description LIKE %s OR description LIKE %s OR description LIKE %s OR description LIKE %s) ORDER BY term_taxonomy_id ASC LIMIT %d',
+							...array_merge( array( $wpdb->term_taxonomy, $lo, $hi ), $this->like_patterns( self::TOKENS_TERMS ), array( $limit ) )
+						),
+						ARRAY_A
+					);
+				},
+				fn( array $row ): array => $this->check_content( 'term:' . $row['term_id'], (string) $row['description'] )
+			)
 		);
-		foreach ( (array) $rows as $row ) {
-			$findings = array_merge( $findings, $this->check_content( 'term:' . $row['term_id'], (string) $row['description'] ) );
-		}
-		return $findings;
 	}
 
 	/**
-	 * @return Finding[]
+	 * @param array<string, mixed> $cursor Cursor.
+	 * @return array{findings: Finding[], cursor: array<string, int|string>, done: bool}
 	 */
-	private function scan_termmeta(): array {
+	private function step_termmeta( array $cursor, float $deadline ): array {
 		global $wpdb;
-		$findings = array();
-		$rows     = $wpdb->get_results( // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- one-off scan read.
-			$wpdb->prepare(
-				'SELECT term_id, meta_key, meta_value FROM %i WHERE meta_value LIKE %s OR meta_value LIKE %s OR meta_value LIKE %s OR meta_value LIKE %s LIMIT %d',
+		return $this->step_result(
+			$this->walk(
 				$wpdb->termmeta,
-				'%' . $wpdb->esc_like( '<script' ) . '%',
-				'%' . $wpdb->esc_like( '<iframe' ) . '%',
-				'%' . $wpdb->esc_like( 'eval(' ) . '%',
-				'%' . $wpdb->esc_like( 'base64_decode' ) . '%',
-				self::MAX_ROWS
-			),
-			ARRAY_A
+				'meta_id',
+				$cursor,
+				$deadline,
+				function ( string $lo, string $hi, int $limit ) use ( $wpdb ): ?array {
+					return $wpdb->get_results( // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- one-off scan read.
+						$wpdb->prepare( // phpcs:ignore WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber -- the placeholders are matched one for one by the fixed token list the arguments are spread from.
+							'SELECT meta_id, term_id, meta_key, meta_value FROM %i WHERE meta_id >= CAST(%s AS DECIMAL(21,0)) AND meta_id <= CAST(%s AS DECIMAL(21,0)) AND (meta_value LIKE %s OR meta_value LIKE %s OR meta_value LIKE %s OR meta_value LIKE %s) ORDER BY meta_id ASC LIMIT %d',
+							...array_merge( array( $wpdb->termmeta, $lo, $hi ), $this->like_patterns( self::TOKENS_META ), array( $limit ) )
+						),
+						ARRAY_A
+					);
+				},
+				fn( array $row ): array => $this->check_content( 'termmeta:' . $row['term_id'] . ':' . $row['meta_key'], (string) $row['meta_value'] )
+			)
 		);
-		foreach ( (array) $rows as $row ) {
-			$findings = array_merge( $findings, $this->check_content( 'termmeta:' . $row['term_id'] . ':' . $row['meta_key'], (string) $row['meta_value'] ) );
-		}
-		return $findings;
 	}
 
 	/**
 	 * Options, including widget content and header/footer-injection plugin settings.
 	 *
-	 * @return Finding[]
+	 * @param array<string, mixed> $cursor Cursor.
+	 * @return array{findings: Finding[], cursor: array<string, int|string>, done: bool}
 	 */
-	private function scan_options(): array {
+	private function step_options( array $cursor, float $deadline ): array {
 		global $wpdb;
-		$findings = array();
-
-		$rows = $wpdb->get_results( // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- one-off scan read.
-			$wpdb->prepare(
-				'SELECT option_name, option_value FROM %i WHERE option_value LIKE %s OR option_value LIKE %s OR option_value LIKE %s OR option_value LIKE %s LIMIT %d',
+		return $this->step_result(
+			$this->walk(
 				$wpdb->options,
-				'%' . $wpdb->esc_like( '<script' ) . '%',
-				'%' . $wpdb->esc_like( '<iframe' ) . '%',
-				'%' . $wpdb->esc_like( 'eval(' ) . '%',
-				'%' . $wpdb->esc_like( 'base64_decode' ) . '%',
-				self::MAX_ROWS
-			),
-			ARRAY_A
+				'option_id',
+				$cursor,
+				$deadline,
+				function ( string $lo, string $hi, int $limit ) use ( $wpdb ): ?array {
+					// Transients are caches of remote responses and rendered output, not configuration:
+					// they are left out in SQL (by exact, case-sensitive prefix), so their large values are never read.
+					return $wpdb->get_results( // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- one-off scan read.
+						$wpdb->prepare( // phpcs:ignore WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber -- the placeholders are matched one for one by the fixed token list the arguments are spread from.
+							'SELECT option_id, option_name, option_value FROM %i WHERE option_id >= CAST(%s AS DECIMAL(21,0)) AND option_id <= CAST(%s AS DECIMAL(21,0)) AND option_name NOT LIKE BINARY %s AND option_name NOT LIKE BINARY %s AND (option_value LIKE %s OR option_value LIKE %s OR option_value LIKE %s OR option_value LIKE %s) ORDER BY option_id ASC LIMIT %d',
+							...array_merge(
+								array( $wpdb->options, $lo, $hi, $wpdb->esc_like( '_transient_' ) . '%', $wpdb->esc_like( '_site_transient_' ) . '%' ),
+								$this->like_patterns( self::TOKENS_META ),
+								array( $limit )
+							)
+						),
+						ARRAY_A
+					);
+				},
+				function ( array $row ): array {
+					$name = (string) $row['option_name'];
+					// The same rule again in PHP.
+					if ( 0 === strpos( $name, '_transient_' ) || 0 === strpos( $name, '_site_transient_' ) ) {
+						return array();
+					}
+					return $this->check_content( 'option:' . $name, (string) $row['option_value'] );
+				}
+			)
 		);
-		foreach ( (array) $rows as $row ) {
-			$name = (string) $row['option_name'];
-			// Transients are caches of remote responses and rendered output, not configuration.
-			if ( 0 === strpos( $name, '_transient_' ) || 0 === strpos( $name, '_site_transient_' ) ) {
-				continue;
-			}
-			$findings = array_merge( $findings, $this->check_content( 'option:' . $name, (string) $row['option_value'] ) );
-		}
-		return $findings;
 	}
 
 	/**
 	 * Comment bodies (approved and pending): comment injection is a common vector.
 	 *
-	 * @return Finding[]
+	 * @param array<string, mixed> $cursor Cursor.
+	 * @return array{findings: Finding[], cursor: array<string, int|string>, done: bool}
 	 */
-	private function scan_comments(): array {
+	private function step_comments( array $cursor, float $deadline ): array {
 		global $wpdb;
-		$findings = array();
-		$last     = 0;
-		$read     = 0;
-		do {
-			$rows = $wpdb->get_results( // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- one-off scan read.
-				$wpdb->prepare(
-					"SELECT comment_ID, comment_content FROM %i WHERE comment_ID > %d AND comment_approved IN ('0','1') AND (comment_content LIKE %s OR comment_content LIKE %s OR comment_content LIKE %s OR comment_content LIKE %s OR comment_content LIKE %s OR comment_content LIKE %s) ORDER BY comment_ID ASC LIMIT %d",
-					$wpdb->comments,
-					$last,
-					'%' . $wpdb->esc_like( '<script' ) . '%',
-					'%' . $wpdb->esc_like( '<iframe' ) . '%',
-					'%' . $wpdb->esc_like( 'eval(' ) . '%',
-					'%' . $wpdb->esc_like( '<a ' ) . '%',
-					'%' . $wpdb->esc_like( 'display:none' ) . '%',
-					'%' . $wpdb->esc_like( 'display: none' ) . '%',
-					self::CHUNK
-				),
-				ARRAY_A
-			);
-			foreach ( (array) $rows as $row ) {
-				$last = (int) $row['comment_ID'];
-				$read++;
-				$findings = array_merge( $findings, $this->check_content( 'comment:' . $row['comment_ID'], (string) $row['comment_content'] ) );
-			}
-		} while ( is_array( $rows ) && count( $rows ) === self::CHUNK && $read < self::MAX_ROWS );
-		return $findings;
+		return $this->step_result(
+			$this->walk(
+				$wpdb->comments,
+				'comment_ID',
+				$cursor,
+				$deadline,
+				function ( string $lo, string $hi, int $limit ) use ( $wpdb ): ?array {
+					return $wpdb->get_results( // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- one-off scan read.
+						$wpdb->prepare( // phpcs:ignore WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber -- the placeholders are matched one for one by the fixed token list the arguments are spread from.
+							"SELECT comment_ID, comment_content FROM %i WHERE comment_ID >= CAST(%s AS DECIMAL(21,0)) AND comment_ID <= CAST(%s AS DECIMAL(21,0)) AND comment_approved IN ('0','1') AND (comment_content LIKE %s OR comment_content LIKE %s OR comment_content LIKE %s OR comment_content LIKE %s OR comment_content LIKE %s OR comment_content LIKE %s) ORDER BY comment_ID ASC LIMIT %d",
+							...array_merge( array( $wpdb->comments, $lo, $hi ), $this->like_patterns( self::TOKENS_COMMENTS ), array( $limit ) )
+						),
+						ARRAY_A
+					);
+				},
+				fn( array $row ): array => $this->check_content( 'comment:' . $row['comment_ID'], (string) $row['comment_content'] )
+			)
+		);
 	}
 
 	/**
 	 * User meta: malware sometimes stages payloads here to survive plugin and theme cleanups.
 	 *
-	 * @return Finding[]
+	 * @param array<string, mixed> $cursor Cursor.
+	 * @return array{findings: Finding[], cursor: array<string, int|string>, done: bool}
 	 */
-	private function scan_usermeta(): array {
+	private function step_usermeta( array $cursor, float $deadline ): array {
 		global $wpdb;
-		$findings = array();
-
-		$rows = $wpdb->get_results( // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- one-off scan read.
-			$wpdb->prepare(
-				'SELECT umeta_id, user_id, meta_key, meta_value FROM %i WHERE meta_value LIKE %s OR meta_value LIKE %s OR meta_value LIKE %s OR meta_value LIKE %s LIMIT %d',
+		return $this->step_result(
+			$this->walk(
 				$wpdb->usermeta,
-				'%' . $wpdb->esc_like( '<script' ) . '%',
-				'%' . $wpdb->esc_like( '<iframe' ) . '%',
-				'%' . $wpdb->esc_like( 'eval(' ) . '%',
-				'%' . $wpdb->esc_like( 'base64_decode' ) . '%',
-				self::MAX_ROWS
-			),
-			ARRAY_A
+				'umeta_id',
+				$cursor,
+				$deadline,
+				function ( string $lo, string $hi, int $limit ) use ( $wpdb ): ?array {
+					return $wpdb->get_results( // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- one-off scan read.
+						$wpdb->prepare( // phpcs:ignore WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber -- the placeholders are matched one for one by the fixed token list the arguments are spread from.
+							'SELECT umeta_id, user_id, meta_key, meta_value FROM %i WHERE umeta_id >= CAST(%s AS DECIMAL(21,0)) AND umeta_id <= CAST(%s AS DECIMAL(21,0)) AND (meta_value LIKE %s OR meta_value LIKE %s OR meta_value LIKE %s OR meta_value LIKE %s) ORDER BY umeta_id ASC LIMIT %d',
+							...array_merge( array( $wpdb->usermeta, $lo, $hi ), $this->like_patterns( self::TOKENS_META ), array( $limit ) )
+						),
+						ARRAY_A
+					);
+				},
+				fn( array $row ): array => $this->check_content( 'usermeta:' . $row['user_id'] . ':' . $row['meta_key'], (string) $row['meta_value'] )
+			)
 		);
-		foreach ( (array) $rows as $row ) {
-			$findings = array_merge( $findings, $this->check_content( 'usermeta:' . $row['user_id'] . ':' . $row['meta_key'], (string) $row['meta_value'] ) );
-		}
-		return $findings;
 	}
 
 	/**
 	 * The Code Snippets plugin's table: PHP that runs on every request.
 	 *
-	 * @return Finding[]
+	 * @param array<string, mixed> $cursor Cursor.
+	 * @return array{findings: Finding[], cursor: array<string, int|string>, done: bool}
 	 */
-	private function scan_snippets(): array {
+	private function step_snippets( array $cursor, float $deadline ): array {
 		global $wpdb;
 		$table = $wpdb->prefix . 'snippets';
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- existence check for another plugin's table.
 		if ( $table !== $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $wpdb->esc_like( $table ) ) ) ) {
-			return array();
+			return array( 'findings' => array(), 'cursor' => array(), 'done' => true );
 		}
-		$rows = $wpdb->get_results( // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- one-off scan read.
-			$wpdb->prepare( 'SELECT id, code FROM %i LIMIT %d', $table, self::MAX_ROWS ),
-			ARRAY_A
+		return $this->step_result(
+			$this->walk(
+				$table,
+				'id',
+				$cursor,
+				$deadline,
+				function ( string $lo, string $hi, int $limit ) use ( $wpdb, $table ): ?array {
+					return $wpdb->get_results( // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- one-off scan read.
+						$wpdb->prepare( 'SELECT id, code FROM %i WHERE id >= CAST(%s AS DECIMAL(21,0)) AND id <= CAST(%s AS DECIMAL(21,0)) ORDER BY id ASC LIMIT %d', $table, $lo, $hi, $limit ),
+						ARRAY_A
+					);
+				},
+				function ( array $row ): array {
+					$code = (string) ( $row['code'] ?? '' );
+					$out  = $this->check_code( 'snippet:' . $row['id'], $code );
+					foreach ( $this->check_content( 'snippet:' . $row['id'], $code ) as $finding ) {
+						$out[] = $finding;
+					}
+					return $out;
+				}
+			)
 		);
-		$findings = array();
-		foreach ( (array) $rows as $row ) {
-			$code     = (string) ( $row['code'] ?? '' );
-			$findings = array_merge( $findings, $this->check_code( 'snippet:' . $row['id'], $code ), $this->check_content( 'snippet:' . $row['id'], $code ) );
-		}
-		return $findings;
 	}
 
 	/**

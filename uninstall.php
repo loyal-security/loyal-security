@@ -128,7 +128,12 @@ function loyalsec_run_uninstall() {
 	// The usermeta table is shared by the whole network, so once.
 	if ( $delete_data ) {
 		$wpdb->query( // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- uninstall.
-			$wpdb->prepare( 'DELETE FROM %i WHERE meta_key LIKE %s', $wpdb->usermeta, $wpdb->esc_like( 'loyalsec_' ) . '%' )
+			$wpdb->prepare(
+				'DELETE FROM %i WHERE meta_key LIKE %s OR meta_key LIKE %s',
+				$wpdb->usermeta,
+				$wpdb->esc_like( 'loyalsec_' ) . '%',
+				$wpdb->esc_like( '_loyalsec_' ) . '%' // Trusted devices and the trust epoch.
+			)
 		);
 	}
 }

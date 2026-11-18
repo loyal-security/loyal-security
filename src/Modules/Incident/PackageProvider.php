@@ -91,8 +91,8 @@ class PackageProvider {
 	 * their payload in one top-level folder, e.g. `wordpress/` or `akismet/`).
 	 */
 	public function inner_dir( string $extracted ): ?string {
-		$entries = glob( trailingslashit( $extracted ) . '*', GLOB_ONLYDIR );
-		if ( is_array( $entries ) && 1 === count( $entries ) ) {
+		$entries = \LoyalSecurity\Support\Filesystem::children( $extracted, '', '', 'dir' );
+		if ( 1 === count( $entries ) ) {
 			return $entries[0];
 		}
 		// Fall back to the extraction root itself if the layout is flat.

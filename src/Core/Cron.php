@@ -199,6 +199,16 @@ class Cron {
 
 		// Row caps on top of the age limits, and closed scan findings / finished scan rows.
 		StorageBounds::enforce();
+
+		// Cached WordPress.org checksum files of plugins that were updated or removed.
+		\LoyalSecurity\Modules\Integrity\ChecksumCache::prune();
+
+		// Progress files of finished or abandoned integrity jobs.
+		try {
+			\LoyalSecurity\Modules\Integrity\IntegrityJob::prune();
+		} catch ( \Throwable $e ) {
+			unset( $e );
+		}
 	}
 
 	/**

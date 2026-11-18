@@ -11,6 +11,8 @@ defined( 'ABSPATH' ) || exit;
 
 use LoyalSecurity\Core\AbstractModule;
 use LoyalSecurity\Modules\Audit\EventCatalog;
+use LoyalSecurity\Modules\Csp\CspModule;
+use LoyalSecurity\Modules\Csp\CspReportSpool;
 use LoyalSecurity\Waf\BotSignatures;
 use LoyalSecurity\Waf\Kernel;
 use LoyalSecurity\Waf\Logger as WafLogger;
@@ -320,7 +322,7 @@ class FirewallModule extends AbstractModule {
 		}
 
 		$active = false;
-		if ( 'optimized' === get_option( 'loyalsec_waf_mode', 'standard' ) && defined( 'LOYALSEC_WAF_PREPEND' ) ) {
+		if ( 'optimized' === \LoyalSecurity\Setup\PrependInstaller::local_mode() && defined( 'LOYALSEC_WAF_PREPEND' ) ) {
 			$active = $this->prepend_can_inspect();
 		}
 
@@ -440,6 +442,25 @@ class FirewallModule extends AbstractModule {
 	}
 
 	/**
+	 * Whether the allowed-IP list (exact entries and CIDR ranges) exempts this visitor.
+	 *
+	 * Never for an address that is not a real visitor's: the 0.0.0.0 fallback, or the internal
+	 * address of a proxy that is not in Trusted proxies (every visitor shares it), so a range
+	 * such as 10.0.0.0/16 cannot exempt the whole internet. Same rule as the Optimized Mode prepend.
+	 *
+	 * @param string $ip Client address as resolved by the plugin.
+	 */
+	private function whitelist_exempts( string $ip ): bool {
+		if ( '' === $ip || '0.0.0.0' === $ip ) {
+			return false;
+		}
+		if ( \LoyalSecurity\Support\Ip::behind_unknown_proxy( $ip, \LoyalSecurity\Support\RequestVars::ip_headers() ) ) {
+			return false;
+		}
+		return \LoyalSecurity\Support\Ip::in_whitelist( $ip, $this->effective_ip_whitelist() );
+	}
+
+	/**
 	 * The effective IP allowlist honoured by request inspection and baked into the prepend
 	 * config: the admin's manual `ip_whitelist` plus every still-valid (non-expired) auto-added
 	 * admin IP. Auto entries are filtered by TTL at read time too, so a lapsed one stops being
@@ -468,8 +489,15 @@ class FirewallModule extends AbstractModule {
 		// 2001:DB8::1 must cover a visitor seen as 2001:db8::1.
 		$resolver = new IpResolver( $this->settings() );
 		$list     = array_filter(
-			array_unique( array_map( array( \LoyalSecurity\Support\Ip::class, 'canonical' ), array_merge( $manual, $active ) ) ),
-			static fn( $ip ) => ! $resolver->is_proxy( (string) $ip )
+			array_unique( array_map( array( \LoyalSecurity\Support\Ip::class, 'canonical_cidr' ), array_merge( $manual, $active ) ) ),
+			static function ( $ip ) use ( $resolver ) {
+				$ip = (string) $ip;
+				if ( false === strpos( $ip, '/' ) ) {
+					return ! $resolver->is_proxy( $ip );
+				}
+				// A range (KAN-159) that overlaps a proxy or CDN in front of the site is dropped for the same reason.
+				return ! BanStore::is_proxy_address( substr( $ip, 0, (int) strpos( $ip, '/' ) ), $ip );
+			}
 		);
 		return array_values( $list );
 	}
@@ -604,9 +632,9 @@ class FirewallModule extends AbstractModule {
 		$ip    = $this->ip->current();
 		$audit = (bool) $this->setting( 'detection_only', false );
 
-		// Explicit IP whitelist bypasses all checks, including active bans.
-		$whitelist = $this->effective_ip_whitelist();
-		if ( in_array( \LoyalSecurity\Support\Ip::canonical( $ip ), $whitelist, true ) ) {
+		// Explicit IP whitelist bypasses all checks, including active bans (never for an
+		// unresolved or proxy-shared address: see whitelist_exempts()).
+		if ( $this->whitelist_exempts( $ip ) ) {
 			return;
 		}
 
@@ -680,7 +708,7 @@ class FirewallModule extends AbstractModule {
 		if ( ! $is_loopback && ! $ip_unresolved ) {
 			// 2) Bad bots.
 			$bot    = new BotBlocker( $this->settings() );
-			$reason = $bot->evaluate( $req->user_agent );
+			$reason = $bot->evaluate( $req->user_agent, $ip );
 			if ( $reason ) {
 				$this->maybe_block( $audit, EventCatalog::WAF_BOT_BLOCK, array( 'reason' => $reason, 'ip' => $ip, 'user_agent' => $req->user_agent ), 403 );
 			}
@@ -710,19 +738,13 @@ class FirewallModule extends AbstractModule {
 			//    throttled identically to any other visitor).
 			if ( $this->setting( 'rate_limit_enabled', true ) ) {
 				if ( $verified_bot ) {
-					// A per-signature override (set from the Bot Rules UI) takes priority over
-					// the flat bot_verify_requests/window default shared by every verified bot —
-					// e.g. a custom bot the admin trusts less than Googlebot can get a tighter
-					// tier without affecting anyone else's.
-					$overrides = (array) $this->setting( 'bot_rate_overrides', array() );
-					$override  = $overrides[ $verified_bot ] ?? null;
-					if ( is_array( $override ) && isset( $override['requests'], $override['window'] ) ) {
-						$rl_limit  = (int) $override['requests'];
-						$rl_window = (int) $override['window'];
-					} else {
-						$rl_limit  = (int) $this->setting( 'bot_verify_requests', 600 );
-						$rl_window = (int) $this->setting( 'bot_verify_window', 60 );
-					}
+					// BotBlocker::rate_for(): a per-signature override (set from the Bot Rules UI)
+					// wins — e.g. a custom bot the admin trusts less than Googlebot can get a tighter
+					// tier without affecting anyone else's; then the ordinary visitor limit for the AI
+					// crawler groups (BotSignatures `tier` normal: verified, but no concession); else the
+					// flat bot_verify_requests/window default shared by every verified bot. The
+					// Optimized-Mode config bakes the same answer per token (export_bot_rules()).
+					list( $rl_limit, $rl_window ) = BotBlocker::rate_for( $this->settings(), $verified_bot );
 				} else {
 					$rl_limit  = (int) $this->setting( 'rate_limit_requests', 240 );
 					$rl_window = (int) $this->setting( 'rate_limit_window', 60 );
@@ -746,7 +768,7 @@ class FirewallModule extends AbstractModule {
 						(int) $this->setting( 'query_cardinality_window', 600 )
 					);
 					if ( ! empty( $qc['exceeded'] ) ) {
-						$this->maybe_block( $audit, EventCatalog::WAF_QUERY_CARDINALITY, array( 'count' => $qc['count'], 'ip' => $ip ), 429 );
+						$this->maybe_block( $audit, EventCatalog::WAF_QUERY_CARDINALITY, array( 'count' => $qc['count'], 'ip' => $ip, 'retry_after' => (int) ( $qc['retry'] ?? 60 ) ), 429 );
 					}
 				}
 			}
@@ -825,7 +847,7 @@ class FirewallModule extends AbstractModule {
 
 		// Explicit IP whitelist bypasses all checks here too, same as inspect_request_unsafe().
 		$ip = $this->ip->current();
-		if ( in_array( \LoyalSecurity\Support\Ip::canonical( $ip ), $this->effective_ip_whitelist(), true ) ) {
+		if ( $this->whitelist_exempts( $ip ) ) {
 			return;
 		}
 
@@ -916,7 +938,7 @@ class FirewallModule extends AbstractModule {
 		if ( 0 !== stripos( $auth, 'basic ' ) && '' === \LoyalSecurity\Support\RequestVars::text( 'PHP_AUTH_USER' ) ) {
 			return false;
 		}
-		return isset( $req->get['rest_route'] ) || false !== strpos( strtolower( $req->path ), strtolower( $this->rest_path_prefix() ) );
+		return $req->is_rest_request( $this->rest_path_prefix() );
 	}
 
 	/**
@@ -1291,11 +1313,16 @@ class FirewallModule extends AbstractModule {
 			nocache_headers();
 			header( 'X-LoyalSec-WAF: blocked' );
 			if ( 429 === $status ) {
-				header( 'Retry-After: 60' );
+				// The query limiter knows when its window frees up; every other 429 waits a minute.
+				$retry = isset( $context['retry_after'] ) ? (int) $context['retry_after'] : 60;
+				header( 'Retry-After: ' . ( $retry >= 1 && $retry <= 86400 ? $retry : 60 ) );
 			}
 		}
 
 		$ref    = isset( $context['rule'] ) ? (string) $context['rule'] : ( isset( $context['reason'] ) ? (string) $context['reason'] : 'policy' );
+		if ( EventCatalog::WAF_QUERY_CARDINALITY === $type ) {
+			$ref = 'query-limit';
+		}
 		$credit = false;
 		if ( 0 === strpos( $ref, 'geo_' ) ) {
 			// The visitor's country stays in the log; the page shows only the kind of rule.
@@ -1389,7 +1416,7 @@ class FirewallModule extends AbstractModule {
 				'user_id'     => 0,
 				'ip'          => isset( $ev['ip'] ) ? (string) $ev['ip'] : '',
 				'method'      => isset( $ev['method'] ) ? (string) $ev['method'] : '',
-				'request_uri' => isset( $ev['uri'] ) ? (string) $ev['uri'] : '',
+				'request_uri' => isset( $ev['uri'] ) ? \LoyalSecurity\Support\RequestUri::strip_cron_token( (string) $ev['uri'] ) : '',
 				'user_agent'  => isset( $ev['ua'] ) ? (string) $ev['ua'] : '',
 				'context'     => wp_json_encode( array_merge( $ev['context'] ?? array(), array( 'via' => 'prepend' ) ) ),
 				'created_at'  => isset( $ev['ts'] ) ? (string) $ev['ts'] : gmdate( 'Y-m-d H:i:s' ),
@@ -1437,6 +1464,23 @@ class FirewallModule extends AbstractModule {
 	}
 
 	/* --------------------------- WAF config writer -------------------------- */
+
+	/**
+	 * The two user-agent lists of the Optimized-Mode config. Both come from BotBlocker::normalise_agents(), the
+	 * reading Standard Mode uses, so an entry with spaces, or one of only spaces, behaves the same in both modes.
+	 *
+	 * @param bool                     $http_clients Block generic HTTP libraries.
+	 * @param bool                     $seo_crawlers Block SEO crawlers.
+	 * @param array<int|string, mixed> $custom       The owner's "Custom blocked user agents", as saved.
+	 * @return array{custom_bad_agents: string[], bad_agents: string[]} The owner's own list, and the union with the built-in groups.
+	 */
+	public static function bad_agent_lists( bool $http_clients, bool $seo_crawlers, array $custom ): array {
+		$own = BotBlocker::normalise_agents( $custom );
+		return array(
+			'custom_bad_agents' => $own,
+			'bad_agents'        => array_values( array_unique( array_merge( BotSignatures::blocked_agents( $http_clients, $seo_crawlers ), $own ) ) ),
+		);
+	}
 
 	/**
 	 * Build the configuration array consumed by the standalone prepend.
@@ -1518,7 +1562,7 @@ class FirewallModule extends AbstractModule {
 			// active CustomBotRules entry), fully pre-resolved here — including each trusted
 			// signature's effective requests/window (its bot_rate_overrides entry, or the
 			// bot_verify default above) — so the prepend never needs to re-run this merge/lookup
-			// logic itself, just read the baked result. Mirrors BotBlocker's trusted_signatures()/
+			// logic itself, just read the baked result. Mirrors BotBlocker's builtin_claim()/custom_verified_signatures()/
 			// custom_blocked_signatures() (Standard Mode's live equivalent of this same merge).
 			'bot_rules'            => $this->export_bot_rules(),
 			'server_ips'           => $this->server_ips(),
@@ -1529,17 +1573,21 @@ class FirewallModule extends AbstractModule {
 			// prepend gives them the same pass as Standard Mode. Empty when that pass is off.
 			'trust_key'            => (bool) $s->get( 'firewall', 'whitelist_admins', true ) ? TrustCookie::key() : '',
 			'rest_prefix'          => $this->rest_path_prefix(),
-			// Built-in attack-tool signatures plus the opt-in groups and the admin's own list.
-			'bad_agents'           => array_values( array_filter( array_map(
-				'strtolower',
-				array_merge(
-					BotSignatures::blocked_agents(
-						(bool) $s->get( 'firewall', 'block_http_clients', false ),
-						(bool) $s->get( 'firewall', 'block_seo_crawlers', false )
-					),
-					array_map( 'strval', (array) $s->get( 'firewall', 'custom_bad_agents', array() ) )
-				)
-			) ) ),
+			// CSP violation reports answered by the prepend before WordPress loads (KAN-121).
+			'csp_report'           => $this->export_csp_report( $storage_dir ),
+			// Built-in attack-tool signatures plus the opt-in groups and the admin's own list (the union an
+			// older firewall copy reads), and the admin's own list again on its own: the prepend never lets
+			// a good bot excuse an entry of it, nor an attack tool (see BotBlocker::evaluate()).
+			'custom_bad_agents'    => self::bad_agent_lists(
+				(bool) $s->get( 'firewall', 'block_http_clients', false ),
+				(bool) $s->get( 'firewall', 'block_seo_crawlers', false ),
+				(array) $s->get( 'firewall', 'custom_bad_agents', array() )
+			)['custom_bad_agents'],
+			'bad_agents'           => self::bad_agent_lists(
+				(bool) $s->get( 'firewall', 'block_http_clients', false ),
+				(bool) $s->get( 'firewall', 'block_seo_crawlers', false ),
+				(array) $s->get( 'firewall', 'custom_bad_agents', array() )
+			)['bad_agents'],
 			'query_cardinality'    => array(
 				'enabled' => (bool) $s->get( 'firewall', 'query_cardinality_enabled', true ),
 				'max'     => (int) $s->get( 'firewall', 'query_cardinality_max', 120 ),
@@ -1582,8 +1630,34 @@ class FirewallModule extends AbstractModule {
 	}
 
 	/**
+	 * The CSP-report part of the prepend config (KAN-121): whether the prepend answers a browser's CSP report itself,
+	 * the endpoint sample (keep 1 in N), the spool folder and the largest body it accepts.
+	 *
+	 * Enabled exactly when the page header would carry a report-uri: the CSP manager is on, violation logging is on
+	 * and the reporting rate is not "never". It is NOT gated on the stored Optimized Mode here: this file is also
+	 * written while the site is still in Standard Mode (so it is ready for the switch), and a prepend only exists once
+	 * the mode is Optimized. The prepend reports back to the plugin on its own (LOYALSEC_WAF_CSP_REPORT_EARLY, see
+	 * CspModule::early_report_active()), so Standard Mode never sees a changed header or endpoint.
+	 *
+	 * @param string $storage_dir The private storage folder.
+	 * @return array{enabled:bool, sample:int, spool_dir:string, max_bytes:int}
+	 */
+	private function export_csp_report( string $storage_dir ): array {
+		$s      = $this->settings();
+		$mode   = (string) $s->get( 'csp', 'mode', 'report-only' );
+		$sample = 'enforce' === $mode ? 1 : CspModule::normalise_sample( $s->get( 'csp', 'violations_sample', CspModule::SAMPLE_DEFAULT ) );
+		$spool  = CspReportSpool::dir_in( $storage_dir );
+		return array(
+			'enabled'   => '' !== $spool && (bool) $s->get( 'csp', 'enabled', false ) && (bool) $s->get( 'csp', 'violations_log', true ) && $sample > 0,
+			'sample'    => max( 1, $sample ),
+			'spool_dir' => $spool,
+			'max_bytes' => \LoyalSecurity\Rest\Controllers\CspController::MAX_REPORT_BYTES,
+		);
+	}
+
+	/**
 	 * Pre-resolve the merged bot-rules list for export_waf_config() — the Optimized-Mode
-	 * equivalent of BotBlocker::trusted_signatures()/custom_blocked_signatures(), but baked into
+	 * equivalent of BotBlocker::builtin_claim()/custom_verified_signatures()/custom_blocked_signatures(), but baked into
 	 * a flat structure the prepend can read directly instead of re-deriving at request time
 	 * (the prepend has no Settings/CustomBotRules access — everything it needs must already be
 	 * in this array).
@@ -1592,21 +1666,17 @@ class FirewallModule extends AbstractModule {
 	 * blocked-signature list — e.g. CloudflareSync's bot-rule push — read one authoritative
 	 * source instead of re-deriving the builtin/custom/disabled merge a second time.
 	 *
-	 * @return array{trusted: array<int, array{signature:string, suffixes: array<string>, requests: int, window: int}>, blocked: array<int, string>}
+	 * @return array{trusted: array<int, array{signature:string, suffixes: array<string>, ranges?: array<string>, group?: string, custom?: bool, requests: int, window: int}>, blocked: array<int, string>}
 	 */
 	public function export_bot_rules(): array {
-		$s              = $this->settings();
-		$disabled       = array_map( 'strtolower', (array) $s->get( 'firewall', 'disabled_builtin_bots', array() ) );
-		$overrides      = (array) $s->get( 'firewall', 'bot_rate_overrides', array() );
-		$default_limit  = (int) $s->get( 'firewall', 'bot_verify_requests', 600 );
-		$default_window = (int) $s->get( 'firewall', 'bot_verify_window', 60 );
+		$s        = $this->settings();
+		$disabled = array_map( 'strtolower', (array) $s->get( 'firewall', 'disabled_builtin_bots', array() ) );
 
-		$rate_for = static function ( string $sig ) use ( $overrides, $default_limit, $default_window ): array {
-			$o = $overrides[ $sig ] ?? null;
-			if ( is_array( $o ) && isset( $o['requests'], $o['window'] ) ) {
-				return array( (int) $o['requests'], (int) $o['window'] );
-			}
-			return array( $default_limit, $default_window );
+		// The same answer as Standard Mode's steady-state step (override, else the ordinary limit for
+		// the AI crawler groups, else the verified-bot limit): see BotBlocker::rate_for().
+		$rate_for = static function ( string $sig ) use ( $s ): array {
+			$rate = BotBlocker::rate_for( $s, $sig );
+			return array( $rate[0], $rate[1] );
 		};
 
 		$trusted = array();
@@ -1617,7 +1687,10 @@ class FirewallModule extends AbstractModule {
 			list( $requests, $window ) = $rate_for( $sig );
 			$trusted[] = array(
 				'signature' => $sig,
-				'suffixes'  => array_values( BotSignatures::TRUSTED_SUFFIXES[ $sig ] ?? array() ),
+				'suffixes'  => array_values( BotSignatures::suffixes_for( $sig ) ),
+				// Operator id whose published IP ranges (data/bot-ranges.php, shipped in the
+				// firewall bundle) verify this signature without DNS; '' for a custom rule.
+				'group'     => BotSignatures::group_for( $sig ),
 				'requests'  => $requests,
 				'window'    => $window,
 			);
@@ -1638,14 +1711,18 @@ class FirewallModule extends AbstractModule {
 				continue;
 			}
 			list( $requests, $window ) = $rate_for( $sig );
-			$suffix    = trim( (string) ( $rule['trusted_suffix'] ?? '' ) );
 			$trusted[] = array(
 				'signature' => $sig,
-				// No suffix = not DNS-verifiable = never eligible for the bonus tier — same rule
-				// as Standard Mode's verified_bot_signature(); an empty suffixes array here means
-				// the prepend's read-only check never queues/verifies this one, it's just always
-				// allowed (never blocked) via the same 'trusted' membership check.
-				'suffixes'  => '' === $suffix ? array() : array( $suffix ),
+				// The owner's own rule: it excuses the opt-in bad-agent groups without proof (built-in
+				// bots only do once verified), see BotBlocker::evaluate().
+				'custom'    => true,
+				// No suffix and no range = not verifiable = never eligible for the bonus tier — same rule
+				// as Standard Mode's verified_bot_signature(); empty lists here mean the prepend's
+				// read-only check never queues/verifies this one, it's just always allowed (never
+				// blocked) via the same 'trusted' membership check. Every suffix is kept (KAN-153);
+				// `ranges` (CIDR text) verify an address at once, no DNS.
+				'suffixes'  => CustomBotRules::suffixes_of( $rule ),
+				'ranges'    => CustomBotRules::ranges_of( $rule ),
 				'requests'  => $requests,
 				'window'    => $window,
 			);
@@ -1676,7 +1753,7 @@ class FirewallModule extends AbstractModule {
 	/** Option flag raised when Optimized Mode's config could not be written (stale/drifted). */
 	public const CONFIG_STALE_OPTION = 'loyalsec_waf_config_stale';
 
-	/** Which LOYALSEC_VERSION the deployed Optimized-Mode bundle was last synced from. */
+	/** The version and source fingerprint (see KernelFingerprint::stamp()) the deployed Optimized-Mode bundle was last synced from. */
 	public const WAF_KERNEL_VERSION_OPTION = 'loyalsec_waf_kernel_version';
 
 	/** Lock row held while one request resyncs the bundle (see maybe_resync_deployed_kernel()). */
@@ -1687,6 +1764,15 @@ class FirewallModule extends AbstractModule {
 
 	/** When to retry a resync whose bundle could not be written: version, attempts, next_at. */
 	private const RESYNC_RETRY_OPTION = 'loyalsec_waf_resync_retry';
+
+	/**
+	 * Refreshes tried for a copy that kept disagreeing with the recorded stamp: array( stamp, attempts, at, gave_up )
+	 * (see maybe_resync_deployed_kernel() and Admin\Notices::waf_drift_notice()).
+	 */
+	public const DRIFT_OPTION = 'loyalsec_waf_kernel_drift';
+
+	/** Refreshes of a drifting copy before the plugin gives up and tells the admin. */
+	private const DRIFT_MAX_ATTEMPTS = 3;
 
 	/**
 	 * Absolute path to the deployed `waf-config.php` — inside the relocated bundle
@@ -1737,7 +1823,7 @@ class FirewallModule extends AbstractModule {
 		// is harmless and must not nag the operator. (Checked against the stored preference, not
 		// is_optimized_active(): LOYALSEC_WAF_PREPEND is only defined on requests the prepend
 		// actually ran, which a settings-save admin request is not.)
-		if ( 'optimized' === get_option( 'loyalsec_waf_mode', 'standard' ) ) {
+		if ( 'optimized' === \LoyalSecurity\Setup\PrependInstaller::local_mode() ) {
 			update_option(
 				self::CONFIG_STALE_OPTION,
 				array(
@@ -1767,11 +1853,50 @@ class FirewallModule extends AbstractModule {
 	 * plugin's own fail-open handling can even run.
 	 */
 	public function maybe_resync_deployed_kernel(): void {
+		// A subsite never owns the firewall copy (KAN-82). A mode left in its options by 1.5.6, which let any
+		// site deploy, would make it write a copy of its own and skip its in-WordPress inspection: heal it.
+		if ( \LoyalSecurity\Setup\PrependInstaller::is_network_subsite() ) {
+			if ( 'standard' !== get_option( 'loyalsec_waf_mode', 'standard' ) ) {
+				update_option( 'loyalsec_waf_mode', 'standard' );
+			}
+			return;
+		}
 		if ( 'optimized' !== get_option( 'loyalsec_waf_mode', 'standard' ) ) {
 			return;
 		}
-		if ( get_option( self::WAF_KERNEL_VERSION_OPTION, '' ) === LOYALSEC_VERSION ) {
-			return;
+		// The option records what this plugin last wrote. The copy that actually ran on this request
+		// declares what it contains: when the two disagree (uploads restored from a backup, a cloned
+		// database, files replaced by hand) the option is wrong, so refresh anyway, at most every 10 minutes.
+		$drift = false;
+		$track = array();
+		$stamp = \LoyalSecurity\Setup\KernelFingerprint::stamp();
+		if ( get_option( self::WAF_KERNEL_VERSION_OPTION, '' ) === $stamp ) {
+			$track = get_option( self::DRIFT_OPTION, false ); // Autoloaded, so reading it costs nothing.
+			$track = ( is_array( $track ) && $stamp === ( $track['stamp'] ?? '' ) ) ? $track : array( 'stamp' => $stamp, 'attempts' => 0, 'at' => 0, 'gave_up' => false );
+			if ( ! \LoyalSecurity\Setup\KernelFingerprint::loaded_copy_differs() ) {
+				// The copy that ran matches (or was not judged): forget earlier drift, so a later one on the same
+				// stamp is refreshed again instead of being treated as already given up on.
+				if ( defined( 'LOYALSEC_WAF_KERNEL_ISOLATED' ) && ( ! empty( $track['gave_up'] ) || (int) $track['attempts'] > 0 ) ) {
+					update_option( self::DRIFT_OPTION, array( 'stamp' => $stamp, 'attempts' => 0, 'at' => 0, 'gave_up' => false ), true );
+				}
+				return;
+			}
+			// Attempts are counted per stamp. A copy that still differs after a successful refresh is not
+			// being read from where this plugin writes it (a directive pointing elsewhere, a host that never
+			// re-checks file timestamps), so repeating the refresh every 10 minutes forever helps nobody:
+			// stop after a few tries and tell the admin once. An attempt only counts once it really ran
+			// (below, after the lock is taken and the copy was written), not when a self-test request, a
+			// retry delay or another request holding the lock stops it first.
+			if ( ! empty( $track['gave_up'] ) || time() - (int) $track['at'] < 600 ) {
+				return;
+			}
+			if ( (int) $track['attempts'] >= self::DRIFT_MAX_ATTEMPTS ) {
+				$track['gave_up'] = true;
+				update_option( self::DRIFT_OPTION, $track, true );
+				\LoyalSecurity\Support\Debug::log( 'firewall copy still differs from the recorded stamp after ' . self::DRIFT_MAX_ATTEMPTS . ' refreshes; giving up' );
+				return;
+			}
+			$drift = true;
 		}
 		// The deploy below self-tests with a request to this site, which boots WordPress, sees
 		// the same mismatch and would deploy (and self-test) again, nesting until the first
@@ -1793,7 +1918,7 @@ class FirewallModule extends AbstractModule {
 
 		try {
 			// Another request may have finished the resync after this one read the option.
-			if ( LOYALSEC_VERSION === \LoyalSecurity\Support\Storage::read_option_uncached( self::WAF_KERNEL_VERSION_OPTION ) ) {
+			if ( ! $drift && \LoyalSecurity\Setup\KernelFingerprint::stamp() === \LoyalSecurity\Support\Storage::read_option_uncached( self::WAF_KERNEL_VERSION_OPTION ) ) {
 				return;
 			}
 
@@ -1813,7 +1938,16 @@ class FirewallModule extends AbstractModule {
 			}
 
 			// Recorded before the deploy, so nothing that runs while it self-tests starts another.
-			update_option( self::WAF_KERNEL_VERSION_OPTION, LOYALSEC_VERSION, false );
+			update_option( self::WAF_KERNEL_VERSION_OPTION, $stamp, false );
+			// The drift record: a refresh that really ran counts as an attempt; a normal resync starts a fresh record
+			// for its stamp (the option always exists on an Optimized site afterwards, so the check above is free).
+			if ( $drift ) {
+				$track['attempts'] = (int) $track['attempts'] + 1;
+				$track['at']       = time();
+				update_option( self::DRIFT_OPTION, $track, true );
+			} else {
+				update_option( self::DRIFT_OPTION, array( 'stamp' => $stamp, 'attempts' => 0, 'at' => 0, 'gave_up' => false ), true );
+			}
 			delete_option( self::RESYNC_RETRY_OPTION );
 			$this->write_waf_config();
 

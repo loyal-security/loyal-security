@@ -29,8 +29,11 @@ class CspViolationStore {
 
 	/**
 	 * Record (or bump the hit count of) a violation.
+	 *
+	 * @param int $hits Reports this write stands for: 1, or 1 plus the repeats the endpoint
+	 *                  throttle suppressed since the last write ({@see CspReportThrottle}).
 	 */
-	public function record( string $directive, string $blocked_uri, string $doc_uri, string $referrer ): void {
+	public function record( string $directive, string $blocked_uri, string $doc_uri, string $referrer, int $hits = 1 ): void {
 		global $wpdb;
 
 		$directive   = substr( $directive, 0, 60 );
@@ -39,16 +42,18 @@ class CspViolationStore {
 		$referrer    = substr( $referrer, 0, self::MAX_LEN );
 		$now         = current_time( 'mysql', true );
 		$table       = $this->table();
+		$hits        = max( 1, $hits );
 
 		$wpdb->query( // phpcs:ignore PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- table name built from $wpdb->prefix, not user input.
 			$wpdb->prepare(
 				"INSERT INTO %i (directive, blocked_uri, doc_uri, referrer, hits, first_seen, last_seen)"
-				. ' VALUES (%s, %s, %s, %s, 1, %s, %s)'
-				. ' ON DUPLICATE KEY UPDATE hits = hits + 1, doc_uri = VALUES(doc_uri), referrer = VALUES(referrer), last_seen = VALUES(last_seen)', $table,
+				. ' VALUES (%s, %s, %s, %s, %d, %s, %s)'
+				. ' ON DUPLICATE KEY UPDATE hits = hits + VALUES(hits), doc_uri = VALUES(doc_uri), referrer = VALUES(referrer), last_seen = VALUES(last_seen)', $table,
 				$directive,
 				$blocked_uri,
 				$doc_uri,
 				$referrer,
+				$hits,
 				$now,
 				$now
 			)
@@ -97,6 +102,34 @@ class CspViolationStore {
 			'page'     => $page,
 			'per_page' => $per_page,
 		);
+	}
+
+	/**
+	 * Total hits in the log per blocked host: the number the Violations tab adds up for a host, so other
+	 * screens (Pending Review) can show the same figure. Only the given hosts are returned; a host with no
+	 * logged row is missing from the result.
+	 *
+	 * @param string[] $hosts Lower-case host names.
+	 * @return array<string,int> Host => hits.
+	 */
+	public function hits_by_host( array $hosts ): array {
+		global $wpdb;
+		$wanted = array_flip( array_map( 'strtolower', $hosts ) );
+		if ( ! $wanted ) {
+			return array();
+		}
+		$rows = $wpdb->get_results( // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- live violation log; the table is capped (5,000 rows).
+			$wpdb->prepare( 'SELECT blocked_uri, hits FROM %i WHERE blocked_uri LIKE %s LIMIT 6000', $this->table(), '%.%' ),
+			ARRAY_A
+		);
+		$out = array();
+		foreach ( (array) $rows as $row ) {
+			$host = strtolower( (string) wp_parse_url( (string) $row['blocked_uri'], PHP_URL_HOST ) );
+			if ( '' !== $host && isset( $wanted[ $host ] ) ) {
+				$out[ $host ] = ( $out[ $host ] ?? 0 ) + (int) $row['hits'];
+			}
+		}
+		return $out;
 	}
 
 	/**

@@ -25,8 +25,26 @@ class VirtualPatch {
 	/** Hard cap on the bytes any single patch regex is run against (ReDoS cost bound). */
 	const MAX_SCAN_BYTES = 128 * 1024;
 
+	/** Percent-decode passes uri_variants() runs (once, twice, three times encoded). */
+	const MAX_DECODE_PASSES = 3;
+
+	/** Most URI spellings uri_variants() returns for one request. */
+	const MAX_VARIANTS = 8;
+
+	/** Above this many bytes a URI is only checked raw and fully decoded, to bound cost. */
+	const LONG_URI_BYTES = 16 * 1024;
+
 	/** @var array<int, array<string, mixed>> */
 	private array $rules;
+
+	/** @var RequestContext|null Request the cached URI spellings belong to. */
+	private ?RequestContext $variants_req = null;
+
+	/** @var string URI the cached spellings were built from (guards against a mutated request). */
+	private string $variants_uri = '';
+
+	/** @var string[] */
+	private array $variants = array();
 
 	/** @var array<string, string> slug => version. */
 	private array $installed;
@@ -131,11 +149,225 @@ class VirtualPatch {
 			return false;
 		}
 
-		// No specific param: test URI + raw body.
-		if ( @preg_match( $value_regex, self::cap( $req->uri ) ) ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors
-			return true;
+		// No specific param: test URI (raw and decoded forms, see uri_variants()) + raw body.
+		foreach ( $this->variants( $req ) as $variant ) {
+			if ( @preg_match( $value_regex, $variant ) ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors
+				return true;
+			}
 		}
 		return $req->raw_body && @preg_match( $value_regex, self::cap( $req->raw_body ) ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
+	}
+
+	/**
+	 * The request URI in every form a rule pattern could have to match.
+	 *
+	 * The web server and WordPress decode and normalise the URL before routing, so one handler is
+	 * reachable under many spellings (percent-encoded characters, encoded twice, dot segments,
+	 * repeated or backward slashes, a NUL byte, an absolute-form request target). A pattern checked
+	 * only against the raw REQUEST_URI never sees those spellings. This returns, in priority order:
+	 *
+	 *  1. the raw URI (so every pattern that matched before still matches), then its percent-decoded
+	 *     forms: the PATH up to MAX_DECODE_PASSES times, the QUERY once (what PHP does, so a URL
+	 *     nested in a query parameter does not newly fall into a path rule's scope);
+	 *  2. the same for an absolute-form target (`http://host/path`) with scheme and host removed;
+	 *  3. the normalised form of each (see normalise());
+	 *  4. the bare path without the query string, with and without a trailing slash, so a rule
+	 *     anchored at the end of the path (`...user/list$`) still matches `...user/list/?x=1`;
+	 *  5. NUL-byte readings of each form.
+	 *
+	 * Deliberately NOT done, because it would cause false positives for every rule: case folding and
+	 * PATH_INFO stripping. A rule author covers those in the pattern itself (use `/i`, and cover the
+	 * `/index.php/` and `rest_route=` spellings) — see docs/10-project-licensekit.md, patches feed.
+	 *
+	 * Bounded for a per-request, pre-WordPress call: input is capped at MAX_SCAN_BYTES, at most
+	 * MAX_DECODE_PASSES decode passes run, and at most MAX_VARIANTS strings are returned.
+	 *
+	 * Public and static so the rule tests exercise exactly what the engine matches against.
+	 *
+	 * @param string $uri Raw REQUEST_URI (path and query string).
+	 * @return string[] Distinct spellings, raw first.
+	 */
+	public static function uri_variants( string $uri ): array {
+		$uri  = self::cap( $uri );
+		$out  = self::decode_chain( $uri );
+		$last = $out[ count( $out ) - 1 ];
+
+		// A very long URI gets the cheap treatment (raw and fully decoded only): no default web
+		// server accepts one, so this only bounds cost on an unusually configured host.
+		$forms = $out;
+		if ( strlen( $uri ) > self::LONG_URI_BYTES ) {
+			$forms = array_values( array_unique( array( $uri, $last ) ) );
+		} else {
+			// Absolute-form request target (`GET http://host/path HTTP/1.1`, as proxies send it):
+			// the raw form stays first, then the host-less target and its decoded forms replace
+			// the host-bearing decoded forms (a host is never part of a path rule).
+			$rel = self::strip_authority( $uri );
+			if ( $rel !== $uri ) {
+				$forms = array_merge( array( $uri ), self::decode_chain( $rel ) );
+				$last  = $forms[ count( $forms ) - 1 ];
+			}
+		}
+		// Forms that still carry scheme://host are not normalised or cut to a bare path.
+		$paths = array();
+		foreach ( $forms as $form ) {
+			if ( self::strip_authority( $form ) === $form ) {
+				$paths[] = $form;
+			}
+		}
+
+		$extra = array();
+		foreach ( $paths as $form ) {
+			$extra[] = self::normalise( $form );
+		}
+		// Bare path (no query string), with and without its trailing slash, of the first and of the
+		// most-decoded host-less form.
+		if ( $paths ) {
+			foreach ( array_values( array_unique( array( $paths[0], $paths[ count( $paths ) - 1 ] ) ) ) as $form ) {
+				$q       = strpos( $form, '?' );
+				$path    = self::normalise( false === $q ? $form : substr( $form, 0, $q ) );
+				$extra[] = $path;
+				$extra[] = self::toggle_slash( $path );
+			}
+		}
+		foreach ( $paths as $form ) {
+			if ( false !== strpos( $form, "\0" ) ) {
+				// A consumer that stops at the NUL sees only what precedes it; one that drops it
+				// sees the rest joined up. Offer both.
+				$extra[] = self::normalise( (string) strstr( $form, "\0", true ) );
+				$extra[] = self::normalise( str_replace( "\0", '', $form ) );
+			}
+		}
+
+		$all = $forms;
+		foreach ( $extra as $variant ) {
+			if ( count( $all ) >= self::MAX_VARIANTS ) {
+				break;
+			}
+			$variant = self::cap( $variant ); // The trailing-slash form can be one byte over the cap.
+			if ( '' !== $variant && ! in_array( $variant, $all, true ) ) {
+				$all[] = $variant;
+			}
+		}
+		return array_slice( $all, 0, self::MAX_VARIANTS );
+	}
+
+	/**
+	 * The raw URI followed by its percent-decoded forms: the path decoded up to MAX_DECODE_PASSES
+	 * times, the query string decoded once (as PHP builds $_GET from it).
+	 *
+	 * @param string $uri Path with optional query string.
+	 * @return string[] Distinct forms, raw first.
+	 */
+	private static function decode_chain( string $uri ): array {
+		$q    = strpos( $uri, '?' );
+		$path = false === $q ? $uri : substr( $uri, 0, $q );
+		$qs   = false === $q ? '' : '?' . rawurldecode( substr( $uri, $q + 1 ) );
+		$out  = array( $uri );
+		for ( $i = 0; $i < self::MAX_DECODE_PASSES; $i++ ) {
+			$next    = rawurldecode( $path );
+			$changed = $next !== $path;
+			$path    = $next;
+			$form    = $path . $qs;
+			if ( ! in_array( $form, $out, true ) ) {
+				$out[] = $form;
+			}
+			if ( ! $changed ) {
+				break; // The query is already decoded once; nothing further to peel.
+			}
+		}
+		return $out;
+	}
+
+	/**
+	 * The path of a request target exactly as the client sent it: no query string, no fragment, and
+	 * the `scheme://host` of an absolute-form target (`GET http://host/path`) removed. Unlike
+	 * parse_url() it never mistakes the first segment of `//segment/rest` for a host name (parse_url
+	 * drops it, so `//wp-json/wp/v2/users` came out as `/wp/v2/users`) and never gives up on input it
+	 * cannot parse. Not decoded and not normalised: callers decide how far to go.
+	 *
+	 * @param string $uri Raw REQUEST_URI.
+	 */
+	public static function path_part( string $uri ): string {
+		$uri = self::strip_authority( self::cap( $uri ) );
+		return substr( $uri, 0, strcspn( $uri, '?#' ) );
+	}
+
+	/**
+	 * Remove `scheme://authority` from an absolute-form request target; other input is returned as is.
+	 *
+	 * @param string $uri Request target.
+	 */
+	private static function strip_authority( string $uri ): string {
+		if ( 1 !== preg_match( '#^[A-Za-z][A-Za-z0-9+.\-]*://[^/?\#]*#', $uri, $m ) ) {
+			return $uri;
+		}
+		$rest = substr( $uri, strlen( $m[0] ) );
+		if ( '' === $rest || '?' === $rest[0] ) {
+			$rest = '/' . $rest;
+		}
+		return $rest;
+	}
+
+	/**
+	 * The same path with its trailing slash added or removed ('/' stays '/').
+	 *
+	 * @param string $path Path without a query string.
+	 */
+	private static function toggle_slash( string $path ): string {
+		if ( '/' === $path ) {
+			return $path;
+		}
+		return '/' === substr( $path, -1 ) ? rtrim( $path, '/' ) : $path . '/';
+	}
+
+	/**
+	 * Normalise the path part of a URI the way a server resolves it: backslashes become slashes,
+	 * repeated slashes collapse, "." segments drop, ".." segments pop (never above the root).
+	 * The query string, from the first "?", is left untouched.
+	 *
+	 * @param string $uri Path with optional query string.
+	 */
+	public static function normalise( string $uri ): string {
+		$q    = strpos( $uri, '?' );
+		$path = false === $q ? $uri : substr( $uri, 0, $q );
+		$rest = false === $q ? '' : substr( $uri, $q );
+		$path = str_replace( '\\', '/', $path );
+
+		$segments = explode( '/', $path );
+		$abs      = '' === $segments[0];
+		$count    = count( $segments );
+		$trailing = in_array( $segments[ $count - 1 ], array( '', '.', '..' ), true ) && $count > 1;
+		$stack    = array();
+		foreach ( $segments as $segment ) {
+			if ( '' === $segment || '.' === $segment ) {
+				continue;
+			}
+			if ( '..' === $segment ) {
+				array_pop( $stack );
+				continue;
+			}
+			$stack[] = $segment;
+		}
+
+		$clean = ( $abs ? '/' : '' ) . implode( '/', $stack );
+		if ( $trailing && $stack ) {
+			$clean .= '/';
+		}
+		return $clean . $rest;
+	}
+
+	/**
+	 * uri_variants() for this request, computed once however many rules ask.
+	 *
+	 * @return string[]
+	 */
+	private function variants( RequestContext $req ): array {
+		if ( $this->variants_req !== $req || $this->variants_uri !== $req->uri ) {
+			$this->variants_req = $req;
+			$this->variants_uri = $req->uri;
+			$this->variants     = self::uri_variants( $req->uri );
+		}
+		return $this->variants;
 	}
 
 	/**
@@ -174,8 +406,19 @@ class VirtualPatch {
 
 		// Path filter.
 		$path_regex = (string) ( $rule['path_regex'] ?? '' );
-		if ( '' !== $path_regex && ! @preg_match( $path_regex, $req->uri ) ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors
-			return false;
+		// Matched against the raw URI and its decoded / normalised spellings (uri_variants()), so a
+		// percent-encoded or dot-segmented request cannot reach a handler the pattern guards.
+		if ( '' !== $path_regex ) {
+			$hit = false;
+			foreach ( $this->variants( $req ) as $variant ) {
+				if ( @preg_match( $path_regex, $variant ) ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors
+					$hit = true;
+					break;
+				}
+			}
+			if ( ! $hit ) {
+				return false;
+			}
 		}
 
 		return true;

@@ -122,7 +122,7 @@ final class Storage {
 		// backups and logs are not orphaned. Only someone with filesystem access can see it.
 		$new      = '';
 		$root     = self::root();
-		$existing = '' === $root ? array() : (array) glob( $root . '/' . self::PRIVATE_PREFIX . '*', GLOB_ONLYDIR );
+		$existing = '' === $root ? array() : Filesystem::children( $root, self::PRIVATE_PREFIX, '', 'dir' );
 		if ( 1 === count( $existing ) ) {
 			$candidate = substr( basename( (string) $existing[0] ), strlen( self::PRIVATE_PREFIX ) );
 			$new       = self::valid_key( $candidate ) ? $candidate : '';
@@ -242,7 +242,7 @@ final class Storage {
 	public static function data_dirs(): array {
 		$root = self::root();
 		$out  = array();
-		foreach ( '' === $root ? array() : (array) glob( $root . '/' . self::PRIVATE_PREFIX . '*', GLOB_ONLYDIR ) as $dir ) {
+		foreach ( '' === $root ? array() : Filesystem::children( $root, self::PRIVATE_PREFIX, '', 'dir' ) as $dir ) {
 			if ( self::valid_key( substr( basename( (string) $dir ), strlen( self::PRIVATE_PREFIX ) ) ) && ! is_link( (string) $dir ) ) {
 				$out[] = (string) $dir;
 			}

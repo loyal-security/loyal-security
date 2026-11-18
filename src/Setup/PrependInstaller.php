@@ -62,11 +62,79 @@ class PrependInstaller {
 	}
 
 	/**
+	 * Whether this request is for a subsite of a multisite network. `auto_prepend_file` is one
+	 * directive for the whole install, so only the main site may deploy or remove it (KAN-82).
+	 */
+	public static function is_network_subsite(): bool {
+		return function_exists( 'is_multisite' ) && is_multisite() && get_current_blog_id() !== self::main_site_id();
+	}
+
+	/**
+	 * The one site that owns the install-wide directive: the main site of the main network. On an
+	 * install with several networks, `is_main_site()` is true for the main site of EACH network, so a
+	 * second network could repoint a directive that serves all of them.
+	 */
+	public static function main_site_id(): int {
+		if ( function_exists( 'get_main_network_id' ) ) {
+			return (int) get_main_site_id( get_main_network_id() );
+		}
+		return (int) get_main_site_id();
+	}
+
+	/**
+	 * The mode stored for THIS site, as the plugin's own code should read it. A subsite never owns
+	 * Optimized Mode, so a value left in its options (by 1.5.6, which let any site deploy) is ignored
+	 * and counts as Standard.
+	 */
+	public static function local_mode(): string {
+		return self::is_network_subsite() ? 'standard' : (string) get_option( 'loyalsec_waf_mode', 'standard' );
+	}
+
+	/**
+	 * The mode that applies to this site: on a subsite of a network, the main site's, because the
+	 * pre-WordPress firewall is shared by every site on the install and is controlled from the main
+	 * site. A subsite's own stored value is never used to describe it.
+	 */
+	public static function effective_mode(): string {
+		if ( self::is_network_subsite() && function_exists( 'get_blog_option' ) ) {
+			return (string) get_blog_option( self::main_site_id(), 'loyalsec_waf_mode', 'standard' );
+		}
+		return (string) get_option( 'loyalsec_waf_mode', 'standard' );
+	}
+
+	/**
+	 * The text for a result code. Before `init` WordPress 6.7 treats a translation as a
+	 * doing-it-wrong notice, so the early callers (the stale-copy guard runs on plugins_loaded)
+	 * get the code and an untranslated text; everything shown to an admin runs later.
+	 *
+	 * @param string $code Result code.
+	 */
+	public static function message_for( string $code ): string {
+		$late = did_action( 'init' ) > 0;
+		switch ( $code ) {
+			case 'reverted':
+				return $late ? __( 'Reverted to Standard Mode.', 'loyal-security' ) : 'Reverted to Standard Mode.';
+			case 'rollback_failed':
+				return $late
+					? __( 'Could not remove the Optimized Mode setting automatically. Delete the “Loyal Security WAF” block from .htaccess, or the auto_prepend_file line from .user.ini, by hand.', 'loyal-security' )
+					: 'Could not remove the Optimized Mode setting automatically. Delete the “Loyal Security WAF” block from .htaccess, or the auto_prepend_file line from .user.ini, by hand.';
+			case 'network_managed':
+				return $late
+					? __( 'On a multisite network Optimized Mode is shared by every site and is managed from the main site. Open the Loyal Security Setup Wizard on the main site to change it.', 'loyal-security' )
+					: 'On a multisite network Optimized Mode is shared by every site and is managed from the main site. Open the Loyal Security Setup Wizard on the main site to change it.';
+		}
+		return '';
+	}
+
+	/**
 	 * Deploy the prepend directive.
 	 *
 	 * @return array{ok:bool,strategy:string,message:string,target:string}
 	 */
 	public function deploy(): array {
+		if ( self::is_network_subsite() ) {
+			return array( 'ok' => false, 'strategy' => '', 'code' => 'network_managed', 'message' => self::message_for( 'network_managed' ), 'target' => '' );
+		}
 		$info     = $this->probe->detect();
 		$strategy = $info['strategy'];
 		$prepend  = $info['prepend_path'];
@@ -354,9 +422,13 @@ class PrependInstaller {
 	 * @return array<string, mixed>
 	 */
 	public function run_check(): array {
-		$check  = $this->verify();
 		$status = self::activation_status();
 		$state  = (string) ( $status['state'] ?? '' );
+		// A rollback that failed is retried here (WP-Cron, or the Verify button) until it works.
+		if ( 'rollback_failed' === $state && 'optimized' === get_option( 'loyalsec_waf_mode', 'standard' ) ) {
+			return $this->retry_rollback( $status );
+		}
+		$check = $this->verify();
 		if ( 'optimized' !== get_option( 'loyalsec_waf_mode', 'standard' ) || ( 'pending' !== $state && 'unverified' !== $state ) ) {
 			return $check;
 		}
@@ -449,58 +521,168 @@ class PrependInstaller {
 	/**
 	 * Remove the deployed directive and restore Standard Mode.
 	 *
-	 * @param string $strategy The strategy the directive was deployed with. Defaults to the
-	 *                         one detected now, which on WP-CLI (no web server) is not it.
+	 * Reports the truth (KAN-83): `ok` is false when a file that holds the directive could not be read
+	 * or written, or holds it in a form that cannot be removed safely, in which case the stored mode is
+	 * left alone because the directive is still in force. `code` names the outcome ('reverted',
+	 * 'rollback_failed' or 'network_managed'), `files` (on failure) says which file(s); the text in
+	 * `message` is only translated once `init` has run, see {@see message_for()}.
+	 *
+	 * Both `.htaccess` and the per-directory ini file are looked at, whichever strategy the probe picks here:
+	 * the directive may sit in the other one (a strategy that differs between the web server and the CLI,
+	 * or a leftover from an earlier deploy). A file is only touched when it actually holds this plugin's
+	 * directive, so a host-managed read-only file without it is never a failure.
+	 *
+	 * Under one lock the plan comes first: every file that must change has to be readable, writable and
+	 * parseable (a block whose END marker was deleted cannot be removed safely, and is reported rather than
+	 * passed as "nothing to do"). Each file is replaced by writing a temporary file next to it and renaming
+	 * it over the original, so a failing disk or a crash cannot leave a half-written `.htaccess`. If a later
+	 * file then fails, the files already changed are put back from their original bytes: the result is the
+	 * old state or the new one, not a mixture. This is best effort, not a transaction: a restore can fail too,
+	 * and then that file is named as well.
+	 *
+	 * @param string $strategy Unused since both files are always examined; kept so callers need not change.
+	 * @return array{ok:bool,code:string,message:string,files?:string[]}
 	 */
 	public function rollback( string $strategy = '' ): array {
-		$info = $this->probe->detect();
-		if ( '' !== $strategy ) {
-			$info['strategy'] = $strategy;
+		if ( self::is_network_subsite() ) {
+			return array( 'ok' => false, 'code' => 'network_managed', 'message' => self::message_for( 'network_managed' ) );
 		}
+		$info = $this->probe->detect(); // Only for the per-directory file name.
+		$root = \LoyalSecurity\Support\Paths::root();
+		$ini  = (string) $info['user_ini_name'];
 
-		if ( 'htaccess' === $info['strategy'] ) {
-			$file = \LoyalSecurity\Support\Paths::root() . '.htaccess';
-			$this->with_config_lock(
-				function () use ( $file ): string {
-					if ( ! is_file( $file ) ) {
-						return '';
+		$failed_files = array();
+		$this->with_config_lock(
+			function () use ( $root, $ini, &$failed_files ): string {
+				$plan = array();
+				foreach ( array( '.htaccess' => true, $ini => false ) as $name => $is_htaccess ) {
+					if ( '' === $name || ! is_file( $root . $name ) ) {
+						continue;
 					}
-					$raw = file_get_contents( $file ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen -- see class docblock note.
-					if ( false !== $raw ) {
-						$content = $this->strip_block( $raw );
-						if ( $content !== $raw ) {
-							// phpcs:ignore PluginCheck.CodeAnalysis.WriteFile.ABSPATHDetected, WordPress.WP.AlternativeFunctions.file_system_operations_fwrite -- must revert the server-root .htaccess itself; wp_upload_dir() is a different, unrelated path. See class docblock note.
-							file_put_contents( $file, $content, LOCK_EX );
-						}
+					$raw = file_get_contents( $root . $name ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen -- see class docblock note.
+					if ( false === $raw ) {
+						$failed_files[] = $name;
+						continue;
 					}
-					return '';
+					$clean = $is_htaccess ? $this->strip_block( $raw ) : $this->strip_user_ini_directive( $raw );
+					if ( $this->directive_remains( $clean, $is_htaccess ) ) {
+						// A marker without its partner, or our line outside the markers: removing "something" here
+						// could take other rules with it, so say it instead of reporting nothing to do.
+						$failed_files[] = $name;
+						continue;
+					}
+					if ( $clean === $raw ) {
+						continue; // No directive of ours in this file: nothing to remove, whatever its permissions.
+					}
+					// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_is_writable -- pre-flight check before the first write, so a failure leaves nothing half done.
+					if ( ! is_writable( $root . $name ) ) {
+						$failed_files[] = $name;
+						continue;
+					}
+					$plan[ $name ] = array( 'raw' => $raw, 'clean' => $clean );
 				}
-			);
-		} else {
-			$file = \LoyalSecurity\Support\Paths::root() . (string) $info['user_ini_name'];
-			if ( is_file( $file ) ) {
-				$raw = file_get_contents( $file ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen -- see class docblock note.
-				if ( false !== $raw ) {
-					$lines = preg_split( '/\R/', $raw ) ?: array();
-					$kept  = array();
-					foreach ( $lines as $line ) {
-						// Only this plugin's own directive; another tool's prepend stays.
-						if ( preg_match( '/^\s*auto_prepend_file\s*=/', $line ) && preg_match( '/loyalsec|loyal-security/i', $line ) ) {
-							continue;
-						}
-						if ( '' !== trim( $line ) ) {
-							$kept[] = $line;
-						}
-					}
-					// phpcs:ignore PluginCheck.CodeAnalysis.WriteFile.ABSPATHDetected, WordPress.WP.AlternativeFunctions.file_system_operations_fwrite -- must revert the server-root .user.ini itself; wp_upload_dir() is a different, unrelated path. See class docblock note.
-					file_put_contents( $file, implode( "\n", $kept ) . "\n", LOCK_EX );
+				if ( array() !== $failed_files ) {
+					return 'blocked'; // Nothing has been written.
 				}
+				$written = array();
+				foreach ( $plan as $name => $change ) {
+					if ( ! $this->replace_file( $root . $name, $change['clean'] ) ) {
+						$failed_files[] = $name;
+						// Put the files already changed back, so the result is all or nothing.
+						foreach ( $written as $done ) {
+							if ( ! $this->replace_file( $root . $done, $plan[ $done ]['raw'] ) ) {
+								$failed_files[] = $done;
+							}
+						}
+						return 'write';
+					}
+					$written[] = $name;
+				}
+				return '';
 			}
+		);
+
+		if ( array() !== $failed_files ) {
+			// The directive is still in force somewhere, so the plugin must not claim Standard Mode.
+			return array(
+				'ok'      => false,
+				'code'    => 'rollback_failed',
+				'message' => self::message_for( 'rollback_failed' ),
+				'files'   => array_values( array_unique( $failed_files ) ),
+			);
 		}
 
 		update_option( 'loyalsec_waf_mode', 'standard' );
 		self::clear_status();
-		return array( 'ok' => true, 'message' => __( 'Reverted to Standard Mode.', 'loyal-security' ) );
+		return array( 'ok' => true, 'code' => 'reverted', 'message' => self::message_for( 'reverted' ) );
+	}
+
+	/**
+	 * Whether the directive is still in the text after this plugin's block / line was stripped: an orphaned BEGIN
+	 * marker, or a `php_value auto_prepend_file` / `auto_prepend_file =` line pointing at this plugin's firewall copy.
+	 *
+	 * @param string $text        Contents after stripping.
+	 * @param bool   $is_htaccess True for .htaccess, false for the per-directory ini file.
+	 */
+	private function directive_remains( string $text, bool $is_htaccess ): bool {
+		if ( $is_htaccess && \LoyalSecurity\Support\Markers::present( $text, self::MARKERS ) ) {
+			return true;
+		}
+		$pattern = $is_htaccess
+			? '/^\s*php_value\s+auto_prepend_file\s+["\']?[^\r\n]*(?:loyalsec|loyal-security)/mi'
+			: '/^\s*auto_prepend_file\s*=[^\r\n]*(?:loyalsec|loyal-security)/mi';
+		return 1 === preg_match( $pattern, $text );
+	}
+
+	/**
+	 * Replace a server configuration file: write a temporary file next to it and rename it over the original, so
+	 * a failed or interrupted write never leaves a truncated file. Permissions are copied over (best effort). If
+	 * a temporary file cannot be created or renamed (a folder that is not writable, a platform whose rename
+	 * will not overwrite), the original is written in place and the result is read back.
+	 *
+	 * @param string $path    The file.
+	 * @param string $content New contents.
+	 * @return bool Whether the file now holds exactly $content.
+	 */
+	protected function replace_file( string $path, string $content ): bool {
+		$tmp = $path . '.loyalsec-tmp';
+		// phpcs:disable PluginCheck.CodeAnalysis.WriteFile.ABSPATHDetected, WordPress.WP.AlternativeFunctions -- must replace the server-root file itself; wp_upload_dir() is a different, unrelated path. See class docblock note on native I/O.
+		if ( strlen( $content ) === @file_put_contents( $tmp, $content, LOCK_EX ) ) {
+			$perms = @fileperms( $path );
+			if ( false !== $perms ) {
+				@chmod( $tmp, $perms & 0777 );
+			}
+			if ( @rename( $tmp, $path ) ) {
+				return true;
+			}
+		}
+		@unlink( $tmp );
+		if ( false === @file_put_contents( $path, $content, LOCK_EX ) ) {
+			return false;
+		}
+		return file_get_contents( $path ) === $content;
+		// phpcs:enable
+	}
+
+	/**
+	 * The ini file's contents without this plugin's auto_prepend_file line. Every other line, blank lines
+	 * and the file's own line endings are kept byte for byte, so a host-managed file is not reformatted.
+	 *
+	 * @param string $raw File contents.
+	 */
+	private function strip_user_ini_directive( string $raw ): string {
+		$parts = preg_split( '/(\r\n|\n|\r)/', $raw, -1, PREG_SPLIT_DELIM_CAPTURE ) ?: array();
+		$out   = '';
+		$count = count( $parts );
+		for ( $i = 0; $i < $count; $i += 2 ) {
+			$line = $parts[ $i ];
+			// Only this plugin's own directive; another tool's prepend stays.
+			if ( preg_match( '/^\s*auto_prepend_file\s*=/', $line ) && preg_match( '/loyalsec|loyal-security/i', $line ) ) {
+				continue;
+			}
+			$out .= $line . ( $parts[ $i + 1 ] ?? '' );
+		}
+		return $out;
 	}
 
 	/* ------------------------------ helpers -------------------------------- */
@@ -587,7 +769,17 @@ class PrependInstaller {
 	 * @return array<string, mixed> The check, with a message saying what was done.
 	 */
 	private function fail( array $check, string $strategy ): array {
-		$this->rollback( $strategy );
+		$rolled      = $this->rollback( $strategy );
+		$check['ok'] = false;
+		if ( empty( $rolled['ok'] ) ) {
+			// The setting could not be removed, so this is NOT "switched off": a distinct state that says what
+			// is still in force and where, is retried in the background (see retry_rollback()) and never claims
+			// Standard Mode.
+			$this->mark_rollback_failed( $strategy, mb_substr( (string) $check['message'], 0, 300 ), (array) ( $rolled['files'] ?? array() ), 1 );
+			/* translators: 1: why the self-test failed, 2: what to do by hand. */
+			$check['message'] = sprintf( __( 'Self-test failed, and the setting could not be removed automatically. %1$s %2$s', 'loyal-security' ), $check['message'], (string) ( $rolled['message'] ?? '' ) );
+			return $check;
+		}
 		update_option(
 			self::STATUS_OPTION,
 			array(
@@ -598,10 +790,62 @@ class PrependInstaller {
 			),
 			false
 		);
-		$check['ok'] = false;
 		/* translators: %s: why the self-test failed. */
 		$check['message'] = sprintf( __( 'Self-test failed; automatically rolled back to Standard Mode. %s', 'loyal-security' ), $check['message'] );
 		return $check;
+	}
+
+	/**
+	 * Record that Optimized Mode had to be switched off but could not be, and schedule another try.
+	 *
+	 * @param string   $strategy Strategy the directive was deployed with.
+	 * @param string   $reason   Why it had to be switched off.
+	 * @param string[] $files    The file(s) that could not be changed.
+	 * @param int      $attempt  Which attempt this was.
+	 */
+	public function mark_rollback_failed( string $strategy, string $reason, array $files, int $attempt ): void {
+		update_option(
+			self::STATUS_OPTION,
+			array(
+				'state'    => 'rollback_failed',
+				'strategy' => $strategy,
+				'reason'   => $reason,
+				'files'    => array_values( array_map( 'strval', $files ) ),
+				'attempts' => $attempt,
+				'at'       => gmdate( 'Y-m-d H:i:s' ),
+			),
+			false
+		);
+		wp_clear_scheduled_hook( self::VERIFY_HOOK );
+		// 2, 4, 8 ... minutes, at most an hour: a permission that gets fixed is picked up without anyone clicking.
+		wp_schedule_single_event( time() + min( HOUR_IN_SECONDS, MINUTE_IN_SECONDS * ( 2 ** min( 6, $attempt ) ) ), self::VERIFY_HOOK );
+	}
+
+	/**
+	 * Try again to switch Optimized Mode off after a failed rollback. Success turns the record into the normal
+	 * 'failed' (switched off) one; another failure keeps the truthful state and schedules a later try.
+	 *
+	 * @param array<string, mixed> $status The recorded status.
+	 * @return array<string, mixed> A verify()-shaped result.
+	 */
+	private function retry_rollback( array $status ): array {
+		$rolled = $this->rollback();
+		if ( ! empty( $rolled['ok'] ) ) {
+			update_option(
+				self::STATUS_OPTION,
+				array(
+					'state'    => 'failed',
+					'strategy' => (string) ( $status['strategy'] ?? '' ),
+					'reason'   => (string) ( $status['reason'] ?? '' ),
+					'at'       => gmdate( 'Y-m-d H:i:s' ),
+				),
+				false
+			);
+			wp_clear_scheduled_hook( self::VERIFY_HOOK );
+			return array( 'ok' => false, 'active' => false, 'reason' => 'rolled_back', 'message' => self::message_for( 'reverted' ) );
+		}
+		$this->mark_rollback_failed( (string) ( $status['strategy'] ?? '' ), (string) ( $status['reason'] ?? '' ), (array) ( $rolled['files'] ?? array() ), (int) ( $status['attempts'] ?? 1 ) + 1 );
+		return array( 'ok' => false, 'active' => false, 'reason' => 'rollback_failed', 'message' => self::message_for( 'rollback_failed' ) );
 	}
 
 	/**

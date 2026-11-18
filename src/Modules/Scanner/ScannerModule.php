@@ -45,10 +45,69 @@ class ScannerModule extends AbstractModule {
 	/** Single-event hook that drives an in-progress scan to completion in the background. */
 	public const CONTINUE_HOOK = 'loyalsec_scan_continue';
 
+	/** Longest time (seconds) the built rules and trust lists are reused before they are rebuilt. */
+	private const SETUP_TTL = 60;
+
+	/** Audit rows written per scan for non-critical findings (critical ones are always written). */
+	private const AUDIT_ROWS_PER_SCAN = 100;
+
+	/** Seconds one call spends on the database phase before it hands back (see `loyalsec_db_scan_step_seconds`). */
+	private const DB_STEP_SECONDS = 2.0;
+
+	/** Share of the time a paced driver spends working; the rest is spent waiting. */
+	private const DUTY_CYCLE = 0.7;
+
+	/** Longest single wait (seconds) after one batch. */
+	private const MAX_PAUSE = 5.0;
+
+	/** Wait (seconds) before a caller that lost the batch lock gets its answer. */
+	private const LOCK_LOST_WAIT = 0.3;
+
+	/** Longest slice (seconds): a held lock is refreshed after every batch, this keeps one batch plus its wait far from the 120 s stale rule. */
+	private const MAX_SLICE = 60.0;
+
+	/** A scan updated this recently (seconds) already has a driver; the background worker leaves it alone. */
+	private const DRIVER_FRESH_SECONDS = 20;
+
+	/** A scan lock this many seconds old is a crashed worker's; it is taken over. */
+	private const LOCK_STALE_SECONDS = 120;
+
+	/** A lock stamp may be this many seconds ahead of our clock (servers differ by a moment); further ahead it is not believed. */
+	private const LOCK_CLOCK_SKEW = 5;
+
+	/** Exceptions in the background driver tolerated for one scan before it is ended as failed. */
+	private const DRIVER_MAX_ERRORS = 3;
+
+	/** Bumped whenever rule sources may have changed, so no instance keeps serving an older set. */
+	private static int $setup_generation = 0;
+
+	/** @var array{rules:array,version:string,at:int,gen:int}|null Signature rules as last built. */
+	private ?array $rules_memo = null;
+
+	/** @var array{scanner:HeuristicScanner,at:int,gen:int}|null Scanner as last built. */
+	private ?array $scanner_memo = null;
+
+	/** @var array{scanner:DatabaseScanner,at:int,gen:int}|null Database scanner as last built. */
+	private ?array $db_memo = null;
+
+	/** @var callable|null Test seam: returns the current time in seconds (float). */
+	private $clock = null;
+
+	/** @var callable|null Test seam: waits the given number of seconds (float). */
+	private $sleeper = null;
+
 	public function register_hooks(): void {
 		add_action( Cron::SCAN, array( $this, 'run_scheduled' ) );
 		add_action( self::CONTINUE_HOOK, array( $this, 'continue_scan' ), 10, 1 );
 		add_action( Cron::PRUNE_LOGS, array( $this, 'prune_stale_lists' ) );
+
+		// The rule set and the lists of known-good files are built once and reused by every
+		// batch; anything that can change them drops that copy.
+		add_action( 'loyalsec_feed_dataset_updated', array( self::class, 'forget_setup' ) );
+		add_action( 'activated_plugin', array( self::class, 'forget_setup' ) );
+		add_action( 'deactivated_plugin', array( self::class, 'forget_setup' ) );
+		add_action( 'deleted_plugin', array( self::class, 'forget_setup' ) );
+		add_action( 'upgrader_process_complete', array( self::class, 'forget_setup' ) );
 
 		// Weekly automatic full scan ("Scheduled Scan" setting, on by default).
 		add_action( 'init', array( $this, 'ensure_free_weekly_scan' ) );
@@ -121,7 +180,7 @@ class ScannerModule extends AbstractModule {
 			return 0;
 		}
 		$state = new ScanState();
-		foreach ( (array) glob( $dir . '/*.list' ) as $file ) {
+		foreach ( Filesystem::children( $dir, '', '.list', 'file' ) as $file ) {
 			if ( ! is_string( $file ) || ( time() - (int) @filemtime( $file ) ) <= WEEK_IN_SECONDS ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors
 				continue;
 			}
@@ -137,6 +196,36 @@ class ScannerModule extends AbstractModule {
 			}
 		}
 		return $deleted;
+	}
+
+	/**
+	 * One line of the scan's file list. The list holds one path per line, so a name with a line
+	 * break (Linux allows "x", a newline, then ".php"), padding or a NUL could not be written as
+	 * it is: such a name is stored as `*` and its hex, which no absolute path starts with, and
+	 * read back by {@see path_from_list_line()}. Every other name is written as it is, as before.
+	 *
+	 * @param string $path Absolute file path.
+	 */
+	private static function list_line( string $path ): string {
+		if ( '' === $path || $path !== trim( $path ) || false !== strpbrk( $path, "\r\n\0" ) || '*' === $path[0] ) {
+			return '*' . bin2hex( $path );
+		}
+		return $path;
+	}
+
+	/**
+	 * The path a list line stands for (see {@see list_line()}); '' for a blank line or a damaged
+	 * encoded one.
+	 *
+	 * @param string $text Raw line, line break included.
+	 */
+	private static function path_from_list_line( string $text ): string {
+		$path = trim( $text );
+		if ( '' !== $path && '*' === $path[0] ) {
+			$hex = substr( $path, 1 );
+			return 1 === preg_match( '/^(?:[0-9a-f]{2})+$/i', $hex ) ? (string) hex2bin( $hex ) : '';
+		}
+		return $path;
 	}
 
 	private function list_file( string $scan_id ): string {
@@ -165,7 +254,7 @@ class ScannerModule extends AbstractModule {
 		if ( $fh ) {
 			foreach ( $walker->roots_for( $type ) as $root ) {
 				foreach ( $walker->walk( $root ) as $path ) {
-					fwrite( $fh, $path . "\n" ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite -- streaming write; loading the whole file-list into memory via WP_Filesystem would defeat the point for a large scan.
+					fwrite( $fh, self::list_line( (string) $path ) . "\n" ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite -- streaming write; loading the whole file-list into memory via WP_Filesystem would defeat the point for a large scan.
 					$total++;
 				}
 			}
@@ -190,12 +279,37 @@ class ScannerModule extends AbstractModule {
 	 * Background driver (WP-Cron): advance a still-running scan within a time budget and
 	 * reschedule itself until it completes. This makes scans resilient to the dashboard tab
 	 * being closed mid-scan — progress persists in scan_state and is shown again on return.
+	 *
+	 * Only one driver works at a time: a scan updated in the last few seconds already has one
+	 * (the open dashboard), so this worker steps aside and looks again later. A scan nobody has
+	 * touched for that long is picked up, so it can never be left unfinished.
 	 */
 	public function continue_scan( string $scan_id ): void {
 		$state = new ScanState();
 		$row   = $state->get( $scan_id );
 		if ( ! $row || 'running' !== $row['status'] ) {
 			return;
+		}
+
+		$age = time() - (int) strtotime( (string) ( $row['updated_at'] ?? '' ) . ' UTC' );
+		if ( $age >= 0 && $age < self::DRIVER_FRESH_SECONDS ) {
+			$this->reschedule_continue( $scan_id, 30 );
+			return;
+		}
+
+		/**
+		 * Filters the 1-minute load average above which the background scan waits instead of
+		 * working. 0 (the default) turns the check off.
+		 *
+		 * @param float $max_load Load average ceiling.
+		 */
+		$max_load = (float) apply_filters( 'loyalsec_scan_max_load', 0.0 );
+		if ( $max_load > 0 && function_exists( 'sys_getloadavg' ) ) {
+			$load = sys_getloadavg();
+			if ( is_array( $load ) && isset( $load[0] ) && (float) $load[0] > $max_load ) {
+				$this->reschedule_continue( $scan_id, 60 );
+				return;
+			}
 		}
 
 		// Lift the execution limit for the cron driver so the host's default max_execution_time
@@ -205,110 +319,516 @@ class ScannerModule extends AbstractModule {
 			@set_time_limit( 0 ); // phpcs:ignore WordPress.PHP.NoSilencedErrors, Squiz.PHP.DiscouragedFunctions.Discouraged -- long-running scan driver; lifts the host default execution limit so the batch loop below can use its own bounded budget.
 		}
 
-		$deadline = time() + 40;
-		$progress = $row;
-		do {
-			$progress = $this->run_batch( $scan_id );
-		} while ( 'running' === ( $progress['status'] ?? '' ) && time() < $deadline );
+		// The budget counts the pauses between batches.
+		try {
+			$progress = $this->run_slice( $scan_id, 40.0 );
+		} catch ( \Throwable $e ) {
+			// An exception must not leave a "running" scan with nobody to drive it.
+			$this->driver_failed( $scan_id, $e );
+			return;
+		}
+		delete_option( self::driver_error_option( $scan_id ) );
 
 		if ( 'running' === ( $progress['status'] ?? '' ) ) {
-			wp_schedule_single_event( time() + 10, self::CONTINUE_HOOK, array( $scan_id ) );
+			$this->reschedule_continue( $scan_id, 10 );
 		}
 	}
 
 	/**
+	 * Option that counts the exceptions the background driver met for one scan.
+	 */
+	private static function driver_error_option( string $scan_id ): string {
+		return 'loyalsec_scanerr_' . preg_replace( '/[^a-z0-9_]/i', '', $scan_id );
+	}
+
+	/**
+	 * The background driver threw. A batch that throws moves nothing (counters and cursor stay),
+	 * so the first failures are retried a minute later; the third ends the scan as `failed`
+	 * (a deterministic error would otherwise repeat for ever) and says so in the audit log.
+	 *
+	 * @param string     $scan_id Scan id.
+	 * @param \Throwable $e       What was thrown.
+	 */
+	private function driver_failed( string $scan_id, \Throwable $e ): void {
+		$option = self::driver_error_option( $scan_id );
+		$errors = (int) get_option( $option, 0 ) + 1;
+		update_option( $option, (string) $errors, 'no' );
+		if ( $errors < self::DRIVER_MAX_ERRORS ) {
+			$this->reschedule_continue( $scan_id, 60 );
+			return;
+		}
+		delete_option( $option );
+		$state = new ScanState();
+		$row   = $state->get( $scan_id );
+		if ( ! $row || 'running' !== ( $row['status'] ?? '' ) ) {
+			return;
+		}
+		$this->end_unfinished(
+			$state,
+			$scan_id,
+			$row,
+			'failed',
+			'error',
+			array( 'error' => get_class( $e ), 'message' => substr( $e->getMessage(), 0, 200 ) )
+		);
+	}
+
+	/**
+	 * End a scan that cannot finish: store the status (`failed` or `incomplete`, never
+	 * `completed`), drop its file list and write one `scan.incomplete` audit event, which is a
+	 * warning and so reaches the notification channels. Never throws.
+	 *
+	 * @param ScanState            $state   Scan state store.
+	 * @param string               $scan_id Scan id.
+	 * @param array<string, mixed> $row     The scan_state row.
+	 * @param string               $status  `failed` or `incomplete`.
+	 * @param string               $reason  Short machine reason for the audit row.
+	 * @param array<string, mixed> $extra   More context for the audit row.
+	 */
+	private function end_unfinished( ScanState $state, string $scan_id, array $row, string $status, string $reason, array $extra = array() ): void {
+		try {
+			$state->finish( $scan_id, $status );
+			Filesystem::delete( $this->list_file( $scan_id ) );
+			$this->logger()->log(
+				EventCatalog::SCAN_INCOMPLETE,
+				array(
+					'scan_id' => $scan_id,
+					'reason'  => $reason,
+					'status'  => $status,
+					'scanned' => (int) ( $row['scanned_files'] ?? 0 ),
+					'total'   => (int) ( $row['total_files'] ?? 0 ),
+				) + $extra
+			);
+		} catch ( \Throwable $ignored ) {
+			unset( $ignored ); // The scan is over either way; there is nobody left to tell.
+		}
+	}
+
+	/**
+	 * Queue the background driver again, unless one is already queued.
+	 */
+	private function reschedule_continue( string $scan_id, int $delay ): void {
+		if ( ! wp_next_scheduled( self::CONTINUE_HOOK, array( $scan_id ) ) ) {
+			wp_schedule_single_event( time() + $delay, self::CONTINUE_HOOK, array( $scan_id ) );
+		}
+	}
+
+	/**
+	 * Drop the built rule set and trust lists (every instance), so the next batch rebuilds them.
+	 */
+	public static function forget_setup(): void {
+		++self::$setup_generation;
+	}
+
+	/**
+	 * Replace the clock and the wait used for pacing (tests only).
+	 *
+	 * @internal
+	 *
+	 * @param callable|null $clock   Returns the time in seconds (float).
+	 * @param callable|null $sleeper Waits the given seconds (float).
+	 */
+	public function set_pacing_runtime( ?callable $clock, ?callable $sleeper ): void {
+		$this->clock   = $clock;
+		$this->sleeper = $sleeper;
+	}
+
+	private function now(): float {
+		return null === $this->clock ? microtime( true ) : (float) ( $this->clock )();
+	}
+
+	private function pause( float $seconds ): void {
+		if ( $seconds <= 0 ) {
+			return;
+		}
+		if ( null !== $this->sleeper ) {
+			( $this->sleeper )( $seconds );
+			return;
+		}
+		usleep( (int) round( $seconds * 1000000 ) ); // phpcs:ignore Squiz.PHP.DiscouragedFunctions.Discouraged -- the scan driver's deliberate pacing, only in run_slice() and the lost-lock answer; run_batch() on its normal path never waits.
+	}
+
+	/**
+	 * How long to wait after a batch that took $took seconds so that the share of time spent
+	 * working is $duty (0.1 to 1.0; 1.0 means no waiting). Never more than MAX_PAUSE.
+	 */
+	public static function pause_for( float $took, float $duty ): float {
+		$duty = max( 0.1, min( 1.0, $duty ) );
+		if ( $duty >= 1.0 || $took <= 0 ) {
+			return 0.0;
+		}
+		return min( self::MAX_PAUSE, $took * ( 1.0 / $duty - 1.0 ) );
+	}
+
+	/**
+	 * Take the per-scan lock. The dashboard driver and the CONTINUE_HOOK cron worker can both
+	 * call for the same scan. Without mutual exclusion both read the same cursor, scan the same
+	 * slice twice (wasted I/O), and the read-modify-write on the findings counter can
+	 * double-count or regress. add_option() is atomic (duplicate-key INSERT fails), unlike
+	 * get/set_transient. Non-blocking: the loser just reports current progress and keeps
+	 * polling while the holder advances the cursor. A stale lock (crashed worker) is stolen
+	 * after 120s so a scan can never wedge permanently.
+	 *
+	 * @return bool True when this caller now holds the lock.
+	 */
+	private function lock_scan( string $scan_id ): bool {
+		$lock = 'loyalsec_scanlock_' . $scan_id;
+		if ( ! add_option( $lock, (string) time(), '', 'no' ) ) {
+			$held_since = (int) get_option( $lock );
+			$age        = time() - $held_since;
+			// A stamp from the future (the clock went back since) is not believed, or a dead
+			// holder would block the scan until the clock catches up.
+			if ( $held_since && $age >= -self::LOCK_CLOCK_SKEW && $age < self::LOCK_STALE_SECONDS ) {
+				return false;
+			}
+			update_option( $lock, (string) time(), 'no' );
+		}
+		return true;
+	}
+
+	private function unlock_scan( string $scan_id ): void {
+		delete_option( 'loyalsec_scanlock_' . $scan_id );
+	}
+
+	/**
+	 * Keep a held lock fresh, so the 120 s stale rule measures the time since the last batch
+	 * and not the length of the whole slice.
+	 */
+	private function refresh_lock( string $scan_id ): void {
+		update_option( 'loyalsec_scanlock_' . $scan_id, (string) time(), 'no' );
+	}
+
+	/**
+	 * What a caller gets when another driver holds the lock: a short wait first (callers loop
+	 * until the scan is no longer running, and would otherwise ask again at once), then the
+	 * current progress. Only this branch waits; the normal path of run_batch() never does.
+	 *
+	 * @return array<string, mixed>
+	 */
+	private function lock_lost_progress( ScanState $state, string $scan_id ): array {
+		$this->pause( self::LOCK_LOST_WAIT );
+		return $this->locked_progress( $state, $scan_id );
+	}
+
+	/**
+	 * Progress as reported to a caller that could not take the lock.
+	 *
+	 * @return array<string, mixed>
+	 */
+	private function locked_progress( ScanState $state, string $scan_id ): array {
+		$row = $state->get( $scan_id );
+		return $row ? $this->progress_array( $row ) : array( 'status' => 'unknown' );
+	}
+
+	/**
+	 * The progress array every call returns: the counters, the `phase` (`files` or `database`) and a
+	 * `progress_token` that changes whenever the scan has moved on.
+	 *
+	 * @param array<string, mixed> $row A scan_state row (or the fields of one).
+	 * @return array<string, mixed>
+	 */
+	private function progress_array( array $row ): array {
+		$row = ScanState::with_phase( $row );
+		return array(
+			'scan_id'        => (string) $row['scan_id'],
+			'status'         => (string) $row['status'],
+			'total_files'    => (int) $row['total_files'],
+			'scanned_files'  => (int) $row['scanned_files'],
+			'findings'       => (int) $row['findings'],
+			'phase'          => $row['phase'],
+			'progress_token' => $row['progress_token'],
+		);
+	}
+
+	/**
 	 * Process the next batch of files. Returns the updated progress.
+	 *
+	 * Never waits: callers that loop over it (Loyal Security Pro's scheduled scan and cleanup)
+	 * set their own pace. {@see run_slice()} is the paced equivalent.
 	 *
 	 * @return array<string, mixed>
 	 */
 	public function run_batch( string $scan_id, ?int $batch_size = null ): array {
 		$state = ( new ScanState() );
 
-		// Overlap guard: the dashboard driver and the CONTINUE_HOOK cron worker can both call
-		// this for the same scan. Without mutual exclusion both read the same cursor, scan the
-		// same slice twice (wasted I/O), and the read-modify-write on the findings counter can
-		// double-count or regress. add_option() is atomic (duplicate-key INSERT fails), unlike
-		// get/set_transient. Non-blocking: the loser just reports current progress and keeps
-		// polling while the holder advances the cursor. A stale lock (crashed worker) is stolen
-		// after 120s so a scan can never wedge permanently.
-		$lock = 'loyalsec_scanlock_' . $scan_id;
-		if ( ! add_option( $lock, (string) time(), '', 'no' ) ) {
-			$held_since = (int) get_option( $lock );
-			if ( $held_since && time() - $held_since < 120 ) {
-				$row = $state->get( $scan_id );
-				return $row ? array(
-					'scan_id'       => $scan_id,
-					'status'        => (string) $row['status'],
-					'total_files'   => (int) $row['total_files'],
-					'scanned_files' => (int) $row['scanned_files'],
-					'findings'      => (int) $row['findings'],
-				) : array( 'status' => 'unknown' );
-			}
-			update_option( $lock, (string) time(), 'no' );
+		if ( ! $this->lock_scan( $scan_id ) ) {
+			return $this->lock_lost_progress( $state, $scan_id );
 		}
 
 		try {
-			$row = $state->get( $scan_id );
-			if ( ! $row || 'running' !== $row['status'] ) {
-				return $row ?: array( 'status' => 'unknown' );
-			}
+			return $this->process_batch( $state, $scan_id, $batch_size );
+		} finally {
+			$this->unlock_scan( $scan_id );
+		}
+	}
 
-			$batch_size = $batch_size ?: (int) $this->setting( 'batch_size', 150 );
-			$offset     = (int) $row['scanned_files'];
-			$total      = (int) $row['total_files'];
+	/**
+	 * Work on a scan for about $seconds: batches back to back, with a short wait after each
+	 * (see the `loyalsec_scan_duty_cycle` filter) so a scan does not keep a worker busy. Returns
+	 * the same progress array as {@see run_batch()}. At least one batch runs.
+	 *
+	 * @param string $scan_id Scan id.
+	 * @param float  $seconds Time budget, waits included.
+	 * @return array<string, mixed>
+	 */
+	public function run_slice( string $scan_id, float $seconds ): array {
+		$state = new ScanState();
 
-			$paths = $this->read_list_slice( $scan_id, $offset, $batch_size );
+		if ( ! $this->lock_scan( $scan_id ) ) {
+			return $this->lock_lost_progress( $state, $scan_id );
+		}
 
-			$scanner = $this->make_scanner();
-			$max     = (int) $this->setting( 'max_file_size', 3145728 );
+		/**
+		 * Filters the share of time (0.1 to 1.0) a scan driver spends working; it waits for the
+		 * rest. 1.0 turns the waiting off.
+		 *
+		 * @param float $duty Default 0.7.
+		 */
+		$duty = (float) apply_filters( 'loyalsec_scan_duty_cycle', self::DUTY_CYCLE );
 
-			$new_findings = 0;
-			foreach ( $paths as $path ) {
-				$findings = $scanner->scan_file( $path, $max );
-				$new_findings += $this->store_findings( $scan_id, $findings );
-			}
+		$deadline = $this->now() + max( 0.0, min( self::MAX_SLICE, $seconds ) );
 
-			$scanned        = min( $total, $offset + count( $paths ) );
-			$total_findings = (int) $row['findings'] + $new_findings;
-			$state->progress( $scan_id, $scanned, $total_findings );
-
-			$done = ( $scanned >= $total ) || empty( $paths );
-			if ( $done ) {
-				// Optional database scan as the final step.
-				if ( $this->setting( 'scan_database', true ) ) {
-					[ $db_rules, $db_version ] = $this->signature_rules();
-					$db_findings    = ( new DatabaseScanner( $db_rules, $db_version ) )->scan();
-					$total_findings += $this->store_findings( $scan_id, $db_findings );
-					$state->progress( $scan_id, $scanned, $total_findings );
+		try {
+			do {
+				$started  = $this->now();
+				$progress = $this->process_batch( $state, $scan_id, null );
+				if ( 'running' !== ( $progress['status'] ?? '' ) ) {
+					break;
 				}
-				$state->finish( $scan_id, 'completed' );
-				Filesystem::delete( $this->list_file( $scan_id ) );
-				$this->resolve_missing_file_findings();
-				$this->logger()->log( EventCatalog::SCAN_COMPLETED, array( 'scan_id' => $scan_id, 'findings' => $total_findings ) );
-			}
+				$took = max( 0.0, $this->now() - $started );
+				$this->refresh_lock( $scan_id );
+				$this->pause( min( self::pause_for( $took, $duty ), max( 0.0, $deadline - $this->now() ) ) );
+				// Stop when another batch of the same size would overrun the budget.
+				$left = $deadline - $this->now();
+			} while ( $left > $took );
 
-			return array(
+			return $progress;
+		} finally {
+			$this->unlock_scan( $scan_id );
+		}
+	}
+
+	/**
+	 * One unit of work for a scan the caller holds the lock for: a batch of files, or, once the
+	 * files are done and the `scan_database` setting is on, a step of the database scan (see
+	 * {@see process_database()}). The scan keeps its `running` status until the last database
+	 * source is read.
+	 *
+	 * @return array<string, mixed>
+	 */
+	private function process_batch( ScanState $state, string $scan_id, ?int $batch_size ): array {
+		$row = $state->get( $scan_id );
+		if ( ! $row || 'running' !== $row['status'] ) {
+			return $row ? ScanState::with_phase( $row ) : array( 'status' => 'unknown' );
+		}
+
+		$cursor = ScanState::parse_cursor( $row['cursor'] ?? '' );
+		if ( isset( $cursor['db'] ) ) {
+			return $this->process_database( $state, $scan_id, $row, $cursor );
+		}
+
+		$batch_size = $batch_size ?: (int) $this->setting( 'batch_size', 150 );
+		$offset     = (int) $row['scanned_files'];
+		$total      = (int) $row['total_files'];
+		$logged     = (int) ( $cursor['logged'] ?? 0 );
+
+		$window = $this->read_list_window( $scan_id, $offset, $batch_size, $cursor );
+		$paths  = $window['paths'];
+
+		// The list has fewer files than the scan counted (it is gone, or was cut short): the rest
+		// was never scanned, so the scan must not finish as `completed`.
+		if ( ! $paths && $offset < $total ) {
+			$this->end_unfinished( $state, $scan_id, $row, 'incomplete', 'file_list' );
+			return $this->progress_array(
+				array(
+					'scan_id'       => $scan_id,
+					'status'        => 'incomplete',
+					'total_files'   => $total,
+					'scanned_files' => $offset,
+					'findings'      => (int) $row['findings'],
+					'cursor'        => (string) ( $row['cursor'] ?? '' ),
+				)
+			);
+		}
+
+		$scanner = $this->make_scanner();
+		$max     = (int) $this->setting( 'max_file_size', 3145728 );
+
+		$new_findings = 0;
+		foreach ( $paths as $path ) {
+			$findings = $scanner->scan_file( $path, $max );
+			$new_findings += $this->store_findings( $scan_id, $findings, $logged );
+		}
+
+		$scanned        = min( $total, $offset + count( $paths ) );
+		$total_findings = (int) $row['findings'] + $new_findings;
+
+		// The next position in the list is written with the counters, in one statement: it
+		// always belongs to the files actually processed above.
+		$next_cursor = array( 'logged' => $logged );
+		$at          = $scanned - $offset;
+		if ( $at >= 0 && isset( $window['offsets'][ $at ] ) ) {
+			$next_cursor = array( 'off' => $window['offsets'][ $at ], 'n' => $scanned, 'logged' => $logged );
+		}
+
+		$done = ( $scanned >= $total ) || empty( $paths );
+		if ( $done && $this->setting( 'scan_database', true ) ) {
+			// Optional database scan as the final phase, one step per call from here on.
+			$first = $this->database_scanner()->resolve_source( DatabaseScanner::SOURCES[0] );
+			if ( null !== $first ) {
+				$next_cursor = array( 'logged' => $logged, 'db' => array( 'source' => $first ) );
+				$done        = false;
+			}
+		}
+		$state->progress( $scan_id, $scanned, $total_findings, $next_cursor );
+
+		if ( $done ) {
+			$state->finish( $scan_id, 'completed' );
+			Filesystem::delete( $this->list_file( $scan_id ) );
+			$this->resolve_missing_file_findings();
+			$this->logger()->log( EventCatalog::SCAN_COMPLETED, array( 'scan_id' => $scan_id, 'findings' => $total_findings ) );
+		}
+
+		return $this->progress_array(
+			array(
 				'scan_id'       => $scan_id,
 				'status'        => $done ? 'completed' : 'running',
 				'total_files'   => $total,
 				'scanned_files' => $scanned,
 				'findings'      => $total_findings,
-			);
-		} finally {
-			delete_option( $lock );
-		}
+				'cursor'        => (string) wp_json_encode( $next_cursor ),
+			)
+		);
 	}
 
 	/**
-	 * Build a HeuristicScanner with the base malware signatures merged with any cached
-	 * remote feed rules. Fail-open: remote merge errors are silently ignored.
+	 * The database phase: read the sources of {@see DatabaseScanner} one step at a time, for
+	 * about a couple of seconds per call, and keep the scan `running` until the last one is done.
+	 * The position is stored after every step, together with the counters and only if no other
+	 * driver has moved the scan on in the meantime (see {@see ScanState::advance()}), so a call
+	 * that was interrupted or took over a stale lock continues instead of repeating, and the
+	 * scan is completed, and `scan.completed` logged, by exactly one caller.
+	 *
+	 * @param array<string, mixed> $row    The scan_state row.
+	 * @param array<string, mixed> $cursor Its parsed cursor (with a `db` entry).
+	 * @return array<string, mixed>
 	 */
+	private function process_database( ScanState $state, string $scan_id, array $row, array $cursor ): array {
+		$total    = (int) $row['total_files'];
+		$scanned  = (int) $row['scanned_files'];
+		$findings = (int) $row['findings'];
+		$logged   = (int) ( $cursor['logged'] ?? 0 );
+		$raw      = (string) ( $row['cursor'] ?? '' );
+		$scanner  = $this->database_scanner();
+
+		/**
+		 * Filters how many seconds one scan call spends on the database phase before it hands back
+		 * (it always completes the window it is reading).
+		 *
+		 * @since 1.6.0
+		 *
+		 * @param float $seconds Default 2.
+		 */
+		$budget   = max( 0.1, min( 30.0, (float) apply_filters( 'loyalsec_db_scan_step_seconds', self::DB_STEP_SECONDS ) ) );
+		$deadline = $this->now() + $budget;
+		$scanner->set_clock( $this->clock );
+
+		// Continue where the cursor says; a source switched off since is skipped from its start.
+		$db     = $cursor['db'];
+		$source = $this->setting( 'scan_database', true ) ? $scanner->resolve_source( (string) $db['source'] ) : null;
+		if ( $source === $db['source'] ) {
+			unset( $db['source'] );
+		} else {
+			$db = array();
+		}
+
+		while ( null !== $source ) {
+			$step      = $scanner->scan_step( $source, $db, $deadline );
+			$findings += $this->store_findings( $scan_id, $step['findings'], $logged );
+			if ( $step['done'] ) {
+				$source = $scanner->next_source( $source );
+				$db     = array();
+			} else {
+				$db = $step['cursor'];
+			}
+			if ( null === $source ) {
+				break;
+			}
+			$saved = $state->advance( $scan_id, $scanned, $findings, array( 'logged' => $logged, 'db' => array( 'source' => $source ) + $db ), $raw );
+			if ( null === $saved ) {
+				// Another driver has moved this scan on (or finished it): leave everything to it.
+				$current = $state->get( $scan_id );
+				return $current ? $this->progress_array( $current ) : array( 'status' => 'unknown' );
+			}
+			$raw = $saved;
+			if ( $this->now() >= $deadline ) {
+				return $this->progress_array(
+					array(
+						'scan_id'       => $scan_id,
+						'status'        => 'running',
+						'total_files'   => $total,
+						'scanned_files' => $scanned,
+						'findings'      => $findings,
+						'cursor'        => $raw,
+					)
+				);
+			}
+		}
+
+		// Every source is read: finish exactly once.
+		if ( ! $state->complete( $scan_id, $scanned, $findings, array( 'logged' => $logged ), $raw ) ) {
+			$current = $state->get( $scan_id );
+			return $current ? $this->progress_array( $current ) : array( 'status' => 'unknown' );
+		}
+		Filesystem::delete( $this->list_file( $scan_id ) );
+		$this->resolve_missing_file_findings();
+		$this->logger()->log( EventCatalog::SCAN_COMPLETED, array( 'scan_id' => $scan_id, 'findings' => $findings ) );
+
+		return $this->progress_array(
+			array(
+				'scan_id'       => $scan_id,
+				'status'        => 'completed',
+				'total_files'   => $total,
+				'scanned_files' => $scanned,
+				'findings'      => $findings,
+				'cursor'        => (string) wp_json_encode( array( 'logged' => $logged ) ),
+			)
+		);
+	}
+
 	/**
-	 * Malware signature rules: the bundled set plus the signed feed's.
+	 * The database scanner, built once with the signature rules it uses and reused for
+	 * SETUP_TTL seconds like the file scanner ({@see make_scanner()}).
+	 */
+	private function database_scanner(): DatabaseScanner {
+		$m = $this->db_memo;
+		if ( null !== $m && $m['gen'] === self::$setup_generation && ( time() - $m['at'] ) < self::SETUP_TTL ) {
+			return $m['scanner'];
+		}
+		$gen = self::$setup_generation;
+		[ $rules, $version ] = $this->signature_rules();
+		$scanner             = new DatabaseScanner( $rules, $version );
+		$this->db_memo       = array(
+			'scanner' => $scanner,
+			'at'      => time(),
+			'gen'     => $gen,
+		);
+		return $scanner;
+	}
+
+	/**
+	 * Malware signature rules: the bundled set plus the signed feed's. Built once and reused
+	 * for SETUP_TTL seconds (the files and the feed cache are read once, not once per batch);
+	 * {@see forget_setup()} drops it when the feed or the plugin set changes.
 	 *
 	 * @return array{0: array<int, array<string, mixed>>, 1: string} Rules and the bundled version.
 	 */
 	private function signature_rules(): array {
+		$m = $this->rules_memo;
+		if ( null !== $m && $m['gen'] === self::$setup_generation && ( time() - $m['at'] ) < self::SETUP_TTL ) {
+			return array( $m['rules'], $m['version'] );
+		}
+
 		$base_file    = LOYALSEC_PATH . 'data/malware-signatures.php';
 		$base_data    = is_file( $base_file ) ? include $base_file : array();
 		$base_rules   = isset( $base_data['rules'] ) && is_array( $base_data['rules'] ) ? $base_data['rules'] : array();
@@ -324,10 +844,31 @@ class ScannerModule extends AbstractModule {
 		} catch ( \Throwable $e ) {
 			// Fail open.
 		}
+
+		$this->rules_memo = array(
+			'rules'   => $base_rules,
+			'version' => $base_version,
+			'at'      => time(),
+			'gen'     => self::$setup_generation,
+		);
 		return array( $base_rules, $base_version );
 	}
 
+	/**
+	 * A HeuristicScanner with the base malware signatures merged with any cached remote feed
+	 * rules, the official-release hash allowlist and the trusted-files map. It keeps no state
+	 * between files, so one copy serves every batch of a request until the rules may have
+	 * changed (see {@see forget_setup()}).
+	 */
 	private function make_scanner(): HeuristicScanner {
+		$m = $this->scanner_memo;
+		if ( null !== $m && $m['gen'] === self::$setup_generation && ( time() - $m['at'] ) < self::SETUP_TTL ) {
+			return $m['scanner'];
+		}
+
+		// Read the generation first: a change while building leaves a stale entry that the
+		// next call rebuilds.
+		$gen = self::$setup_generation;
 		[ $base_rules, $base_version ] = $this->signature_rules();
 
 		// Trust any file whose content provably matches an official WordPress.org plugin
@@ -343,51 +884,117 @@ class ScannerModule extends AbstractModule {
 			// Fail open.
 		}
 
-		return new HeuristicScanner( new SignatureDb( $base_rules, $base_version ), null, $allow_hashes, null, TrustedFiles::map() );
+		$scanner = new HeuristicScanner( new SignatureDb( $base_rules, $base_version ), null, $allow_hashes, null, TrustedFiles::map() );
+
+		$this->scanner_memo = array(
+			'scanner' => $scanner,
+			'at'      => time(),
+			'gen'     => $gen,
+		);
+		return $scanner;
 	}
 
 	/**
+	 * The next paths of a scan's file list.
+	 *
 	 * @return string[]
 	 */
-	private function read_list_slice( string $scan_id, int $offset, int $count ): array {
+	private function read_list_slice( string $scan_id, int $offset, int $count, array $cursor = array() ): array {
+		return $this->read_list_window( $scan_id, $offset, $count, $cursor )['paths'];
+	}
+
+	/**
+	 * Read $count lines of a scan's file list, starting at line number $offset (blank lines
+	 * count as lines but yield no path). The stored cursor, when it belongs to exactly this
+	 * line number and still points just after a line break, lets the read start at its byte
+	 * offset instead of counting lines from the top; any other case counts lines as before.
+	 *
+	 * @param array<string, int> $cursor Cursor from {@see ScanState::parse_cursor()}.
+	 * @return array{paths: string[], offsets: int[]} `offsets[i]` is the byte offset of line
+	 *                                                 number `$offset + i`, up to the first line not read.
+	 */
+	private function read_list_window( string $scan_id, int $offset, int $count, array $cursor = array() ): array {
+		$none = array( 'paths' => array(), 'offsets' => array() );
 		$file = $this->list_file( $scan_id );
-		if ( ! is_file( $file ) ) {
-			return array();
+		if ( '' === $file || ! is_file( $file ) ) {
+			return $none;
 		}
-		$paths = array();
-		$fh    = fopen( $file, 'r' ); // phpcs:ignore WordPress.WP.AlternativeFunctions
+		$fh = fopen( $file, 'r' ); // phpcs:ignore WordPress.WP.AlternativeFunctions
 		if ( ! $fh ) {
-			return array();
+			return $none;
 		}
-		$i = 0;
-		while ( false !== ( $line = fgets( $fh ) ) ) {
-			if ( $i >= $offset && $i < $offset + $count ) {
-				$path = trim( $line );
-				if ( '' !== $path ) {
-					$paths[] = $path;
-				}
-			}
-			$i++;
-			if ( $i >= $offset + $count ) {
+
+		$pos  = 0;
+		$line = 0;
+		if ( $offset > 0 && isset( $cursor['off'], $cursor['n'] ) && $cursor['n'] === $offset && $cursor['off'] > 0
+			&& 0 === fseek( $fh, $cursor['off'] - 1 ) && "\n" === fgets( $fh, 2 ) ) { // One byte: the stored offset must follow a line break before it is trusted.
+			$pos  = $cursor['off'];
+			$line = $offset;
+		} else {
+			rewind( $fh );
+		}
+
+		// Count lines up to the first one wanted (no cursor, or one that cannot be trusted).
+		$short = false;
+		while ( $line < $offset ) {
+			$text = fgets( $fh );
+			if ( false === $text ) {
+				$short = true; // The list has fewer lines than the scan has done: nothing left to read.
 				break;
+			}
+			$pos += strlen( $text );
+			++$line;
+		}
+
+		$paths   = array();
+		$offsets = array( $pos );
+		for ( $i = 0; ! $short && $i < $count; $i++ ) {
+			$text = fgets( $fh );
+			if ( false === $text ) {
+				break;
+			}
+			$pos      += strlen( $text );
+			$offsets[] = $pos;
+			$path      = self::path_from_list_line( $text );
+			if ( '' !== $path ) {
+				$paths[] = $path;
 			}
 		}
 		fclose( $fh ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose -- matching close for the streaming line-by-line read above (fgets loop over a potentially large scan file-list).
-		return $paths;
+		return $short ? $none : array( 'paths' => $paths, 'offsets' => $offsets );
 	}
 
 	/**
-	 * Persist findings; logs each as a critical event. Returns the count stored.
+	 * Persist findings. Returns the count stored.
 	 * Skips findings whose (path, rule, line) already exist as an open finding to
 	 * prevent duplicate rows accumulating across repeated scans.
 	 *
+	 * Every new finding is stored and fires the `loyalsec_scan_finding` and
+	 * `loyalsec_cloud_reputation_scanner` actions. The audit log gets a `scan.finding` row for the
+	 * first findings of a scan (100 rows by default, critical ones counted too) and, after that,
+	 * for every critical one; see `loyalsec_scan_audit_rows_per_scan`. The scan's `scan.completed`
+	 * row carries the total.
+	 *
 	 * @param Finding[] $findings Findings.
+	 * @param int       $logged   Audit rows already written for this scan; updated.
 	 */
-	private function store_findings( string $scan_id, array $findings ): int {
+	private function store_findings( string $scan_id, array $findings, int &$logged = 0 ): int {
 		global $wpdb;
 		$table     = $this->findings_table();
 		$whitelist = $this->whitelist();
 		$n         = 0;
+
+		/**
+		 * Filters how many `scan.finding` audit rows one scan may write. Every row counts,
+		 * critical ones included. Once the limit is reached only critical findings are still
+		 * written (severity critical, or a score of 30 and over, which is what telemetry
+		 * treats as critical), so 0 writes critical findings only. The rows are not the
+		 * findings: all of them are stored and fire the actions, and `scan.completed` carries
+		 * the total.
+		 *
+		 * @param int $rows Default 100.
+		 */
+		$audit_cap = max( 0, (int) apply_filters( 'loyalsec_scan_audit_rows_per_scan', self::AUDIT_ROWS_PER_SCAN ) );
 		foreach ( $findings as $f ) {
 			// Suppress admin-whitelisted false positives so they never re-appear.
 			if ( $whitelist->is_whitelisted( $f->path, $f->rule ) ) {
@@ -426,11 +1033,14 @@ class ScannerModule extends AbstractModule {
 			$f->suggested_patch = $this->suggest_for( $f );
 			$wpdb->insert( $table, $f->to_row( $scan_id ) ); // phpcs:ignore WordPress.DB
 			$f->id = (int) $wpdb->insert_id;
-			$this->logger()->log(
-				EventCatalog::SCAN_FINDING,
-				array( 'path' => $f->path, 'rule' => $f->rule, 'score' => $f->score, 'line' => $f->line ),
-				$f->severity
-			);
+			if ( $f->severity >= EventCatalog::SEV_CRITICAL || $f->score >= 30 || $logged < $audit_cap ) {
+				$this->logger()->log(
+					EventCatalog::SCAN_FINDING,
+					array( 'path' => $f->path, 'rule' => $f->rule, 'score' => $f->score, 'line' => $f->line ),
+					$f->severity
+				);
+				++$logged;
+			}
 
 			/**
 			 * Fires once for each newly-recorded scan finding.
@@ -828,14 +1438,12 @@ class ScannerModule extends AbstractModule {
 		if ( ! $this->setting( 'scheduled_scan', true ) ) {
 			return;
 		}
-		$start = $this->start( 'full' );
+		$start   = $this->start( 'full' );
 		$scan_id = $start['scan_id'];
 
-		// Bounded loop so a runaway cron can't hang; remaining batches resume next cron.
-		$deadline = time() + 50;
-		do {
-			$progress = $this->run_batch( $scan_id );
-		} while ( 'running' === ( $progress['status'] ?? '' ) && time() < $deadline );
+		// Bounded so a runaway cron can't hang, and paced like the other drivers; remaining
+		// batches resume through CONTINUE_HOOK.
+		$this->run_slice( $scan_id, 50.0 );
 	}
 
 }

@@ -49,6 +49,20 @@ class RequestContext {
 	/** @var array<string, mixed> Raw $_SERVER copy. */
 	public array $server = array();
 
+	/**
+	 * Spellings of $path, see path_views().
+	 *
+	 * @var array<string, string>|null
+	 */
+	private ?array $path_views = null;
+
+	/**
+	 * The $path those spellings were built from (guards against a mutated request).
+	 *
+	 * @var string
+	 */
+	private string $path_views_for = '';
+
 	/** Body cap in bytes — applies to both pre-buffered and lazily-read raw bodies. */
 	const BODY_CAP = 256 * 1024;
 
@@ -124,7 +138,9 @@ class RequestContext {
 			$ctx->uri    = stripslashes( $ctx->uri );
 		}
 
-		$ctx->path       = (string) parse_url( $ctx->uri, PHP_URL_PATH ); // phpcs:ignore WordPress.WP.AlternativeFunctions.parse_url_parse_url -- wp_parse_url() is unavailable: this kernel is shared with the pre-WordPress prepend bootstrapper.
+		// The path as sent (VirtualPatch::path_part(), not parse_url(): that reads the first segment of
+		// `//segment/rest` as a host name and so lost it from the path).
+		$ctx->path       = VirtualPatch::path_part( $ctx->uri );
 		$ctx->user_agent = isset( $ctx->server['HTTP_USER_AGENT'] ) ? (string) $ctx->server['HTTP_USER_AGENT'] : '';
 		$ctx->headers    = self::extract_headers( $ctx->server );
 		$ctx->ip         = Ip::client_ip( $ctx->server, $trust_proxy, $trusted_proxies );
@@ -135,8 +151,15 @@ class RequestContext {
 		// the time we run). Only fall back to a live read when nothing was primed — which is the
 		// JSON/XML case in Standard Mode, where php://input is still intact.
 		if ( in_array( $ctx->method, array( 'POST', 'PUT', 'PATCH', 'DELETE' ), true ) ) {
-			if ( null !== self::$prebuffered_body ) {
-				$ctx->raw_body = self::$prebuffered_body;
+			// The pre-WordPress copy of this class (Optimized Mode) is a different class since KAN-80, so
+			// the body it buffered reaches this one through a global. Only trusted when an own-namespace copy
+			// ran on this request (it is what sets the global); anything else is just a variable.
+			$primed = self::$prebuffered_body;
+			if ( null === $primed && defined( 'LOYALSEC_WAF_KERNEL_ISOLATED' ) && isset( $GLOBALS['loyalsec_waf_raw_body'] ) && is_string( $GLOBALS['loyalsec_waf_raw_body'] ) ) {
+				$primed = substr( $GLOBALS['loyalsec_waf_raw_body'], 0, self::BODY_CAP );
+			}
+			if ( null !== $primed ) {
+				$ctx->raw_body = $primed;
 			} else {
 				$body = file_get_contents( 'php://input' ); // phpcs:ignore WordPress.WP.AlternativeFunctions
 				if ( is_string( $body ) ) {
@@ -200,7 +223,111 @@ class RequestContext {
 	 * query-cardinality limiter.
 	 */
 	public function is_cron_request(): bool {
-		return '/wp-cron.php' === substr( $this->path, -12 );
+		return $this->path_ends_with( '/wp-cron.php' );
+	}
+
+	/**
+	 * The path in the one canonical spelling the volume checks group and classify by: percent-decoded
+	 * once (what WordPress and the web server do before routing) and normalised the way a server
+	 * resolves a file path (repeated and backward slashes, "." and ".." segments). Case is kept.
+	 * Built once per request. Uses VirtualPatch::normalise(), the decoder KAN-90 added, not a second one.
+	 */
+	public function canonical_path(): string {
+		return $this->path_views()['canonical'];
+	}
+
+	/**
+	 * Whether this looks like a signed-in person using the dashboard: a path under `/wp-admin/` as
+	 * sent, plus a `wordpress_logged_in_` cookie. This only EXEMPTS the request from the
+	 * distinct-query limiter (a shared address must not lock the site's own admins out of the
+	 * dashboard), so it is deliberately narrow: the cookie is not validated here (WordPress is not
+	 * loaded), which is acceptable because the exemption reaches nothing but wp-admin (a path that is under
+	 * wp-admin both as sent and once dot segments are folded), which authenticates every request itself,
+	 * and no other check is skipped.
+	 */
+	public function is_dashboard_session(): bool {
+		$views = $this->path_views();
+		// Both spellings must be under wp-admin: as sent, and with dot segments folded, so a forged
+		// cookie cannot exempt `/wp-admin/../shop/?filter=x`.
+		if ( false === strpos( $views['raw'], '/wp-admin/' ) || false === strpos( strtolower( $views['canonical'] ), '/wp-admin/' ) ) {
+			return false;
+		}
+		foreach ( array_keys( $this->cookie ) as $name ) {
+			if ( 0 === strpos( (string) $name, 'wordpress_logged_in_' ) ) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/**
+	 * Whether the path ends with `$suffix` (lower case): as sent, or as sent and percent-decoded once
+	 * (`/wp-admin/admin%2Dajax.php` runs admin-ajax.php). `/wp-admin//admin-ajax.php` and
+	 * `/wp-admin/./admin-ajax.php` end with it as sent. This answer EXEMPTS a request from a volume
+	 * limit, so it never folds: backslashes are not slashes (`/shop\wp-cron.php` is a page on a
+	 * Unix server) and a decoded spelling that only ends with the suffix by walking back up the
+	 * tree (`/shop/..%2fwp-cron.php`) or through a backslash is not accepted. The canonical spelling
+	 * ({@see canonical_path()}) is for grouping and classifying, not for exempting.
+	 *
+	 * @param string $suffix Lower-case path ending, e.g. "/admin-ajax.php".
+	 */
+	public function path_ends_with( string $suffix ): bool {
+		$len = strlen( $suffix );
+		if ( 0 === $len ) {
+			return false;
+		}
+		$views = $this->path_views();
+		if ( substr( $views['raw'], -$len ) === $suffix ) {
+			return true;
+		}
+		return $views['decoded_plain'] && substr( $views['decoded'], -$len ) === $suffix;
+	}
+
+	/**
+	 * Whether WordPress would serve this request from the REST API: the same two tests core applies,
+	 * a non-empty string `rest_route` query parameter (any path; an empty or array value is NOT REST,
+	 * see rest_api_loaded()) or a path under the REST prefix. The prefix is looked for in the raw path
+	 * and in the path percent-decoded once, because WordPress's rewrite matching also tries the
+	 * urldecoded request (`/%77p-json/wp/v2/users` is a REST call). Dot segments, backslashes and
+	 * double encoding are deliberately NOT folded in: WordPress does not route those as REST, and
+	 * this answer is used to EXEMPT a request from a volume limit.
+	 *
+	 * @param string $rest_prefix REST path prefix, e.g. "/wp-json/" (any case).
+	 */
+	public function is_rest_request( string $rest_prefix = '/wp-json/' ): bool {
+		if ( isset( $this->get['rest_route'] ) && is_string( $this->get['rest_route'] ) && '' !== $this->get['rest_route'] && '0' !== $this->get['rest_route'] ) {
+			return true;
+		}
+		$rest_prefix = strtolower( $rest_prefix );
+		if ( '' === $rest_prefix ) {
+			return false;
+		}
+		$views = $this->path_views();
+		return false !== strpos( $views['raw'], $rest_prefix ) || false !== strpos( $views['decoded'], $rest_prefix );
+	}
+
+	/**
+	 * Spellings of the path, built once per distinct `$path`:
+	 * raw (lower case), decoded once (lower case), whether that decoded spelling is "plain" (no
+	 * backslash and no `..` segment, so a suffix test on it names the file the server runs),
+	 * canonical (decoded once and normalised) and the lower-case canonical.
+	 *
+	 * @return array{raw:string,decoded:string,decoded_plain:bool,canonical:string,canonical_lc:string}
+	 */
+	private function path_views(): array {
+		if ( null === $this->path_views || $this->path_views_for !== $this->path ) {
+			$decoded              = rawurldecode( $this->path );
+			$canonical            = VirtualPatch::normalise( $decoded );
+			$this->path_views_for = $this->path;
+			$this->path_views     = array(
+				'raw'           => strtolower( $this->path ),
+				'decoded'       => strtolower( $decoded ),
+				'decoded_plain' => false === strpos( $decoded, '\\' ) && false === strpos( '/' . $decoded . '/', '/../' ),
+				'canonical'     => $canonical,
+				'canonical_lc'  => strtolower( $canonical ),
+			);
+		}
+		return $this->path_views;
 	}
 
 	/**
@@ -221,7 +348,7 @@ class RequestContext {
 		foreach ( $flat as $k => $v ) {
 			$parts[] = $k . '=' . $v;
 		}
-		return $this->path . '?' . implode( '&', $parts );
+		return $this->canonical_path() . '?' . implode( '&', $parts );
 	}
 
 	/**

@@ -87,13 +87,22 @@ class Logger {
 		$ok = $wpdb->insert( self::table(), $data ); // phpcs:ignore WordPress.DB
 
 		$id = $ok ? (int) $wpdb->insert_id : 0;
+		if ( 0 === $id ) {
+			\LoyalSecurity\Support\Debug::log( 'audit row not written for "' . $type . '": ' . $wpdb->last_error );
+		}
 
 		/**
 		 * Fires after an event is logged. Used for real-time alerting/notifications.
 		 *
+		 * It also fires when the audit row could not be written, with `$id` 0: listeners that run
+		 * a feature off the event (a finished scan or backup, an alert about the site) must not
+		 * lose it because the audit table is unwell. A listener that needs a stored row (a link to
+		 * it, an audit-based count) must check `$id > 0`. The notification dispatcher still
+		 * alerts such an event unless `loyalsec_notify_unrecorded_event` says otherwise.
+		 *
 		 * @param string $type
 		 * @param array  $data
-		 * @param int    $id
+		 * @param int    $id    Inserted row id, 0 when the insert failed.
 		 */
 		do_action( 'loyalsec_event_logged', $type, $data, $id );
 

@@ -136,7 +136,7 @@ final class StorageMigration {
 				return true;
 			}
 		}
-		return (bool) glob( $root . '/' . Storage::PRO_DELTA_PREFIX . '*', GLOB_ONLYDIR ) || count( Storage::data_dirs() ) > 1;
+		return (bool) \LoyalSecurity\Support\Filesystem::children( $root, Storage::PRO_DELTA_PREFIX, '', 'dir' ) || count( Storage::data_dirs() ) > 1;
 	}
 
 	/**
@@ -212,7 +212,7 @@ final class StorageMigration {
 		$names = Storage::PRIVATE_ITEMS;
 		// Loyal Security Pro keeps order snapshots beside the backups folder and finds them
 		// relative to it, so they move along.
-		foreach ( (array) glob( $root . '/' . Storage::PRO_DELTA_PREFIX . '*', GLOB_ONLYDIR ) as $dir ) {
+		foreach ( \LoyalSecurity\Support\Filesystem::children( $root, Storage::PRO_DELTA_PREFIX, '', 'dir' ) as $dir ) {
 			$names[] = basename( (string) $dir );
 		}
 

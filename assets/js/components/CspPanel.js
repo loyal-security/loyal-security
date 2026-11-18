@@ -13,7 +13,7 @@
  */
 import { h, useState, useEffect, useCallback, Fragment } from '../el.js';
 import { api } from '../api.js';
-import { Card, Button, Badge, Spinner, EmptyState, ConfirmDialog, confirmAction } from './ui.js';
+import { Card, Button, Badge, Spinner, EmptyState, ConfirmDialog, confirmAction, Toggle, InfoTip } from './ui.js';
 import { useStore } from '../store.js';
 import { useIsAdvancedView } from './ViewMode.js';
 import { usePaged, ListSearch, matchesQuery } from './PaginatedList.js';
@@ -36,6 +36,180 @@ function modeLabel( mode ) {
 function fmtTs( ts ) {
 	if ( ! ts ) return '—';
 	return new Date( ts * 1000 ).toLocaleString();
+}
+
+/* ─── Readiness windows (KAN-137) ───────────────────────────────────────── */
+
+const DEFAULT_LIMITS = { cooldown_hours: [ 1, 168 ], enforce_ready_days: [ 1, 90 ], cooldown_cap_hours: 336 };
+
+/**
+ * The quiet period and the minimum days in Report-Only that really apply for a sampling choice.
+ * Mirrors CspModule::readiness() in PHP (a test runs both on the same inputs): the quiet period is
+ * multiplied by the sampling factor up to a cap, and the enforce gate is never shorter than it.
+ * Report-Only sends reports on about 1 in `sample` page views (0 = never); Enforce always reports.
+ */
+function cspReadiness( mode, log, sample, quiet, days, capHours ) {
+	const enforce  = 'enforce' === mode;
+	const n        = Math.max( 0, Math.round( Number( sample ) ) || 0 );
+	const factor   = enforce ? 1 : Math.max( 1, n );
+	const learning = enforce || ( !! log && n > 0 );
+	const scaled   = quiet * factor;
+	const eff      = learning ? Math.max( quiet, Math.min( scaled, capHours ) ) : null;
+	return {
+		learning,
+		sampled: learning && factor > 1,
+		factor,
+		hours: eff,
+		capped: learning && eff < scaled,
+		days: learning ? Math.max( days, Math.ceil( eff / 24 ) ) : null,
+	};
+}
+
+/** A whole number inside the setting's range, or null when the text is not a number. */
+function parseWindow( value, limits ) {
+	const text = String( value ).trim();
+	const n    = Number( text );
+	if ( '' === text || ! isFinite( n ) ) return null;
+	return Math.min( limits[ 1 ], Math.max( limits[ 0 ], Math.round( n ) ) );
+}
+
+function formatHours( hours ) {
+	if ( hours < 48 ) {
+		return sprintf( /* translators: %d: number of hours. */ _n( '%d hour', '%d hours', hours, 'loyal-security' ), hours );
+	}
+	const days = Math.round( hours / 24 );
+	return sprintf( /* translators: 1: number of hours, 2: the same length in days (rounded). */ _n( '%1$d hours (about %2$d day)', '%1$d hours (about %2$d days)', days, 'loyal-security' ), hours, days );
+}
+
+/* ─── SampleNote ────────────────────────────────────────────────────────── */
+
+/** On the Violations screen: says when what is (or is not) listed rests on sampled page views. */
+function SampleNote( { policy } ) {
+	if ( ! policy || 'report-only' !== policy.mode ) return null;
+	if ( policy.readiness_sampled ) {
+		return h( 'div', { className: 'ts-notice ts-notice--info', style: { margin: '8px 0' } },
+			sprintf(
+				/* translators: %d: sampling denominator; reports are sent on about one page view in this many. */
+				__( 'This list rests on sampled page views: reports are sent from about 1 in %d page views, so a violation on a page few people visit may not have appeared yet, and an empty list does not prove the policy is complete. For a faster, more complete check, set “Send reports from” to “every page view”.', 'loyal-security' ),
+				policy.sample_factor
+			)
+		);
+	}
+	if ( false === policy.violations_log ) {
+		return h( 'div', { className: 'ts-notice ts-notice--warning', style: { margin: '8px 0' } },
+			__( 'Violation logging is turned off (“Log violations”), so nothing new will appear here and the policy cannot be checked. Turn it on to see what the policy would block.', 'loyal-security' )
+		);
+	}
+	if ( 0 === policy.violations_sample ) {
+		return h( 'div', { className: 'ts-notice ts-notice--warning', style: { margin: '8px 0' } },
+			__( 'Sending reports is turned off (“Send reports from”), so nothing new will appear here and the policy cannot be checked. Choose “every page view” for the fastest, most complete check.', 'loyal-security' )
+		);
+	}
+	return null;
+}
+
+/* ─── Settings layout (KAN-158) ───────────────────────────────────────────── */
+
+/**
+ * A titled group of settings. `help` (optional) puts the plugin's (i) tooltip beside the title;
+ * `intro` is one short line under it.
+ */
+function CspGroup( { title, help, intro, className, children } ) {
+	return h( 'section', { className: 'ts-csp-group' + ( className ? ' ' + className : '' ) },
+		h( 'div', { className: 'ts-csp-group__head' },
+			h( 'h3', { className: 'ts-csp-group__title' }, title, help && h( InfoTip, { help, label: title } ) ),
+			intro && h( 'p', { className: 'ts-csp-group__intro' }, intro )
+		),
+		children
+	);
+}
+
+/**
+ * One setting: label (and an optional one-line hint or (i) tooltip) on the left, the control on the
+ * right; the two stack when the group is narrow. `note` sits under the control.
+ */
+function CspRow( { label, htmlFor, hint, hintId, help, note, noteProps, children } ) {
+	return h( 'div', { className: 'ts-csp-row' },
+		h( 'div', { className: 'ts-csp-row__label' },
+			h( 'label', { htmlFor }, label ),
+			help && h( InfoTip, { help, label } ),
+			hint && h( 'p', { className: 'ts-csp-row__hint', id: hintId }, hint )
+		),
+		h( 'div', { className: 'ts-csp-row__control' },
+			children,
+			note && h( 'p', Object.assign( { className: 'ts-csp-row__note' }, noteProps ), note )
+		)
+	);
+}
+
+/** The longer explanation of a setting, folded away under a "Learn more" line. */
+function LearnMore( { children } ) {
+	return h( 'details', { className: 'ts-csp-learn' },
+		h( 'summary', null, __( 'Learn more', 'loyal-security' ) ),
+		h( 'p', null, children )
+	);
+}
+
+/* ─── ReadinessFields ───────────────────────────────────────────────────── */
+
+/**
+ * The two readiness windows, each with the effective value for the current sampling choice.
+ * Shown beside "Send reports from"; the values are saved with the rest of the policy.
+ */
+function ReadinessFields( { mode, vlog, vsample, qhours, edays, setQhours, setEdays, limits } ) {
+	const quiet = parseWindow( qhours, limits.cooldown_hours ) ?? limits.cooldown_hours[ 0 ];
+	const days  = parseWindow( edays, limits.enforce_ready_days ) ?? limits.enforce_ready_days[ 0 ];
+	const r     = cspReadiness( mode, vlog, vsample, quiet, days, limits.cooldown_cap_hours );
+
+	return h( CspGroup, {
+		title: __( 'When is it safe to enforce?', 'loyal-security' ),
+		intro: __( 'With fewer reports these periods are stretched to match, so you wait longer before the policy looks stable.', 'loyal-security' ),
+	},
+		h( CspRow, {
+			label: __( 'Quiet period before “ready to apply”', 'loyal-security' ),
+			htmlFor: 'ts-csp-quiet',
+			noteProps: { id: 'ts-csp-quiet-effective' },
+			note: r.learning
+				? sprintf( /* translators: %s: a length of time, e.g. "240 hours (about 10 days)". */ __( 'With your sampling choice this is %s.', 'loyal-security' ), formatHours( r.hours ) )
+					+ ( r.capped
+						? ' ' + sprintf( /* translators: %d: number of days. */ _n( 'This is the longest wait applied (%d day); choose a more frequent sample for a faster check.', 'This is the longest wait applied (%d days); choose a more frequent sample for a faster check.', Math.round( limits.cooldown_cap_hours / 24 ), 'loyal-security' ), Math.round( limits.cooldown_cap_hours / 24 ) )
+						: '' )
+				: __( 'Reports are switched off, so nothing is learned and the panel will not say that it is safe to enforce. Choose how often to send reports above.', 'loyal-security' ),
+		},
+			h( 'span', { className: 'ts-csp-unit' },
+				h( 'input', {
+					id: 'ts-csp-quiet', name: 'csp_quiet_hours', type: 'number', inputMode: 'numeric',
+					min: limits.cooldown_hours[ 0 ], max: limits.cooldown_hours[ 1 ], step: 1,
+					className: 'ts-csp-unit__input', value: qhours,
+					'aria-describedby': 'ts-csp-quiet-effective',
+					onChange: ( e ) => setQhours( e.target.value ),
+				} ),
+				h( 'span', { className: 'ts-csp-unit__suffix' }, __( 'hours', 'loyal-security' ) )
+			)
+		),
+		h( CspRow, {
+			label: __( 'Minimum time in Report-Only before “ready to enforce”', 'loyal-security' ),
+			htmlFor: 'ts-csp-enforce-days',
+			noteProps: { id: 'ts-csp-enforce-effective' },
+			note: r.learning
+				? sprintf( /* translators: %d: number of days. */ _n( 'With your sampling choice this is %d day. It is never shorter than the quiet period.', 'With your sampling choice this is %d days. It is never shorter than the quiet period.', r.days, 'loyal-security' ), r.days )
+				: null,
+		},
+			h( 'span', { className: 'ts-csp-unit' },
+				h( 'input', {
+					id: 'ts-csp-enforce-days', name: 'csp_enforce_days', type: 'number', inputMode: 'numeric',
+					min: limits.enforce_ready_days[ 0 ], max: limits.enforce_ready_days[ 1 ], step: 1,
+					className: 'ts-csp-unit__input', value: edays,
+					'aria-describedby': r.learning ? 'ts-csp-enforce-effective' : undefined,
+					onChange: ( e ) => setEdays( e.target.value ),
+				} ),
+				h( 'span', { className: 'ts-csp-unit__suffix' }, __( 'days', 'loyal-security' ) )
+			)
+		),
+		h( LearnMore, null,
+			__( 'Report-Only only sees what browsers report, and with sampling that is a share of your page views. These two periods are stretched to match, so a choice of fewer reports means a longer wait before you are told the policy looks stable.', 'loyal-security' )
+		)
+	);
 }
 
 /* ─── ModeToggle ────────────────────────────────────────────────────────── */
@@ -433,7 +607,7 @@ function ViolationFilterBar( { filters, onFilters, directives } ) {
 // Blocked values with no source that could ever be added to the policy automatically.
 const NOT_ALLOWLISTABLE = [ 'none', 'self' ];
 
-function ViolationLog( { onPolicyChanged } ) {
+function ViolationLog( { onPolicyChanged, policy } ) {
 	const store                     = useStore();
 	const [ data, setData ]         = useState( null );
 	const [ loading, setLoading ]   = useState( true );
@@ -442,6 +616,7 @@ function ViolationLog( { onPolicyChanged } ) {
 	const [ page, setPage ]         = useState( 1 );
 	const [ filters, setFilters ]   = useState( { directive: '', search: '' } );
 	const [ allowing, setAllowing ] = useState( {} ); // id → true while request in flight
+	const [ bulkBusy, setBulkBusy ] = useState( false ); // "Add all to CSP" in flight
 
 	// Must not leave `data` untouched on failure: falling through to the "No violations" empty
 	// state below would misreport a failed request as "everything's fine".
@@ -497,10 +672,59 @@ function ViolationLog( { onPolicyChanged } ) {
 				'success'
 			);
 			if ( onPolicyChanged ) await onPolicyChanged();
+			// The log keeps its history, so reload it: the row now says it is in the policy.
+			await load( page, filters );
 		} catch ( e ) {
 			store.toast( e.message, 'error' );
 		} finally {
 			setAllowing( ( a ) => { const n = { ...a }; delete n[ v.id ]; return n; } );
+		}
+	};
+
+	const describeSource = ( s ) => 'preset' === s.kind
+		? sprintf( /* translators: %s: service preset name, e.g. google-analytics. */ __( '%s (preset)', 'loyal-security' ), s.preset )
+		: sprintf( /* translators: 1: source host, 2: CSP directive name, e.g. connect-src. */ __( '%1$s in %2$s', 'loyal-security' ), s.value, s.directive );
+
+	// Adds every host source in the (filtered) log. Violation reports can be sent by anyone, so the sources
+	// are listed first and nothing is written until the owner confirms. Keywords and schemes are never bulk-added.
+	const allowAll = async () => {
+		setBulkBusy( true );
+		try {
+			const body = { directive: filters.directive, search: filters.search };
+			const pre  = await api.post( '/csp/violations/allow-all', body );
+			if ( ! pre.added ) {
+				store.toast(
+					pre.review
+						? sprintf( /* translators: %s: number of violations. */ _n( 'Nothing to add in bulk. %s violation needs an individual decision (a script, frame or worker source, an unsafe keyword or a data:/blob: source).', 'Nothing to add in bulk. %s violations need an individual decision (script, frame or worker sources, unsafe keywords or data:/blob: sources).', pre.review, 'loyal-security' ), pre.review )
+						: __( 'Nothing to add: everything that can be added is already in the policy.', 'loyal-security' ),
+					'warning'
+				);
+				return;
+			}
+			// Every source is listed, so nothing is added that the owner has not read.
+			const shown = pre.items.map( describeSource ).join( ', ' );
+			const more  = pre.more
+				? ' ' + sprintf( /* translators: %s: number of further sources. */ __( '%s more can be added in a second step afterwards.', 'loyal-security' ), pre.more )
+				: '';
+			const ok = await confirmAction(
+				sprintf( /* translators: %s: number of sources. */ _n( 'Add %s source to the Content Security Policy?', 'Add %s sources to the Content Security Policy?', pre.added, 'loyal-security' ), pre.added ),
+				{
+					title: __( 'Add all to CSP', 'loyal-security' ),
+					consequence: shown + '.' + more + ' ' + __( 'Anyone can send violation reports, so check this list. Script, frame and worker sources, unsafe keywords and data:/blob: sources are never added here.', 'loyal-security' ),
+					confirmLabel: __( 'Add all to CSP', 'loyal-security' ),
+					danger: false,
+				}
+			);
+			if ( ! ok ) return;
+			// Apply exactly what was shown: a report that arrived meanwhile is not added.
+			const res = await api.post( '/csp/violations/allow-all', { ...body, items: pre.items } );
+			store.toast( sprintf( /* translators: %s: number of sources. */ _n( '%s source added to the policy.', '%s sources added to the policy.', res.added, 'loyal-security' ), res.added ), 'success' );
+			if ( onPolicyChanged ) await onPolicyChanged();
+			await load( page, filters );
+		} catch ( e ) {
+			store.toast( e.message, 'error' );
+		} finally {
+			setBulkBusy( false );
 		}
 	};
 
@@ -511,10 +735,18 @@ function ViolationLog( { onPolicyChanged } ) {
 	return h( Card, {
 		title: __( 'Violation Log', 'loyal-security' ),
 		actions: data && data.total
-			? h( Button, { variant: 'ghost', disabled: clearing, onClick: clearAll }, clearing ? __( 'Clearing…', 'loyal-security' ) : __( 'Clear All', 'loyal-security' ) )
+			? h( Fragment, null,
+				h( Button, { variant: 'ghost', disabled: bulkBusy || clearing, onClick: allowAll }, bulkBusy ? '…' : __( 'Add all to CSP', 'loyal-security' ) ),
+				h( Button, { variant: 'ghost', disabled: clearing || bulkBusy, onClick: clearAll }, clearing ? __( 'Clearing…', 'loyal-security' ) : __( 'Clear All', 'loyal-security' ) )
+			)
 			: null,
 	},
 		h( ViolationFilterBar, { filters, onFilters: applyFilters, directives } ),
+		h( SampleNote, { policy } ),
+		data && data.items && data.items.length
+			? h( 'p', { className: 'ts-muted', style: { margin: '8px 0' } },
+				__( 'Hit counts are estimates: only a sample of page views send reports, and repeats of the same violation are counted together and scaled up by the sampling rate.', 'loyal-security' ) )
+			: null,
 		loading && ! data
 			? h( 'div', { className: 'ts-loading' }, h( Spinner, null ) )
 			: error
@@ -542,7 +774,7 @@ function ViolationLog( { onPolicyChanged } ) {
 						) ),
 						h( 'tbody', null, data.items.map( ( v ) => {
 							const busy         = !! allowing[ v.id ];
-							const canAllow     = v.blocked && ! NOT_ALLOWLISTABLE.includes( v.blocked );
+							const canAllow     = v.blocked && ! NOT_ALLOWLISTABLE.includes( v.blocked ) && false !== v.allowable;
 							return h( 'tr', { key: v.id },
 								h( 'td', { className: 'ts-muted ts-col--time', title: sprintf( /* translators: %s: date and time. */ __( 'First seen %s', 'loyal-security' ), fmtTs( v.first_seen ) ) }, fmtTs( v.ts ) ),
 								h( 'td', null, h( 'code', null, v.directive || '—' ) ),
@@ -550,7 +782,9 @@ function ViolationLog( { onPolicyChanged } ) {
 								h( 'td', { className: 'ts-muted' }, v.hits || 1 ),
 								h( 'td', { className: 'ts-uri', title: v.doc_uri || '' }, v.doc_uri || '—' ),
 								h( 'td', null,
-									canAllow
+									v.allowed
+										? h( 'span', { className: 'ts-muted', title: __( 'The active policy already allows this source. New reports stop arriving once visitors load the updated policy; older entries stay in the log.', 'loyal-security' ) }, '✓ ' + __( 'In the policy', 'loyal-security' ) )
+										: canAllow
 										? h( Button, {
 											variant: 'ghost',
 											disabled: busy,
@@ -595,6 +829,9 @@ export function CspPanel() {
 	const [ presets, setPresets ]     = useState( [] );
 	const [ custom, setCustom ]       = useState( {} );
 	const [ vlog, setVlog ]           = useState( true );
+	const [ vsample, setVsample ]     = useState( 10 );
+	const [ qhours, setQhours ]       = useState( '24' ); // text: it may be mid-edit
+	const [ edays, setEdays ]         = useState( '7' );
 	const [ nonceInline, setNonceInline ] = useState( false );
 	const [ strictEval, setStrictEval ]   = useState( false );
 	const [ preview, setPreview ]     = useState( '' );
@@ -656,6 +893,9 @@ export function CspPanel() {
 		setPresets( d.presets ?? [] );
 		setCustom( d.custom_directives ?? {} );
 		setVlog( d.violations_log ?? true );
+		setVsample( d.violations_sample ?? 10 );
+		setQhours( String( d.cooldown_hours ?? 24 ) );
+		setEdays( String( d.enforce_ready_days ?? 7 ) );
 		setNonceInline( d.nonce_protect_inline ?? false );
 		setStrictEval( d.strict_eval ?? false );
 		setPreview( d.preview ?? '' );
@@ -736,7 +976,22 @@ export function CspPanel() {
 		}
 	};
 
+	const limits = { ...DEFAULT_LIMITS, ...( ( policy && policy.readiness_limits ) || {} ) };
+
+	// The two readiness periods must be numbers; the server clamps them to their range.
+	const readinessValues = () => {
+		const quiet = parseWindow( qhours, limits.cooldown_hours );
+		const days  = parseWindow( edays, limits.enforce_ready_days );
+		return null === quiet || null === days ? null : { cooldown_hours: quiet, enforce_ready_days: days };
+	};
+
 	const save = async () => {
+		const windows = readinessValues();
+		if ( ! windows ) {
+			setConfirmEnforce( false );
+			store.toast( __( 'Enter a whole number for the quiet period (hours) and for the minimum time in Report-Only (days).', 'loyal-security' ), 'error' );
+			return;
+		}
 		setSaving( true );
 		try {
 			await api.post( '/csp/policy', {
@@ -745,6 +1000,8 @@ export function CspPanel() {
 				presets,
 				custom_directives: custom,
 				violations_log: vlog,
+				violations_sample: vsample,
+				...windows,
 				nonce_protect_inline: nonceInline,
 				strict_eval: strictEval,
 			} );
@@ -769,7 +1026,7 @@ export function CspPanel() {
 	const enteringEnforce = enabled && mode === 'enforce' && ! wasEnforced;
 
 	const handleSaveClick = () => {
-		if ( enteringEnforce ) {
+		if ( enteringEnforce && readinessValues() ) {
 			setConfirmEnforce( true );
 			return;
 		}
@@ -817,9 +1074,8 @@ export function CspPanel() {
 		},
 
 			// Mode toggle.
-			h( 'div', { className: 'ts-csp-section' },
-				h( 'h3', { className: 'ts-csp-section__title' }, __( 'Mode', 'loyal-security' ) ),
-				h( ModeToggle, { enabled, mode, onChange: handleModeChange } )
+			h( CspGroup, { title: __( 'Mode', 'loyal-security' ), className: 'ts-csp-group--mode' },
+				h( 'div', { className: 'ts-csp-group__pad' }, h( ModeToggle, { enabled, mode, onChange: handleModeChange } ) )
 			),
 
 			// Learning-mode-style suggestion: only once the server says enough time has passed
@@ -843,6 +1099,13 @@ export function CspPanel() {
 							policy.days_in_current_mode
 						),
 					' ',
+					policy.readiness_sampled
+						? sprintf(
+							/* translators: %d: sampling denominator; reports are sent on about one page view in this many. */
+							__( 'This rests on about 1 in %d page views being reported, so a page few people visit may not have been checked yet; “every page view” gives a faster, more complete check.', 'loyal-security' ),
+							policy.sample_factor
+						) + ' '
+						: '',
 					__( 'Ready to switch to Enforce?', 'loyal-security' )
 				),
 				h( Button, { variant: 'primary', onClick: () => { setMode( 'enforce' ); setEnabled( true ); setConfirmEnforce( true ); } }, __( 'Review & Enforce', 'loyal-security' ) )
@@ -850,19 +1113,53 @@ export function CspPanel() {
 
 			enabled && h( Fragment, null,
 
-				// Violations-log checkbox.
-				h( 'div', { className: 'ts-csp-section ts-csp-section--row' },
-					h( 'label', { className: 'ts-checkbox-label', htmlFor: 'ts-csp-vlog' },
-						h( 'input', {
-							id: 'ts-csp-vlog',
-							name: 'csp_vlog',
-							type: 'checkbox',
-							checked: vlog,
-							onChange: ( e ) => setVlog( e.target.checked ),
-						} ),
-						' ', sprintf( /* translators: %s: URL path that receives violation reports. */ __( 'Log violations (browsers POST reports to %s)', 'loyal-security' ), policy?.report_uri || '/csp/report' )
+				// Violation reports: whether browsers report, and how often.
+				h( CspGroup, { title: __( 'Violation reports', 'loyal-security' ) },
+					h( CspRow, {
+						label: __( 'Log violations', 'loyal-security' ),
+						htmlFor: 'ts-csp-vlog',
+						hintId: 'ts-csp-vlog-hint',
+						hint: interpolate(
+							/* translators: <url /> is the web address that receives violation reports. */
+							__( 'Browsers send reports to <url />.', 'loyal-security' ),
+							{ url: h( 'code', null, policy?.report_uri || '/csp/report' ) }
+						),
+					},
+						h( Toggle, { id: 'ts-csp-vlog', name: 'csp_vlog', checked: vlog, onChange: setVlog, describedBy: 'ts-csp-vlog-hint' } )
+					),
+
+					// Report sampling: Report-Only costs every busy page a little, so only about
+					// 1 in N responses carries the report-uri. Shown only while logging is on.
+					vlog && h( CspRow, {
+						label: __( 'Send reports from', 'loyal-security' ),
+						htmlFor: 'ts-csp-vsample',
+						hintId: 'ts-csp-vsample-hint',
+						hint: __( 'Fewer reports mean a lighter load on busy sites; quiet sites can choose “every page view”.', 'loyal-security' ),
+					},
+						h( 'select', {
+							id: 'ts-csp-vsample',
+							name: 'csp_vsample',
+							'aria-describedby': 'ts-csp-vsample-hint',
+							className: 'ts-select ts-select--sm',
+							value: String( vsample ),
+							onChange: ( e ) => setVsample( parseInt( e.target.value, 10 ) ),
+						},
+							[ 0, 1, 2, 5, 10, 20, 50, 100 ].map( ( n ) => h( 'option', { key: n, value: String( n ) },
+								0 === n
+									? __( 'off (no reports)', 'loyal-security' )
+									: 1 === n
+										? __( 'every page view', 'loyal-security' )
+										: sprintf( /* translators: %d: sampling denominator; reports are sent on about one page view in this many. */ __( 'about 1 in %d page views', 'loyal-security' ), n )
+							) )
+						)
+					),
+					vlog && h( LearnMore, null,
+						__( 'Browsers send a separate report for every violation on every page view, and each one is an uncached request to your site, so Report-Only has a small cost on every busy page. Higher numbers mean fewer reports and a lighter load on busy sites; quiet sites can choose “every page view”. This applies in Report-Only only: in Enforce mode every blocked resource is always reported. Hit counts in the Violations tab are estimates, scaled up by this rate (normally within about 30%), and a rare violation can take longer to show up. If a page cache stores response headers, the choice made for a page stays in force for as long as that page stays cached.', 'loyal-security' )
 					)
 				),
+
+				// How long Report-Only has to stay quiet before it says "ready", for the sampling above.
+				vlog && h( ReadinessFields, { mode, vlog, vsample, qhours, edays, setQhours, setEdays, limits } ),
 
 				// Strict inline protection — advanced-only: these two change how the policy
 				// actually behaves (not just which sources it allows), so they need the same
@@ -874,29 +1171,39 @@ export function CspPanel() {
 				// shipped once, broke a real page's layout in Enforce, and was reverted. Strict
 				// eval has no graceful-degrade path either; the label says so plainly rather than
 				// let a technical user assume it's equally free.
-				advanced && h( 'div', { className: 'ts-csp-section' },
-					h( 'h3', { className: 'ts-csp-section__title' }, __( 'Strict inline protection', 'loyal-security' ) ),
-					h( 'p', { className: 'ts-muted', style: { marginTop: '-4px', marginBottom: '10px' } },
-						__( 'Closes two gaps every WordPress CSP ships with by default: inline scripts trusted purely by being inline, and unrestricted eval(). Inline styles are deliberately left as-is — see the tooltip. Off by default so existing policies don’t change behavior on an update — review in Report-Only first.', 'loyal-security' )
+				advanced && h( CspGroup, {
+					title: __( 'Strict inline protection', 'loyal-security' ),
+					help: { what: __( 'Closes two gaps every WordPress CSP ships with by default: inline scripts trusted purely by being inline, and unrestricted eval(). Inline styles are deliberately left as they are; the tip next to “Nonce-tag inline scripts” explains why. Off by default so existing policies don’t change behavior on an update — review in Report-Only first.', 'loyal-security' ) },
+					intro: __( 'Off by default, so an update never changes your policy. Try them in Report-Only first.', 'loyal-security' ),
+				},
+					h( CspRow, {
+						label: __( 'Nonce-tag inline scripts', 'loyal-security' ),
+						htmlFor: 'ts-csp-nonce',
+						hintId: 'ts-csp-nonce-hint',
+						hint: __( 'Modern browsers stop trusting untagged inline scripts.', 'loyal-security' ),
+						help: { what: __( 'Nonce-tag inline scripts — modern browsers stop trusting untagged inline scripts; older browsers are unaffected. Inline styles are not touched (style attributes have no nonce mechanism — adding one there blocks them instead of protecting them).', 'loyal-security' ) },
+					},
+						h( Toggle, { id: 'ts-csp-nonce', name: 'csp_nonce_inline', checked: nonceInline, onChange: setNonceInline, describedBy: 'ts-csp-nonce-hint' } )
 					),
-					h( 'label', { className: 'ts-checkbox-label', htmlFor: 'ts-csp-nonce', style: { display: 'block', marginBottom: '8px' } },
-						h( 'input', {
-							id: 'ts-csp-nonce', name: 'csp_nonce_inline', type: 'checkbox',
-							checked: nonceInline,
-							onChange: ( e ) => setNonceInline( e.target.checked ),
-						} ),
-						' ', __( 'Nonce-tag inline scripts — modern browsers stop trusting untagged inline scripts; older browsers are unaffected. Inline styles are not touched (style attributes have no nonce mechanism — adding one there blocks them instead of protecting them).', 'loyal-security' )
-					),
-					h( 'label', { className: 'ts-checkbox-label', htmlFor: 'ts-csp-eval' },
-						h( 'input', {
-							id: 'ts-csp-eval', name: 'csp_strict_eval', type: 'checkbox',
-							checked: strictEval,
-							onChange: ( e ) => setStrictEval( e.target.checked ),
-						} ),
-						' ', __( 'Block eval() / new Function() — no fallback for older browsers. If a plugin genuinely needs eval, Report-Only will show it as a violation before anything breaks.', 'loyal-security' )
+					h( CspRow, {
+						label: __( 'Block eval() / new Function()', 'loyal-security' ),
+						htmlFor: 'ts-csp-eval',
+						hintId: 'ts-csp-eval-hint',
+						hint: __( 'No fallback for older browsers.', 'loyal-security' ),
+						help: { what: __( 'Block eval() / new Function() — no fallback for older browsers. If a plugin genuinely needs eval, Report-Only will show it as a violation before anything breaks.', 'loyal-security' ) },
+					},
+						h( Toggle, { id: 'ts-csp-eval', name: 'csp_strict_eval', checked: strictEval, onChange: setStrictEval, describedBy: 'ts-csp-eval-hint' } )
 					)
 				),
 
+				// The tabs are their own section: which sources the policy allows, and the review of
+				// what it blocked.
+				h( 'section', { className: 'ts-csp-group ts-csp-group--sources' },
+					h( 'div', { className: 'ts-csp-group__head' },
+						h( 'h3', { className: 'ts-csp-group__title' }, __( 'Allowed sources', 'loyal-security' ) ),
+						h( 'p', { className: 'ts-csp-group__intro' }, __( 'The services and domains your pages may load from, and the ones waiting for your review.', 'loyal-security' ) )
+					),
+					h( 'div', { className: 'ts-csp-group__pad' },
 				// Tab bar. Basic view keeps Service Presets + Pending Review — the scan builds
 				// the policy automatically (see runScan), and Pending Review is the safety net
 				// for anything the scan didn't catch (a conditional script, a logged-in-only
@@ -1022,6 +1329,9 @@ export function CspPanel() {
 					h( PendingReview, { onPolicyChanged: refreshAfterPolicyWrite, presetNames } )
 				),
 
+					)
+				),
+
 				// Policy preview.
 				h( 'div', { className: 'ts-csp-section' },
 					h( 'h3', { className: 'ts-csp-section__title' }, __( 'Generated Header Preview', 'loyal-security' ) ),
@@ -1038,6 +1348,6 @@ export function CspPanel() {
 		),
 
 		// Violation log always visible below.
-		enabled && vlog && h( ViolationLog, { onPolicyChanged: refreshAfterPolicyWrite } )
+		enabled && vlog && h( ViolationLog, { onPolicyChanged: refreshAfterPolicyWrite, policy } )
 	);
 }

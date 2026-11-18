@@ -30,9 +30,20 @@ class ThemeChecksums {
 	public function snapshot_all(): int {
 		$total = 0;
 		foreach ( $this->theme_roots() as $source => $root ) {
-			$total += $this->baseline->snapshot( $source, $root );
+			$total += $this->snapshot_source( $source, $root );
 		}
 		return $total;
+	}
+
+	/**
+	 * Snapshot one theme.
+	 *
+	 * @param string $source Source key, as in {@see roots()}.
+	 * @param string $root   Theme directory.
+	 * @return int Files recorded.
+	 */
+	public function snapshot_source( string $source, string $root ): int {
+		return $this->baseline->snapshot( $source, $root );
 	}
 
 	/**
@@ -58,11 +69,31 @@ class ThemeChecksums {
 	public function verify_all(): array {
 		$out = array();
 		foreach ( $this->theme_roots() as $source => $root ) {
-			$diff           = $this->baseline->diff( $source, $root );
-			$diff['source'] = $source;
-			$out[]          = $diff;
+			$out[] = $this->verify_source( $source, $root );
 		}
 		return $out;
+	}
+
+	/**
+	 * Diff one theme against its baseline.
+	 *
+	 * @param string $source Source key, as in {@see roots()}.
+	 * @param string $root   Theme directory.
+	 * @return array<string, mixed>
+	 */
+	public function verify_source( string $source, string $root ): array {
+		$diff           = $this->baseline->diff( $source, $root );
+		$diff['source'] = $source;
+		return $diff;
+	}
+
+	/**
+	 * Map of source-key => theme directory, for every installed theme.
+	 *
+	 * @return array<string, string>
+	 */
+	public function roots(): array {
+		return $this->theme_roots();
 	}
 
 	/**

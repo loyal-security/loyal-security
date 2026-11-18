@@ -16,6 +16,7 @@ import { useJobPoller, JobProgress } from './JobProgress.js';
 import { usePaged } from './PaginatedList.js';
 import { ProGate } from './ProGate.js';
 import { __, _n, sprintf } from '../i18n.js';
+import { baselineNotice } from '../integrity-baseline.js';
 
 export function ScanPanel( { defaultTab } ) {
 	const store = useStore();
@@ -30,6 +31,8 @@ export function ScanPanel( { defaultTab } ) {
 	const [ triage, setTriage ] = useState( null );
 	const [ integrity, setIntegrity ] = useState( null );
 	const [ busy, setBusy ] = useState( '' );
+	const [ integrityJob, setIntegrityJob ] = useState( null ); // Latest state of the running integrity check or snapshot.
+	const [ integrityNotice, setIntegrityNotice ] = useState( null ); // What the last integrity check or snapshot could not complete (list of sentences), or null.
 	const [ inspecting, setInspecting ] = useState( null );
 	const [ recent, setRecent ] = useState( [] );
 	const [ refreshing, setRefreshing ] = useState( false );
@@ -96,17 +99,34 @@ export function ScanPanel( { defaultTab } ) {
 			let state = { scan_id: scanId, status: 'running' };
 			// Stop the batch loop the moment the panel unmounts — the server-side cron driver
 			// finishes the scan, so there's no need to keep POSTing after navigation.
+			let lastScanned = -1;
 			while ( state.status === 'running' && alive.current ) {
 				state = await api.post( '/scan/batch', { scan_id: scanId } );
 				if ( ! alive.current ) break;
 				setProgress( state );
+				// No progress since the last answer means another driver holds the scan: give
+				// it a moment instead of asking again at once.
+				// The token also moves during the database phase, when the file count stands still.
+				const token = state.progress_token !== undefined ? state.progress_token : state.scanned_files;
+				if ( state.status === 'running' && token === lastScanned ) {
+					await new Promise( ( resolve ) => setTimeout( resolve, 1000 ) );
+				}
+				lastScanned = token;
 			}
 			if ( state.status !== 'running' ) {
 				// "Run your first scan" is a setup step: let the setup banner re-check.
 				window.dispatchEvent( new Event( 'loyalsec:setup-changed' ) );
 			}
 			if ( alive.current && state.status !== 'running' ) {
-				store.toast( sprintf( /* translators: %s: number of findings. */ _n( 'Scan complete — %s finding.', 'Scan complete — %s findings.', state.findings, 'loyal-security' ), state.findings ), state.findings ? 'warning' : 'success' );
+				if ( 'completed' === state.status ) {
+					const found = Number( state.findings ) || 0;
+					store.toast( sprintf( /* translators: %s: number of findings. */ _n( 'Scan complete — %s finding.', 'Scan complete — %s findings.', found, 'loyal-security' ), found ), found ? 'warning' : 'success' );
+				} else if ( 'incomplete' === state.status || 'failed' === state.status ) {
+					store.toast( __( 'The scan did not finish, so some files were not checked. The activity log says why. Run the scan again.', 'loyal-security' ), 'warning' );
+				} else {
+					// Any other answer (for example "unknown" when the scan record is gone) is not a result.
+					store.toast( __( 'The scan stopped and its result is not known. Run the scan again.', 'loyal-security' ), 'warning' );
+				}
 				refresh();
 			}
 		} catch ( e ) {
@@ -133,24 +153,90 @@ export function ScanPanel( { defaultTab } ) {
 		}
 	};
 
-	const runIntegrity = async () => {
-		setBusy( 'integrity' );
-		try {
-			const res = await api.post( '/integrity/run', {} );
-			setIntegrity( res );
-			store.toast( sprintf( /* translators: %s: number of changed files. */ _n( 'Integrity check done — %s change.', 'Integrity check done — %s changes.', res.changed, 'loyal-security' ), res.changed ), res.changed ? 'warning' : 'success' );
-			refresh();
-		} catch ( e ) {
-			store.toast( e.message, 'error' );
-		} finally {
-			setBusy( '' );
+	// Follow an integrity check or snapshot to its end. Starting it answers with the job and a first
+	// slice of work; each /integrity/continue call does one more slice. If this tab is closed a
+	// background event (when WP-Cron is on) finishes the job, and the findings table has the result.
+	const followIntegrity = async ( started ) => {
+		let job = started.job || { status: started.status };
+		setIntegrityJob( job );
+		let wait = 0;
+		let bad = 0;
+		let waitingSince = 0;
+		while ( alive.current && job.status !== 'done' && job.status !== 'error' ) {
+			if ( wait ) await new Promise( ( resolve ) => setTimeout( resolve, wait ) );
+			job = await api.post( '/integrity/continue', { job_id: started.job_id } );
+			if ( ! alive.current ) return null;
+			if ( ! job || typeof job.status !== 'string' ) {
+				// An answer that is not a job: back off, and give up after a few.
+				bad++;
+				if ( bad >= 5 ) throw new Error( __( 'The integrity task stopped answering. Run it again.', 'loyal-security' ) );
+				job = { status: 'running' };
+				wait = 1000 * bad;
+				continue;
+			}
+			bad = 0;
+			setIntegrityJob( job );
+			// Another driver, or WordPress itself, is busy: ask less often, and stop asking after a while
+			// (with WP-Cron on, the background event carries on without this tab).
+			if ( job.busy ) {
+				waitingSince = waitingSince || Date.now();
+				if ( Date.now() - waitingSince > 12 * 60 * 1000 ) {
+					throw new Error( __( 'The integrity task is still waiting for another process. It carries on in the background; check back later.', 'loyal-security' ) );
+				}
+			} else {
+				waitingSince = 0;
+			}
+			wait = job.waiting ? 5000 : ( job.busy ? 1500 : 250 );
 		}
+		return job;
 	};
 
-	const snapshot = async () => {
-		setBusy( 'snapshot' );
-		try {
-			const res = await api.post( '/integrity/snapshot', {} );
+	// The real size of a list whose copy in the result is capped (see `counts` in the result).
+	const integrityCount = ( key, list ) => ( integrity && integrity.counts && integrity.counts[ key ] ) || ( list || [] ).length;
+
+	// Plain-language name of a step a job reports as not finished.
+	const stepName = ( u ) => {
+		const parts = String( u ).split( ':' );
+		const kind = parts.shift();
+		const name = parts.join( ':' );
+		if ( kind === 'plugin' || kind === 'snap_plugin' ) return sprintf( /* translators: %s: plugin folder name. */ __( 'plugin %s', 'loyal-security' ), name );
+		if ( kind === 'theme' || kind === 'snap_theme' ) return sprintf( /* translators: %s: theme folder name. */ __( 'theme %s', 'loyal-security' ), name );
+		const labels = {
+			core_manifest: __( 'the official WordPress checksums', 'loyal-security' ),
+			core_chunk: __( 'a group of WordPress core files', 'loyal-security' ),
+			core_unknown: __( 'the search for unexpected files in WordPress core folders', 'loyal-security' ),
+			core_deep: __( 'the scan of changed WordPress core files', 'loyal-security' ),
+			mu_plugins: __( 'must-use plugins', 'loyal-security' ),
+			mu_dropins: __( 'drop-ins', 'loyal-security' ),
+			snap_mu: __( 'must-use plugins', 'loyal-security' ),
+			snap_dropins: __( 'drop-ins', 'loyal-security' ),
+		};
+		return labels[ kind ] || __( 'one step', 'loyal-security' );
+	};
+
+	// Everything a finished job could not complete, as sentences. Empty when it all went through.
+	const integrityProblems = ( res ) => {
+		const out = ( res.errors || [] ).map( ( e ) => sprintf( /* translators: %s: what could not be checked, such as "plugin akismet". */ __( 'Not checked: %s.', 'loyal-security' ), stepName( e.u ) ) );
+		const notes = res.notes || {};
+		const unscanned = ( notes.deep_lost || 0 ) + ( notes.deep_failed || 0 );
+		if ( unscanned ) {
+			out.push( sprintf( /* translators: %s: number of files. */ _n( '%s changed WordPress core file could not be scanned for malicious code.', '%s changed WordPress core files could not be scanned for malicious code.', unscanned, 'loyal-security' ), unscanned ) );
+		}
+		if ( notes.waited_for_update ) {
+			out.push( __( 'WordPress was still updating when the check went ahead (after waiting about ten minutes), so results for items being updated may be inaccurate.', 'loyal-security' ) );
+		}
+		if ( notes.overlaps ) {
+			out.push( sprintf( /* translators: %s: number of items. */ _n( '%s item was checked while WordPress was updating it, so what it shows may be a change made by the update.', '%s items were checked while WordPress was updating them, so what they show may be changes made by the update.', notes.overlaps, 'loyal-security' ), notes.overlaps ) );
+		}
+		return out;
+	};
+
+	// Show what a finished job produced, as the inline answers used to be shown. A job that could
+	// not complete every step is never shown as a clean result.
+	const applyIntegrityResult = ( kind, res ) => {
+		const problems = integrityProblems( res );
+		setIntegrityNotice( problems.length ? problems : null );
+		if ( kind === 'snapshot' ) {
 			// The snapshot covers every source the last run reported without a baseline, so the
 			// "no baseline yet" nudge (drawn from that run's result) no longer applies.
 			const baselined = ( list ) => ( list || [] ).map( ( s ) => ( s && false === s.has_baseline ? { ...s, has_baseline: true } : s ) );
@@ -160,13 +246,49 @@ export function ScanPanel( { defaultTab } ) {
 				mu: baselined( prev.mu ),
 				plugins: prev.plugins ? { ...prev.plugins, unverifiable: baselined( prev.plugins.unverifiable ) } : prev.plugins,
 			} : prev ) );
+			if ( problems.length ) {
+				store.toast( sprintf( /* translators: %s: number of problems. */ _n( 'Baseline recorded, but %s problem needs attention — see the notice.', 'Baseline recorded, but %s problems need attention — see the notice.', problems.length, 'loyal-security' ), problems.length ), 'warning' );
+				return;
+			}
 			store.toast( sprintf( /* translators: %s: number of files. */ _n( 'Baseline recorded (%s file).', 'Baseline recorded (%s files).', res.recorded, 'loyal-security' ), res.recorded ), 'success' );
+			return;
+		}
+		setIntegrity( res );
+		if ( problems.length ) {
+			store.toast( sprintf( /* translators: %s: number of problems. */ _n( 'Integrity check finished with %s problem — see the notice.', 'Integrity check finished with %s problems — see the notice.', problems.length, 'loyal-security' ), problems.length ), 'warning' );
+		} else {
+			store.toast( sprintf( /* translators: %s: number of changed files. */ _n( 'Integrity check done — %s change.', 'Integrity check done — %s changes.', res.changed, 'loyal-security' ), res.changed ), res.changed ? 'warning' : 'success' );
+		}
+		refresh();
+	};
+
+	const runIntegrityJob = async ( kind ) => {
+		setBusy( kind === 'snapshot' ? 'snapshot' : 'integrity' );
+		setIntegrityNotice( null );
+		try {
+			const started = await api.post( kind === 'snapshot' ? '/integrity/snapshot' : '/integrity/run', {} );
+			if ( started.existing && started.kind !== kind ) {
+				store.toast( __( 'Another integrity task is already running — showing its progress.', 'loyal-security' ), 'warning' );
+			}
+			const job = await followIntegrity( started );
+			if ( ! job ) return;
+			if ( job.status === 'error' || ! job.result ) {
+				throw new Error( job.error || job.step || __( 'The integrity task stopped unexpectedly.', 'loyal-security' ) );
+			}
+			applyIntegrityResult( started.kind || kind, job.result );
 		} catch ( e ) {
 			store.toast( e.message, 'error' );
 		} finally {
-			setBusy( '' );
+			if ( alive.current ) {
+				setBusy( '' );
+				setIntegrityJob( null );
+			}
 		}
 	};
+
+	const runIntegrity = () => runIntegrityJob( 'run' );
+
+	const snapshot = () => runIntegrityJob( 'snapshot' );
 
 	// Finding-status actions (quarantine / ignore).
 	const act = async ( finding, status ) => {
@@ -393,8 +515,8 @@ export function ScanPanel( { defaultTab } ) {
 			),
 			running && progress && h( 'div', { className: 'ts-job-progress', style: { marginTop: '12px' } },
 				h( 'div', { className: 'ts-job-progress__title' },
-					progress.phase
-						? sprintf( /* translators: %s: what is being scanned. */ __( 'Scanning %s…', 'loyal-security' ), progress.phase )
+					progress.phase === 'database'
+						? __( 'Checking the database…', 'loyal-security' )
 						: __( 'Scanning files…', 'loyal-security' )
 				),
 				h( 'div', { className: 'ts-job-bar' },
@@ -429,22 +551,21 @@ export function ScanPanel( { defaultTab } ) {
 			// Nudge: drift detection for anything without an official checksum source (themes,
 			// unverifiable/premium plugins, mu-plugins, drop-ins) only works once a baseline
 			// exists. If a run reported any source without one, prompt the operator to snapshot.
-			showIntegrity && integrity && [].concat( integrity.themes || [], integrity.mu || [], ( integrity.plugins && integrity.plugins.unverifiable ) || [] ).some( ( s ) => s && s.has_baseline === false ) && h(
+			showIntegrity && baselineNotice( integrity ) && h(
 				'p',
 				{ className: 'ts-hint', style: { marginTop: '10px', color: '#b45309' } },
-				__( '⚠️ No baseline recorded yet for some themes / unverifiable plugins / must-use plugins / drop-ins. Click “Snapshot baseline” so tampering — and any newly-planted drop-in backdoor or malicious premium plugin — can be detected on future runs.', 'loyal-security' )
+				baselineNotice( integrity )
 			),
-			busy === 'integrity' && h( 'div', { className: 'ts-job-progress', style: { marginTop: '12px' } },
-				h( 'div', { className: 'ts-job-bar' },
-					h( 'div', { className: 'ts-job-bar__fill ts-job-bar__fill--indeterminate' } )
-				),
-				h( 'div', { className: 'ts-job-progress__footer' },
-					h( 'span', { className: 'ts-spinner ts-spinner--sm', 'aria-hidden': 'true' } ),
-					h( 'span', { className: 'ts-job-progress__step' },
-						__( 'Fetching checksums from WordPress.org and comparing your files…', 'loyal-security' )
-					)
-				)
-			)
+			( busy === 'integrity' || busy === 'snapshot' ) && h( 'div', { style: { marginTop: '12px' } }, h( JobProgress, { job: integrityJob } ) ),
+			// What the last run could not complete stays here until the next run.
+			integrityNotice && h(
+				'div',
+				{ className: 'ts-hint', role: 'alert', style: { marginTop: '10px', color: '#b45309' } },
+				h( 'strong', null, __( '⚠️ Some checks could not be completed, so the result below does not cover them. Run the check again.', 'loyal-security' ) ),
+				h( 'ul', { style: { margin: '6px 0 0 18px' } }, integrityNotice.map( ( t, i ) => h( 'li', { key: i }, t ) ) )
+			),
+			// WP-Cron off: nothing continues the job in the background.
+			( busy === 'integrity' || busy === 'snapshot' ) && integrityJob && integrityJob.cron_disabled && h( 'p', { className: 'ts-hint', style: { marginTop: '8px' } }, __( 'WP-Cron is turned off on this site, so this check only continues while this page stays open.', 'loyal-security' ) )
 		),
 
 		showScanner && hasRecs && h(
@@ -486,23 +607,23 @@ export function ScanPanel( { defaultTab } ) {
 			Card,
 			{ title: __( 'Integrity summary', 'loyal-security' ) },
 			h( 'ul', { className: 'ts-modlist' },
-				integrity.core && row( __( 'Core', 'loyal-security' ), sprintf( /* translators: 1-4: numbers of core files checked, modified, missing and unknown. */ __( '%1$s checked, %2$s modified, %3$s missing, %4$s unknown', 'loyal-security' ), integrity.core.checked, integrity.core.modified.length, integrity.core.missing.length, ( integrity.core.unknown || [] ).length ), integrity.core.modified.length || integrity.core.missing.length || ( integrity.core.unknown || [] ).length ),
+				integrity.core && row( __( 'Core', 'loyal-security' ), sprintf( /* translators: 1-4: numbers of core files checked, modified, missing and unknown. */ __( '%1$s checked, %2$s modified, %3$s missing, %4$s unknown', 'loyal-security' ), integrity.core.checked, integrityCount( 'core_modified', integrity.core.modified ), integrityCount( 'core_missing', integrity.core.missing ), integrityCount( 'core_unknown', integrity.core.unknown ) ), integrity.core.modified.length || integrity.core.missing.length || ( integrity.core.unknown || [] ).length ),
 				integrity.plugins && row(
 					__( 'Plugins', 'loyal-security' ),
-					sprintf( /* translators: 1-3: numbers of plugins verified, modified and unverifiable. */ __( '%1$s verified, %2$s modified, %3$s unverifiable', 'loyal-security' ), integrity.plugins.verified, integrity.plugins.modified.length, integrity.plugins.unverifiable.length ),
+					sprintf( /* translators: 1-3: numbers of plugins verified, modified and unverifiable. */ __( '%1$s verified, %2$s modified, %3$s unverifiable', 'loyal-security' ), integrity.plugins.verified, integrityCount( 'plugins_modified', integrity.plugins.modified ), integrity.plugins.unverifiable.length ),
 					integrity.plugins.modified.length || integrity.plugins.unverifiable.length > 0
 				),
 				( integrity.plugins ? integrity.plugins.unverifiable : [] ).map( ( u ) => row(
 					sprintf( /* translators: %s: plugin slug. */ __( '— %s (unverifiable)', 'loyal-security' ), u.slug ),
 					u.has_baseline
-						? sprintf( /* translators: 1-3: numbers of files modified, added and deleted. */ __( '%1$s modified, %2$s added, %3$s deleted since baseline', 'loyal-security' ), u.modified.length, u.added.length, u.deleted.length )
+						? sprintf( /* translators: 1-3: numbers of files modified, added and deleted. */ __( '%1$s modified, %2$s added, %3$s deleted since baseline', 'loyal-security' ), u.modified_total || u.modified.length, u.added_total || u.added.length, u.deleted_total || u.deleted.length )
 						: __( 'not on WordPress.org — no baseline yet, snapshot to enable drift detection', 'loyal-security' ),
 					u.has_baseline ? ( u.modified.length || u.added.length ) : true
 				) ),
 				( integrity.mu || [] ).map( ( m ) => row(
 					m.source === 'dropins' ? __( 'Drop-ins', 'loyal-security' ) : __( 'MU-plugins', 'loyal-security' ),
 					m.has_baseline
-						? sprintf( /* translators: 1-3: numbers of files modified, added and deleted. */ __( '%1$s modified, %2$s added, %3$s deleted', 'loyal-security' ), m.modified.length, m.added.length, m.deleted.length )
+						? sprintf( /* translators: 1-3: numbers of files modified, added and deleted. */ __( '%1$s modified, %2$s added, %3$s deleted', 'loyal-security' ), m.modified_total || m.modified.length, m.added_total || m.added.length, m.deleted_total || m.deleted.length )
 						: __( 'no baseline yet — snapshot to enable drift detection', 'loyal-security' ),
 					m.has_baseline && ( m.modified.length || m.added.length )
 				) )
@@ -657,6 +778,7 @@ function scanStatusLabel( status ) {
 	if ( 'completed' === status || 'done' === status ) return __( '✓ Complete', 'loyal-security' );
 	if ( 'running' === status ) return __( 'Running', 'loyal-security' );
 	if ( 'failed' === status || 'error' === status ) return __( 'Failed', 'loyal-security' );
+	if ( 'incomplete' === status ) return __( 'Did not finish', 'loyal-security' );
 	return __( 'Unknown', 'loyal-security' );
 }
 

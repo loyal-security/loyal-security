@@ -116,7 +116,7 @@ class Assets {
 		$base = LOYALSEC_URL . 'assets/js/';
 		$deps = array();
 		$rels = array();
-		foreach ( array_merge( (array) glob( $dir . '*.js' ), (array) glob( $dir . 'components/*.js' ) ) as $file ) {
+		foreach ( array_merge( \LoyalSecurity\Support\Filesystem::children( $dir, '', '.js', 'file' ), \LoyalSecurity\Support\Filesystem::children( $dir . 'components', '', '.js', 'file' ) ) as $file ) {
 			$rel = ltrim( str_replace( '\\', '/', substr( (string) $file, strlen( $dir ) ) ), '/' );
 			if ( '' === $rel || in_array( $rel, self::CLASSIC_SCRIPTS, true ) ) {
 				continue;

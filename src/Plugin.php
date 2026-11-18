@@ -95,6 +95,7 @@ final class Plugin {
 	 * Boot the plugin (called on `plugins_loaded`).
 	 */
 	public function boot(): void {
+		Installer::register_hooks();
 		Installer::maybe_install();
 
 		$this->register_services();

@@ -66,13 +66,52 @@ final class RequestVars {
 
 	/**
 	 * The request URI (path + query). URL-sanitized rather than text-sanitized so
-	 * percent-encoding — often the interesting part of a logged attack — is preserved.
+	 * percent-encoding — often the interesting part of a logged attack — is preserved. WordPress's
+	 * own cron-spawn token (`doing_wp_cron=<timestamp>`) is removed ({@see RequestUri}), so it is
+	 * never stored in the audit log or the traffic log.
 	 */
 	public static function uri(): string {
 		if ( ! isset( $_SERVER['REQUEST_URI'] ) || ! is_scalar( $_SERVER['REQUEST_URI'] ) ) {
 			return '';
 		}
-		return esc_url_raw( wp_unslash( (string) $_SERVER['REQUEST_URI'] ) );
+		return RequestUri::strip_cron_token( esc_url_raw( wp_unslash( (string) $_SERVER['REQUEST_URI'] ) ) );
+	}
+
+	/**
+	 * The request URI exactly as sent (unslashed only): no URL sanitising, so nothing is removed.
+	 *
+	 * {@see uri()} runs esc_url_raw(), which deletes `%0a`, `%0d`, `{`, `}`, `"`, `<`, `>`, `\`, `^`
+	 * and the backtick. That is right for what is stored in a log, and wrong for deciding what a
+	 * request IS: `/?author=1&rest_route%0a=x` reads as `rest_route=x` once cleaned, while PHP and
+	 * WordPress see the parameter `rest_route<LF>` and route an ordinary page. Anything that decides
+	 * from the path (is this REST? is this a static file?) reads this.
+	 */
+	public static function raw_uri(): string {
+		if ( ! isset( $_SERVER['REQUEST_URI'] ) || ! is_scalar( $_SERVER['REQUEST_URI'] ) ) {
+			return '';
+		}
+		return wp_unslash( (string) $_SERVER['REQUEST_URI'] ); // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- a routing decision needs the bytes as sent; the value is never output or stored.
+	}
+
+	/**
+	 * The path of the request as sent, without the query string or fragment.
+	 */
+	public static function raw_path(): string {
+		$uri = self::raw_uri();
+		return substr( $uri, 0, strcspn( $uri, '?#' ) );
+	}
+
+	/**
+	 * The `rest_route` query parameter exactly as WordPress reads it: from `$_GET` (PHP's own
+	 * parsing of the query string, with its key rules), unslashed, '' when absent, not a string
+	 * or empty. `0` counts as empty, because core tests it with empty() (rest_api_loaded()).
+	 */
+	public static function rest_route(): string {
+		if ( ! isset( $_GET['rest_route'] ) || ! is_string( $_GET['rest_route'] ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- read-only routing test, same as core.
+			return '';
+		}
+		$route = wp_unslash( $_GET['rest_route'] ); // phpcs:ignore WordPress.Security.NonceVerification.Recommended,WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- compared, never output or stored.
+		return '0' === $route ? '' : $route;
 	}
 
 	/** Upper-cased HTTP method ('GET' when absent). */

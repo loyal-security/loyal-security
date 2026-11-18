@@ -26,8 +26,12 @@ class Notices {
 	public function register_hooks(): void {
 		add_action( 'admin_notices', array( $this, 'setup_notice' ) );
 		add_action( 'admin_notices', array( $this, 'autorollback_notice' ) );
+		add_action( 'admin_notices', array( $this, 'integrity_stalled_notice' ) );
+		add_action( 'admin_notices', array( $this, 'integrity_alert_lost_notice' ) );
+		add_action( 'admin_init', array( $this, 'maybe_dismiss_integrity_alert_lost' ) );
 		add_action( 'admin_notices', array( $this, 'waf_activation_notice' ) );
 		add_action( 'admin_notices', array( $this, 'waf_config_stale_notice' ) );
+		add_action( 'admin_notices', array( $this, 'waf_drift_notice' ) );
 		add_action( 'admin_notices', array( $this, 'proxy_misconfig_notice' ) );
 		add_action( 'admin_notices', array( $this, 'feed_stale_notice' ) );
 		add_action( 'admin_notices', array( $this, 'backup_budget_notice' ) );
@@ -278,6 +282,29 @@ class Notices {
 	}
 
 	/**
+	 * Say so when the pre-WordPress firewall copy that runs is not the one this plugin keeps writing, even after
+	 * several refreshes: the setting that loads it points somewhere else, or the host serves old compiled files.
+	 * Shown only after the plugin has given up (FirewallModule::maybe_resync_deployed_kernel()); hidden as soon as the copy that
+	 * runs matches again, and reset when the recorded stamp changes (a new release).
+	 */
+	public function waf_drift_notice(): void {
+		$track = get_option( \LoyalSecurity\Modules\Firewall\FirewallModule::DRIFT_OPTION, false );
+		if ( ! is_array( $track ) || empty( $track['gave_up'] ) || 'optimized' !== \LoyalSecurity\Setup\PrependInstaller::local_mode() || ! \LoyalSecurity\Setup\KernelFingerprint::loaded_copy_differs() ) {
+			return;
+		}
+		if ( ! \LoyalSecurity\Core\Capabilities::can_manage() ) {
+			return;
+		}
+		printf(
+			'<div class="notice notice-warning"><p><strong>%1$s</strong> %2$s</p><p><a href="%3$s" class="button button-secondary">%4$s</a></p></div>',
+			esc_html__( 'Loyal Security: the firewall copy that runs before WordPress is not the one this plugin keeps updating.', 'loyal-security' ),
+			esc_html__( 'It was refreshed several times and still reports different contents. The setting that loads it (auto_prepend_file) may point at another folder, or the server may keep serving old compiled files. Optimized Mode keeps protecting the site with the old copy until this is fixed. Open the Setup Wizard to redeploy Optimized Mode, or ask your host to restart PHP.', 'loyal-security' ),
+			esc_url( admin_url( 'admin.php?page=loyal-security#/wizard' ) ),
+			esc_html__( 'Open Setup Wizard', 'loyal-security' )
+		);
+	}
+
+	/**
 	 * Warn when Optimized Mode is selected but the prepend config on disk could not be updated
 	 * (the plugin directory is not writable by the web user). In that state a newly-approved
 	 * virtual patch or changed firewall setting is applied in the dashboard but never reaches
@@ -301,6 +328,64 @@ class Notices {
 			esc_url( admin_url( 'admin.php?page=loyal-security#/wizard' ) ),
 			esc_html__( 'Open Setup Wizard', 'loyal-security' )
 		);
+	}
+
+	/**
+	 * Notice for a file integrity check that stopped before finishing. It stays until a later check
+	 * completes, so a monitoring gap is never quiet.
+	 */
+	public function integrity_stalled_notice(): void {
+		if ( (int) get_option( \LoyalSecurity\Modules\Integrity\IntegrityModule::STALLED_OPTION, 0 ) <= 0 || ! \LoyalSecurity\Core\Capabilities::can_manage() ) {
+			return;
+		}
+		printf(
+			'<div class="notice notice-warning"><p><strong>%1$s</strong> %2$s <a href="%3$s" class="button button-secondary">%4$s</a></p></div>',
+			esc_html__( 'Loyal Security: the last file integrity check did not finish.', 'loyal-security' ),
+			esc_html__( 'It stopped before it had looked at everything, so some files have not been checked. This notice stays until a check completes.', 'loyal-security' ),
+			esc_url( admin_url( 'admin.php?page=loyal-security#/scanner' ) ),
+			esc_html__( 'Run the check again', 'loyal-security' )
+		);
+	}
+
+	/**
+	 * Notice for integrity findings whose alert could not be recorded after every attempt (the audit
+	 * log or a listener kept failing). The findings are still listed under Integrity; this stays on
+	 * every admin page until a later alert gets through or the admin dismisses it, so the failure is
+	 * never quiet. A completed integrity check does not clear it.
+	 */
+	public function integrity_alert_lost_notice(): void {
+		$raw = (string) get_option( \LoyalSecurity\Modules\Integrity\IntegrityModule::ALERT_LOST_OPTION, '' );
+		if ( '' === $raw || ! \LoyalSecurity\Core\Capabilities::can_manage() ) {
+			return;
+		}
+		$count   = max( 1, (int) explode( '|', $raw )[0] );
+		$dismiss = wp_nonce_url( add_query_arg( 'loyalsec_dismiss_integrity_alert', '1' ), 'loyalsec_dismiss_integrity_alert' );
+		printf(
+			'<div class="notice notice-error"><p><strong>%1$s</strong> %2$s <a href="%3$s" class="button button-secondary">%4$s</a> <a href="%5$s" class="button-link">%6$s</a></p></div>',
+			esc_html__( 'Loyal Security: an integrity alert could not be recorded.', 'loyal-security' ),
+			esc_html(
+				sprintf(
+					/* translators: %d: number of new integrity findings. */
+					_n( 'The alert for %d new integrity finding could not be recorded. The finding is still listed under Integrity.', 'The alert for %d new integrity findings could not be recorded. The findings are still listed under Integrity.', $count, 'loyal-security' ),
+					$count
+				)
+			),
+			esc_url( admin_url( 'admin.php?page=loyal-security#/scanner' ) ),
+			esc_html__( 'Review the findings', 'loyal-security' ),
+			esc_url( $dismiss ),
+			esc_html__( 'Dismiss', 'loyal-security' )
+		);
+	}
+
+	/**
+	 * Clear the "integrity alert could not be recorded" notice when the admin dismisses it.
+	 */
+	public function maybe_dismiss_integrity_alert_lost(): void {
+		if ( empty( $_GET['loyalsec_dismiss_integrity_alert'] ) || ! \LoyalSecurity\Core\Capabilities::can_manage() ) {
+			return;
+		}
+		check_admin_referer( 'loyalsec_dismiss_integrity_alert' );
+		delete_option( \LoyalSecurity\Modules\Integrity\IntegrityModule::ALERT_LOST_OPTION );
 	}
 
 	/**
@@ -365,7 +450,24 @@ class Notices {
 		}
 		$info  = \LoyalSecurity\Setup\PrependInstaller::activation_status();
 		$state = (string) ( $info['state'] ?? '' );
-		if ( 'failed' !== $state && 'unverified' !== $state ) {
+		if ( 'failed' !== $state && 'unverified' !== $state && 'rollback_failed' !== $state ) {
+			return;
+		}
+
+		// Optimized Mode had to be switched off but the setting that runs it could not be removed: the mode is NOT
+		// Standard, the firewall copy still runs, and the owner has to fix a file. No dismiss: it clears itself
+		// once the plugin manages to remove the setting (it keeps trying), or when it is removed by hand.
+		if ( 'rollback_failed' === $state ) {
+			printf(
+				'<div class="notice notice-error"><p><strong>%1$s</strong> %2$s</p><p><code>%3$s</code></p><p>%4$s <code>%5$s</code></p><p><a href="%6$s" class="button button-secondary">%7$s</a></p></div>',
+				esc_html__( 'Loyal Security: Optimized Mode could not be switched off.', 'loyal-security' ),
+				esc_html__( 'A check showed a problem with Optimized Mode, but the setting that runs the firewall before WordPress could not be removed automatically, so it is still in force. The plugin keeps trying. To fix it now, delete the “Loyal Security WAF” block from .htaccess, or the auto_prepend_file line from .user.ini, or make the file below writable.', 'loyal-security' ),
+				esc_html( (string) ( $info['reason'] ?? '' ) ),
+				esc_html__( 'File(s) that could not be changed:', 'loyal-security' ),
+				esc_html( implode( ', ', array_map( 'strval', (array) ( $info['files'] ?? array() ) ) ) ),
+				esc_url( admin_url( 'admin.php?page=loyal-security#/wizard' ) ),
+				esc_html__( 'Open Setup Wizard', 'loyal-security' )
+			);
 			return;
 		}
 
@@ -382,7 +484,7 @@ class Notices {
 			),
 			esc_html(
 				$failed
-					? __( 'Its self-test showed a problem, so the site was returned to Standard Mode automatically. Standard Mode still inspects every request once WordPress starts. You can try again from the Setup Wizard.', 'loyal-security' )
+					? __( 'A check showed a problem, so the site was returned to Standard Mode automatically. Standard Mode still inspects every request once WordPress starts. You can try again from the Setup Wizard.', 'loyal-security' )
 					: __( 'The site did not answer the self-test, often because the server was busy or does not allow requests to itself. Optimized Mode stays on, and Standard Mode inspects any request it misses. Open the Setup Wizard and click Verify to check again.', 'loyal-security' )
 			),
 			esc_html( (string) ( $info['reason'] ?? '' ) ),

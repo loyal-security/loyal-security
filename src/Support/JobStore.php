@@ -60,6 +60,9 @@ class JobStore {
 		if ( ! $job ) {
 			return;
 		}
+		if ( in_array( $job['status'] ?? '', array( 'done', 'error' ), true ) ) {
+			return; // A late progress report never brings a finished or failed job back to "running".
+		}
 		$job['pct']    = max( 0, min( 99, $pct ) );
 		$job['step']   = $step;
 		$job['status'] = 'running';

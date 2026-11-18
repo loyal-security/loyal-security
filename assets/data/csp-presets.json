@@ -16,8 +16,8 @@
 		"color": "#E37400",
 		"directives": {
 			"script-src": ["*.google-analytics.com", "*.googletagmanager.com", "*.google.com"],
-			"img-src": ["*.google-analytics.com", "*.googletagmanager.com"],
-			"connect-src": ["*.google-analytics.com", "*.analytics.google.com", "*.googletagmanager.com"]
+			"img-src": ["*.google-analytics.com", "*.googletagmanager.com", "www.google.com"],
+			"connect-src": ["*.google-analytics.com", "analytics.google.com", "*.analytics.google.com", "*.googletagmanager.com", "www.google.com"]
 		}
 	},
 	"google-fonts": {

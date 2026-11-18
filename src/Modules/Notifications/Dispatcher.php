@@ -75,6 +75,25 @@ class Dispatcher {
 
 		$severity = (int) ( $data['severity'] ?? EventCatalog::default_severity( $type ) );
 
+		// The audit row could not be written ($id is 0). The alert still goes out, because a broken
+		// audit table is no reason to lose a warning about the site, unless the code that logged
+		// the event retries it itself and so will alert once the row can be recorded.
+		if ( $id <= 0 ) {
+			/**
+			 * Filters whether an event whose audit row could not be written is still notified.
+			 *
+			 * @since 1.6.0
+			 *
+			 * @param bool                 $notify   Default true.
+			 * @param string               $type     Event type.
+			 * @param array<string, mixed> $data     Event row as it would have been stored.
+			 * @param int                  $severity Severity.
+			 */
+			if ( ! apply_filters( 'loyalsec_notify_unrecorded_event', true, $type, $data, $severity ) ) {
+				return;
+			}
+		}
+
 		// A muted event type is suppressed on every channel. It stays in the audit log; we
 		// simply do not alert on it and do not clutter the notification history.
 		if ( $this->is_muted( $type ) ) {
@@ -273,7 +292,9 @@ class Dispatcher {
 
 		$time = esc_html( (string) ( $data['created_at'] ?? gmdate( 'Y-m-d H:i:s' ) ) );
 		$ip   = esc_html( (string) ( $data['ip'] ?? 'N/A' ) );
-		$uri  = esc_html( (string) ( $data['request_uri'] ?? '' ) );
+		// The cron spawn token is dropped and a wp-cron request is named for what it is (rows
+		// stored by an older release still carry the token).
+		$uri = \LoyalSecurity\Support\RequestUri::display( (string) ( $data['request_uri'] ?? '' ) );
 
 		/* --- "What to do" list --- */
 		$fix_html = '';
@@ -290,7 +311,11 @@ class Dispatcher {
 			$rows .= $this->detail_row( __( 'IP address', 'loyal-security' ), $data['ip'], true );
 		}
 		if ( '' !== $uri ) {
-			$rows .= $this->detail_row( __( 'Request URL', 'loyal-security' ), $data['request_uri'], false );
+			$rows .= $this->detail_row( __( 'Request URL', 'loyal-security' ), $uri, false );
+		} elseif ( function_exists( 'wp_doing_cron' ) && wp_doing_cron() && false === strpos( (string) ( $data['context'] ?? '' ), '"via":"summary"' ) ) {
+			// Logged from a cron run that has no URL (system cron through the CLI): say so, so the
+			// alert does not read as a mystery. Alerts are sent in the request that logged the event.
+			$rows .= $this->detail_row( __( 'Triggered by', 'loyal-security' ), \LoyalSecurity\Support\RequestUri::cron_label(), false );
 		}
 		$striped = true;
 		foreach ( (array) $guide['facts'] as $fact ) {

@@ -18,7 +18,8 @@ defined( 'ABSPATH' ) || exit;
  * - anything but GET/HEAD (form posts, checkouts, webhooks);
  * - AJAX and REST calls (admin-ajax.php, `?wc-ajax=`, `/wp-json/`, `?rest_route=`): a single
  *   page view fires several, each with its own query string;
- * - WP-Cron spawns.
+ * - WP-Cron spawns;
+ * - dashboard page views carrying a `wordpress_logged_in_` cookie (see RequestContext::is_dashboard_session()).
  *
  * Tracking parameters (utm_*, gclid, fbclid, ...) are dropped before comparing, so one visitor
  * following several campaign links is not counted as browsing filters.
@@ -42,15 +43,22 @@ class QueryCardinality {
 		if ( 'GET' !== $method && 'HEAD' !== $method ) {
 			return '';
 		}
-		$path = strtolower( $req->path );
-		if ( '' !== $rest_prefix && false !== strpos( $path, strtolower( $rest_prefix ) ) ) {
+		// REST, AJAX and cron are recognised in every spelling the server resolves (see RequestContext),
+		// and a request is only exempt for a `rest_route` / `wc-ajax` that core and WooCommerce would
+		// act on: a non-empty string. An empty or array value is an ordinary page view, so it cannot
+		// be used to hide a filter walk.
+		if ( $req->is_rest_request( $rest_prefix ) ) {
 			return '';
 		}
-		if ( '/admin-ajax.php' === substr( $path, -15 ) || '/wp-cron.php' === substr( $path, -12 ) ) {
+		if ( $req->path_ends_with( '/admin-ajax.php' ) || $req->path_ends_with( '/wp-cron.php' ) ) {
+			return '';
+		}
+		// A signed-in person in the dashboard is never counted (shared office or carrier addresses).
+		if ( $req->is_dashboard_session() ) {
 			return '';
 		}
 		$get = $req->get;
-		if ( isset( $get['wc-ajax'] ) || isset( $get['rest_route'] ) ) {
+		if ( isset( $get['wc-ajax'] ) && is_string( $get['wc-ajax'] ) && '' !== $get['wc-ajax'] && '0' !== $get['wc-ajax'] ) {
 			return '';
 		}
 		foreach ( array_keys( $get ) as $name ) {
@@ -63,7 +71,8 @@ class QueryCardinality {
 			return '';
 		}
 		self::ksort_deep( $get );
-		return $path . '?' . http_build_query( $get );
+		// Grouped by the canonical path: `/shop/`, `/%73hop/` and `//shop/` are one page as the server resolves it.
+		return strtolower( $req->canonical_path() ) . '?' . http_build_query( $get );
 	}
 
 	/**

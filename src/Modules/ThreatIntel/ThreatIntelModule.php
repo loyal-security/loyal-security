@@ -33,11 +33,46 @@ class ThreatIntelModule extends AbstractModule {
 
 	public function default_settings(): array {
 		return array(
-			'enabled'     => true,
-			'license_key' => '',
-			'auto_sync'   => true,
-			'channel'     => 'free', // Derived; rendered read-only in the Settings UI.
+			'enabled'          => true,
+			'license_key'      => '',
+			'auto_sync'        => true,
+			// Show the red vulnerability warnings on the Plugins screen, and on the network Themes screen of a
+			// multisite (KAN-182). On by default, so a site that updates keeps today's behaviour. Turning it off
+			// hides only those inline warnings: the Threat Intel screen and the scanner still list the findings.
+			'show_row_notices' => true,
+			'channel'          => 'free', // Derived; rendered read-only in the Settings UI.
 		);
+	}
+
+	/**
+	 * Whether the inline vulnerability warnings on the Plugins screen (and the network Themes screen) are
+	 * shown: the module must be enabled (a disabled module must not add anything to other admin screens)
+	 * and the `show_row_notices` setting on. Filterable for mu-plugins and agencies.
+	 */
+	public function row_notices_enabled(): bool {
+		$show = $this->is_enabled() && (bool) $this->setting( 'show_row_notices', true );
+
+		/**
+		 * Filters whether the vulnerability warnings are shown on the Plugins screen (and the network Themes
+		 * screen). Decided on `admin_init` at priority 10, so add the filter before then.
+		 *
+		 * @param bool $show True to show them.
+		 */
+		return (bool) apply_filters( 'loyalsec_show_vuln_row_notices', $show );
+	}
+
+	/**
+	 * Attach the Plugins screen (and network Themes screen) warnings. Runs on `admin_init`, not while the plugin loads, so a
+	 * filter added by any plugin or mu-plugin is already in place when it is decided.
+	 */
+	public function register_row_notice_hooks(): void {
+		if ( ! $this->row_notices_enabled() ) {
+			return;
+		}
+		add_action( 'admin_enqueue_scripts', array( $this, 'enqueue_row_style' ) );
+		add_filter( 'plugin_row_meta', array( $this, 'plugin_row_vuln_notice' ), 10, 4 );
+		add_action( 'after_plugin_row', array( $this, 'after_plugin_row_warning' ), 10, 3 );
+		add_filter( 'theme_row_meta', array( $this, 'theme_row_vuln_notice' ), 10, 4 );
 	}
 
 	public function register_hooks(): void {
@@ -49,12 +84,10 @@ class ThreatIntelModule extends AbstractModule {
 		// Invalidate cached vulnerability results after CVE updates, including cron syncs.
 		add_action( 'loyalsec_feed_updated', array( $this, 'flush_vuln_cache' ) );
 
-		// Surface known vulnerabilities inline on the Plugins / Themes / Updates screens.
+		// Surface known vulnerabilities inline on the Plugins screen (and the network Themes screen), unless the
+		// owner turned that off (or the module is disabled): decided on admin_init, see above.
 		if ( is_admin() ) {
-			add_action( 'admin_enqueue_scripts', array( $this, 'enqueue_row_style' ) );
-			add_filter( 'plugin_row_meta', array( $this, 'plugin_row_vuln_notice' ), 10, 4 );
-			add_action( 'after_plugin_row', array( $this, 'after_plugin_row_warning' ), 10, 3 );
-			add_filter( 'theme_row_meta', array( $this, 'theme_row_vuln_notice' ), 10, 4 );
+			add_action( 'admin_init', array( $this, 'register_row_notice_hooks' ) );
 		}
 	}
 

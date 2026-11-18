@@ -17,6 +17,7 @@
  */
 import { h, useState, useEffect } from '../el.js';
 import { __ } from '../i18n.js';
+import { api } from '../api.js';
 
 // Whether the Pro plugin is active, shared by every teaser on the page. Only the wording of the
 // teasers depends on it.
@@ -41,18 +42,10 @@ export function fetchTier() {
 		return _inflightPromise;
 	}
 
-	const cfg = window.LoyalSecurity || { root: '', nonce: '' };
-	let url = cfg.root.replace( /\/$/, '' ) + '/status/license';
-	// Plain permalinks put the route in `?rest_route=`, so test the whole URL for a query string.
-	url += ( url.includes( '?' ) ? '&' : '?' ) + '_locale=user';
-
-	_inflightPromise = fetch( url, {
-		credentials: 'same-origin',
-		headers: { 'X-WP-Nonce': cfg.nonce, Accept: 'application/json' },
-	} )
-		.then( ( r ) => r.json() )
-		.then( ( body ) => {
-			_tier = ( body && body.data && body.data.tier ) || 'free';
+	// Through the shared client, so this read is paced and shared with the other reads of the screen.
+	_inflightPromise = api.get( '/status/license' )
+		.then( ( data ) => {
+			_tier = ( data && data.tier ) || 'free';
 			_fetchedAt = Date.now();
 			_inflightPromise = null;
 			return _tier;

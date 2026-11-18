@@ -18,12 +18,15 @@ defined( 'ABSPATH' ) || exit;
  * Standard Mode (BotBlocker/BotVerifier) and the Optimized-Mode prepend (baked into
  * `waf-config.php`).
  *
- * Rule shape: `{id, signature, type: 'verified'|'blocked', trusted_suffix, note, enabled,
- * source: 'custom'|'sentinel'}`. `signature` is matched the same way as the builtin list — a
- * lowercase UA substring. `trusted_suffix` is optional and only meaningful for `type: verified`:
- * without it, a custom "verified" entry is UA-substring-match-only (never gets the generous rate
- * tier, since nothing confirms the claim) — see BotBlocker's merged-rules consumer for exactly
- * how that distinction is enforced.
+ * Rule shape: `{id, signature, type: 'verified'|'blocked', trusted_suffixes, trusted_ranges,
+ * trusted_suffix, note, enabled, source: 'custom'|'sentinel'}`. `signature` is matched the same way as
+ * the builtin list — a lowercase UA substring. The trust fields are optional and only meaningful for
+ * `type: verified`: `trusted_suffixes` (list of DNS suffixes, checked by forward-confirmed reverse DNS in
+ * the background) and `trusted_ranges` (list of CIDR text, checked instantly, KAN-153). Without either, a
+ * custom "verified" entry is UA-substring-match-only (never gets the generous rate tier, since nothing
+ * confirms the claim) — see BotBlocker's merged-rules consumer for exactly how that distinction is
+ * enforced. `trusted_suffix` is the older single text field: still written (the suffixes joined by ", ") and
+ * still read when a stored rule has no `trusted_suffixes`, so rules saved by earlier versions keep working.
  */
 class CustomBotRules {
 
@@ -57,6 +60,55 @@ class CustomBotRules {
 	 */
 	public function active(): array {
 		return array_values( array_filter( $this->all(), static fn( $r ) => ! empty( $r['enabled'] ) ) );
+	}
+
+	/**
+	 * The key a custom rule's reverse-DNS verdict is stored and read under: always `custom:<signature>`, even when the
+	 * signature equals a built-in bot's token (KAN-145). Optimized Mode's firewall copy reads exactly this key for an
+	 * owner's own rule, so both modes agree; a built-in bot keeps {@see BotSignatures::verdict_group()}. A verdict
+	 * made for a rule's own suffixes therefore never doubles as the built-in bot's proof, nor the other way round.
+	 *
+	 * @param string $signature The rule's signature.
+	 */
+	public static function verdict_group( string $signature ): string {
+		return 'custom:' . strtolower( $signature );
+	}
+
+	/**
+	 * The DNS suffixes a rule trusts: its `trusted_suffixes` list, or — for a rule stored before the list
+	 * existed — the single `trusted_suffix` text (split on commas and white space, lower-cased). Not validated
+	 * here: validation happens when a rule is saved ({@see BotTrust}); this only reads what is stored.
+	 *
+	 * @param array<string, mixed> $rule A stored rule.
+	 * @return array<int, string>
+	 */
+	public static function suffixes_of( array $rule ): array {
+		$raw = isset( $rule['trusted_suffixes'] ) && is_array( $rule['trusted_suffixes'] )
+			? $rule['trusted_suffixes']
+			: preg_split( '/[\s,;]+/', (string) ( $rule['trusted_suffix'] ?? '' ), -1, PREG_SPLIT_NO_EMPTY );
+		$out = array();
+		foreach ( (array) $raw as $suffix ) {
+			if ( is_scalar( $suffix ) && '' !== ( $suffix = strtolower( trim( (string) $suffix ) ) ) ) {
+				$out[ $suffix ] = true;
+			}
+		}
+		return array_keys( $out );
+	}
+
+	/**
+	 * The IP ranges (CIDR text) a rule trusts, as stored. Never read from the legacy suffix text.
+	 *
+	 * @param array<string, mixed> $rule A stored rule.
+	 * @return array<int, string>
+	 */
+	public static function ranges_of( array $rule ): array {
+		$out = array();
+		foreach ( isset( $rule['trusted_ranges'] ) && is_array( $rule['trusted_ranges'] ) ? $rule['trusted_ranges'] : array() as $range ) {
+			if ( is_string( $range ) && '' !== trim( $range ) ) {
+				$out[ trim( $range ) ] = true;
+			}
+		}
+		return array_keys( $out );
 	}
 
 	/**

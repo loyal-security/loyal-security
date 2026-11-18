@@ -324,6 +324,8 @@ class StatusController extends AbstractController {
 			$row['context']        = isset( $row['context'] ) ? json_decode( (string) $row['context'], true ) : null;
 			$row['severity']       = (int) $row['severity'];
 			$row['severity_label'] = EventCatalog::severity_label( $row['severity'] );
+			$row['request_uri']    = \LoyalSecurity\Support\RequestUri::strip_cron_token( (string) ( $row['request_uri'] ?? '' ) );
+			$row['request_label']  = \LoyalSecurity\Support\RequestUri::label( $row['request_uri'] );
 		}
 		unset( $row );
 

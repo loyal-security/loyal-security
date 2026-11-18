@@ -10,10 +10,13 @@ namespace LoyalSecurity\Rest\Controllers;
 defined( 'ABSPATH' ) || exit;
 
 use LoyalSecurity\Rest\AbstractController;
+use LoyalSecurity\Modules\Firewall\BanStore;
 use LoyalSecurity\Modules\Traffic\TrafficBuffer;
 use LoyalSecurity\Modules\Traffic\TrafficModule;
 use LoyalSecurity\Modules\Traffic\UserAgentParser;
 use LoyalSecurity\Plugin;
+use LoyalSecurity\Support\Ip;
+use WP_Error;
 use WP_REST_Request;
 
 /**
@@ -122,6 +125,31 @@ class TrafficController extends AbstractController {
 	}
 
 	/**
+	 * The most requested URLs from rows of `request_uri, cnt` (the most frequent raw values of the
+	 * window). Rows stored before the cron token was dropped at the source differ only by it, so
+	 * each URL is cleaned the same way the log is ({@see \LoyalSecurity\Support\RequestUri}) and
+	 * the counts of URLs that are now equal are added up. Only a real token is removed: another
+	 * value of `doing_wp_cron`, or the text inside another argument, keeps its URL as it was.
+	 *
+	 * @param array<int, array<string, mixed>> $rows  Rows with request_uri and cnt.
+	 * @param int                              $limit How many to return.
+	 * @return array<int, array{uri:string,count:int}>
+	 */
+	public static function merge_top_uris( array $rows, int $limit ): array {
+		$merged = array();
+		foreach ( $rows as $r ) {
+			$clean            = \LoyalSecurity\Support\RequestUri::strip_cron_token( (string) ( $r['request_uri'] ?? '' ) );
+			$merged[ $clean ] = ( $merged[ $clean ] ?? 0 ) + (int) ( $r['cnt'] ?? 0 );
+		}
+		arsort( $merged );
+		$out = array();
+		foreach ( array_slice( $merged, 0, max( 0, $limit ), true ) as $uri => $count ) {
+			$out[] = array( 'uri' => (string) $uri, 'count' => (int) $count );
+		}
+		return $out;
+	}
+
+	/**
 	 * Traffic summary stats.
 	 *   Aggregates from the all-traffic buffer while "Capture All" is on; otherwise falls back to
 	 *   the events table.
@@ -140,41 +168,67 @@ class TrafficController extends AbstractController {
 	}
 
 
-	/** Block an IP at the firewall (permanent ban). */
+	/**
+	 * Block an IP at the firewall (permanent ban). Goes through the one ban store, so the firewall's ban
+	 * file, the web-server block and the ban hooks all see it exactly like a ban added on the Firewall screen.
+	 */
 	public function block_ip( WP_REST_Request $request ) {
-		$ip = sanitize_text_field( (string) ( $request->get_param( 'ip' ) ?: '' ) );
-		if ( ! $ip ) {
+		$ip = Ip::canonical( sanitize_text_field( (string) ( $request->get_param( 'ip' ) ?: '' ) ) );
+		if ( '' === $ip ) {
 			return $this->fail( 'missing_ip', __( 'IP address is required.', 'loyal-security' ), 400 );
 		}
+		if ( ! Ip::is_valid( $ip ) ) {
+			return $this->fail( 'loyalsec_bad_ip', __( 'That is not a valid IP address.', 'loyal-security' ), 400 );
+		}
 
-		global $wpdb;
-		$now = current_time( 'mysql', true );
-		$wpdb->replace( // phpcs:ignore WordPress.DB
-			$wpdb->prefix . 'loyalsec_bans',
-			array(
-				'ip'         => $ip,
-				'reason'     => sanitize_text_field( (string) ( $request->get_param( 'reason' ) ?: __( 'Blocked from Live Traffic monitor', 'loyal-security' ) ) ),
-				'type'       => 'permanent',
-				'source'     => 'manual',
-				'hits'       => 0,
-				'created_at' => $now,
-				'expires_at' => null,
-			),
-			array( '%s', '%s', '%s', '%s', '%d', '%s', null )
-		);
+		$reason = sanitize_text_field( (string) ( $request->get_param( 'reason' ) ?: __( 'Blocked from Live Traffic monitor', 'loyal-security' ) ) );
+		if ( ! ( new BanStore() )->add( $ip, $reason, 'permanent', null, 'manual' ) ) {
+			return $this->fail( 'loyalsec_ban_failed', __( 'This address cannot be blocked: it belongs to a proxy in front of your site.', 'loyal-security' ), 400 );
+		}
 
 		return $this->ok( array( 'blocked' => $ip ) );
 	}
 
-	/** Remove an IP ban. */
+	/** Remove an IP ban (database, firewall file, web-server block and hooks, through the ban store). */
 	public function unblock_ip( WP_REST_Request $request ) {
-		$ip = sanitize_text_field( (string) ( $request->get_param( 'ip' ) ?: '' ) );
-		if ( ! $ip ) {
+		$ip = Ip::canonical( sanitize_text_field( (string) ( $request->get_param( 'ip' ) ?: '' ) ) );
+		if ( '' === $ip ) {
 			return $this->fail( 'missing_ip', __( 'IP address is required.', 'loyal-security' ), 400 );
 		}
+		if ( ! Ip::is_valid( $ip ) ) {
+			return $this->fail( 'loyalsec_bad_ip', __( 'That is not a valid IP address.', 'loyal-security' ), 400 );
+		}
 
-		global $wpdb;
-		$wpdb->delete( $wpdb->prefix . 'loyalsec_bans', array( 'ip' => $ip ), array( '%s' ) ); // phpcs:ignore WordPress.DB
+		// Only the address's own ban can be lifted here. An address inside a banned range stays banned by the
+		// range, so say so instead of reporting it unblocked (KAN-168).
+		$result = ( new BanStore() )->lift_address( $ip );
+		if ( '' !== $result['covered_by'] ) {
+			$message = sprintf(
+				/* translators: 1: IP address, 2: banned IP range, such as 203.0.113.0/24. */
+				__( '%1$s is still blocked because it is inside the banned range %2$s. Remove that range from the ban lists in the Firewall section to unblock it.', 'loyal-security' ),
+				$ip,
+				$result['covered_by']
+			);
+			if ( ! $result['removed'] ) {
+				return new WP_Error(
+					'loyalsec_covered_by_range',
+					$message,
+					array(
+						'status'     => 409,
+						'covered_by' => $result['covered_by'],
+					)
+				);
+			}
+			return $this->ok(
+				array(
+					'unblocked'     => '',
+					'removed'       => $ip,
+					'still_blocked' => true,
+					'covered_by'    => $result['covered_by'],
+					'message'       => $message,
+				)
+			);
+		}
 
 		return $this->ok( array( 'unblocked' => $ip ) );
 	}
@@ -228,15 +282,12 @@ class TrafficController extends AbstractController {
 
 		$top_uri_rows = $wpdb->get_results( // phpcs:ignore PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- table name built from $wpdb->prefix, not user input.
 			$wpdb->prepare(
-				"SELECT request_uri, COUNT(*) AS cnt FROM %i WHERE created_at >= %s AND request_uri != '' GROUP BY request_uri ORDER BY cnt DESC LIMIT 10", $table,
+				"SELECT request_uri, COUNT(*) AS cnt FROM %i WHERE created_at >= %s AND request_uri != '' GROUP BY request_uri ORDER BY cnt DESC LIMIT 500", $table,
 				$since_dt
 			),
 			ARRAY_A
 		);
-		$top_uris = is_array( $top_uri_rows ) ? array_map(
-			static fn( $r ) => array( 'uri' => $r['request_uri'], 'count' => (int) $r['cnt'] ),
-			$top_uri_rows
-		) : array();
+		$top_uris = self::merge_top_uris( is_array( $top_uri_rows ) ? $top_uri_rows : array(), 10 );
 
 		$type_rows = $wpdb->get_results( // phpcs:ignore PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- table name built from $wpdb->prefix, not user input.
 			$wpdb->prepare(

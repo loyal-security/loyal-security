@@ -54,7 +54,13 @@ class TwoFactor {
 	 * secret is reused so a QR code the user already scanned stays valid. A new secret is
 	 * generated only when there is no pending row, or the stored secret is unreadable.
 	 *
-	 * @return array<string, mixed>
+	 * Two-factor that is already ENABLED is never touched: this returns an `error` payload
+	 * (`loyalsec_2fa_already_active`) and {@see disable()} stays the only way to turn it off.
+	 * The write itself is conditional (`enabled = 0`, or an INSERT IGNORE), so a request that
+	 * enables the account between the read and the write is not overwritten either
+	 * (`loyalsec_2fa_busy`).
+	 *
+	 * @return array<string, mixed> The enrollment payload, or array( 'error' => code, 'message' => text ).
 	 */
 	public function begin_enroll( int $user_id ): array {
 		global $wpdb;
@@ -62,9 +68,16 @@ class TwoFactor {
 		$label  = $user ? $user->user_email ?: $user->user_login : 'user';
 		$issuer = wp_specialchars_decode( get_bloginfo( 'name' ), ENT_QUOTES ) ?: 'WordPress';
 
+		$existing = $this->row( $user_id );
+		if ( $existing && 1 === (int) $existing['enabled'] ) {
+			return array(
+				'error'   => 'loyalsec_2fa_already_active',
+				'message' => __( 'Two-factor is already active. Disable it before starting a new enrollment.', 'loyal-security' ),
+			);
+		}
+
 		// Resume pending enrollment: reuse the existing secret so a QR the user already
 		// scanned stays valid. Fall through only when the secret is unreadable.
-		$existing = $this->row( $user_id );
 		if ( $existing && (int) $existing['enabled'] === 0 ) {
 			$secret = Crypto::decrypt( (string) $existing['secret'], '2fa' );
 			if ( '' !== $secret ) {
@@ -74,17 +87,36 @@ class TwoFactor {
 
 		$secret = $this->totp->generate_secret();
 
-		$wpdb->replace( // phpcs:ignore WordPress.DB
-			$this->table(),
-			array(
-				'user_id'      => $user_id,
-				'secret'       => Crypto::encrypt( $secret, '2fa' ),
-				'backup_codes' => null,
-				'enabled'      => 0,
-				'confirmed_at' => null,
-				'last_used'    => 0,
-			)
-		);
+		// A new secret replaces an unreadable pending one, so devices trusted under the
+		// previous secret stop being trusted.
+		$this->revoke_trusted_devices( $user_id );
+
+		$encrypted = Crypto::encrypt( $secret, '2fa' );
+		if ( $existing ) {
+			// Only a row that is still pending is replaced.
+			$written = 1 === (int) $wpdb->update( // phpcs:ignore WordPress.DB
+				$this->table(),
+				array(
+					'secret'       => $encrypted,
+					'backup_codes' => null,
+					'confirmed_at' => null,
+					'last_used'    => 0,
+				),
+				array( 'user_id' => $user_id, 'enabled' => 0 )
+			);
+		} else {
+			// Only creates the row when none exists yet.
+			$written = 1 === (int) $wpdb->query( // phpcs:ignore WordPress.DB
+				$wpdb->prepare( 'INSERT IGNORE INTO %i ( user_id, secret, backup_codes, enabled, confirmed_at, last_used ) VALUES ( %d, %s, NULL, 0, NULL, 0 )', $this->table(), $user_id, $encrypted )
+			);
+		}
+		if ( ! $written ) {
+			// Another request enrolled or enabled this account in the meantime: never overwrite it.
+			return array(
+				'error'   => 'loyalsec_2fa_busy',
+				'message' => __( 'Two-factor enrollment changed while it was starting. Reload the page and try again.', 'loyal-security' ),
+			);
+		}
 
 		return $this->qr->payload( $secret, (string) $label, (string) $issuer );
 	}
@@ -122,6 +154,9 @@ class TwoFactor {
 			return array( 'ok' => false, 'message' => __( 'Could not save enrollment. Please try again.', 'loyal-security' ) );
 		}
 
+		// A fresh enrolment starts with no trusted devices.
+		$this->revoke_trusted_devices( $user_id );
+
 		return array( 'ok' => true, 'backup_codes' => $codes );
 	}
 
@@ -144,6 +179,9 @@ class TwoFactor {
 
 	public function disable( int $user_id ): void {
 		global $wpdb;
+		// Every path that turns 2FA off (own settings, admin/CLI reset) ends up here: a device
+		// trusted under the old setup must be asked for the second factor again.
+		$this->revoke_trusted_devices( $user_id );
 		$wpdb->delete( $this->table(), array( 'user_id' => $user_id ) ); // phpcs:ignore WordPress.DB
 	}
 
@@ -176,6 +214,13 @@ class TwoFactor {
 	}
 
 	/* ------------------------------ internals ------------------------------ */
+
+	/**
+	 * Invalidate every "remember this device" token for the user.
+	 */
+	private function revoke_trusted_devices( int $user_id ): void {
+		( new TrustedDevice() )->revoke_all_for_user( $user_id );
+	}
 
 	/**
 	 * @return string[]

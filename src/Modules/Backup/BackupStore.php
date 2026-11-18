@@ -116,7 +116,7 @@ class BackupStore {
 			return array();
 		}
 		$out = array();
-		foreach ( (array) glob( $root . '/*', GLOB_ONLYDIR ) as $dir ) {
+		foreach ( \LoyalSecurity\Support\Filesystem::children( $root, '', '', 'dir' ) as $dir ) {
 			$id       = basename( $dir );
 			$manifest = $this->manifest( $id );
 			if ( $manifest ) {

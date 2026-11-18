@@ -106,12 +106,21 @@ class RedirectGuard {
 	 * @param string $dest_host Destination host.
 	 */
 	private function destination_from_request( string $dest_host ): bool {
-		$query = (string) wp_parse_url( \LoyalSecurity\Support\RequestVars::uri(), PHP_URL_QUERY );
+		// The query as sent (a cleaned copy would delete what an attacker adds), decoded once and
+		// twice, then cleaned the way wp_sanitize_redirect() cleans a Location: `?u=//ev%0ail.com`
+		// redirects to evil.com, and the decoded text alone does not contain that host.
+		$query = (string) wp_parse_url( \LoyalSecurity\Support\RequestVars::raw_uri(), PHP_URL_QUERY );
 		if ( '' === $query ) {
 			return false;
 		}
-		// Decode twice: a destination is often encoded once more inside another parameter.
-		$query = strtolower( rawurldecode( rawurldecode( $query ) ) );
-		return false !== strpos( $query, strtolower( $dest_host ) );
+		$needle = strtolower( $dest_host );
+		$once   = rawurldecode( $query );
+		foreach ( array( $once, rawurldecode( $once ) ) as $decoded ) {
+			$decoded = strtolower( (string) preg_replace( '/[^a-z0-9\-~+_.?#=!&;,\/:%@$|*\'()\[\]\x80-\xff]/i', '', $decoded ) );
+			if ( false !== strpos( $decoded, $needle ) ) {
+				return true;
+			}
+		}
+		return false;
 	}
 }

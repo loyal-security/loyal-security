@@ -11,6 +11,9 @@ defined( 'ABSPATH' ) || exit;
 
 use LoyalSecurity\Rest\AbstractController;
 use LoyalSecurity\Modules\Firewall\BanStore;
+use LoyalSecurity\Modules\Firewall\BotBlocker;
+use LoyalSecurity\Modules\Firewall\BotRangeBrowser;
+use LoyalSecurity\Modules\Firewall\BotTrust;
 use LoyalSecurity\Modules\Firewall\CompetitorImporter;
 use LoyalSecurity\Modules\Firewall\CustomBotRules;
 use LoyalSecurity\Modules\Firewall\CustomVirtualPatches;
@@ -23,6 +26,7 @@ use LoyalSecurity\Modules\Audit\EventCatalog;
 use LoyalSecurity\Modules\Scanner\ScannerModule;
 use LoyalSecurity\Plugin;
 use LoyalSecurity\Support\Ip;
+use WP_Error;
 use WP_REST_Request;
 
 /**
@@ -56,6 +60,28 @@ class FirewallController extends AbstractController {
 			array(
 				'methods'             => 'POST',
 				'callback'            => array( $this, 'remove_ban' ),
+				'permission_callback' => array( $this, 'permission_check' ),
+			)
+		);
+
+		// Reputation-feed bans (KAN-156): "Allow" lifts a feed ban and keeps it off for good (the next
+		// feed refresh would otherwise ban it again); the second route takes an entry off that list.
+		register_rest_route(
+			$ns,
+			'/firewall/bans/allow',
+			array(
+				'methods'             => 'POST',
+				'callback'            => array( $this, 'allow_feed_ban' ),
+				'permission_callback' => array( $this, 'permission_check' ),
+			)
+		);
+
+		register_rest_route(
+			$ns,
+			'/firewall/bans/allow/delete',
+			array(
+				'methods'             => 'POST',
+				'callback'            => array( $this, 'disallow_feed_ban' ),
 				'permission_callback' => array( $this, 'permission_check' ),
 			)
 		);
@@ -177,6 +203,17 @@ class FirewallController extends AbstractController {
 			)
 		);
 
+		// The published IP ranges a built-in bot is verified against, one filtered page at a time (KAN-152).
+		register_rest_route(
+			$ns,
+			'/firewall/bot-ranges',
+			array(
+				'methods'             => 'GET',
+				'callback'            => array( $this, 'bot_ranges' ),
+				'permission_callback' => array( $this, 'permission_check' ),
+			)
+		);
+
 		register_rest_route(
 			$ns,
 			'/firewall/import/detect',
@@ -292,16 +329,61 @@ class FirewallController extends AbstractController {
 		return $this->container->make( 'settings' );
 	}
 
+	/**
+	 * The dashboard's ban lists. `source_group` picks the list: `site` (default: the bans this site
+	 * made itself), `feed` (the IP reputation feed's) or `all`. `search` matches an address (or part
+	 * of one, or a range holding it), the reason, the source or the type; `order` (asc|desc) sorts by
+	 * ban date (default: newest first; `orderby` is accepted for callers that send it, and only `created_at`
+	 * is offered); `per_page` (1-200) and `offset` page. Always answers with the
+	 * counts of both lists so the feed button can show its number without a second request.
+	 */
 	public function list_bans( WP_REST_Request $request ) {
-		$store  = new BanStore();
-		$limit  = max( 1, min( 200, (int) $request->get_param( 'per_page' ) ?: 50 ) );
-		$offset = max( 0, (int) $request->get_param( 'offset' ) );
-		return $this->ok(
+		$store = new BanStore();
+		$group = (string) $request->get_param( 'source_group' );
+		$page  = $store->query(
 			array(
-				'items' => $store->list( $limit, $offset ),
-				'total' => $store->count(),
+				'group'   => '' === $group ? BanStore::GROUP_SITE : sanitize_key( $group ),
+				'search'  => sanitize_text_field( (string) $request->get_param( 'search' ) ),
+				'orderby' => sanitize_key( (string) $request->get_param( 'orderby' ) ),
+				'order'   => sanitize_key( (string) $request->get_param( 'order' ) ),
+				'limit'   => (int) $request->get_param( 'per_page' ) ?: 50,
+				'offset'  => (int) $request->get_param( 'offset' ),
 			)
 		);
+		$counts            = $store->group_counts();
+		$counts['allowed'] = count( BanStore::feed_exceptions() ); // The allowed list is managed from the feed popup, which must stay reachable while it holds entries.
+		$response          = array(
+			'items'  => $page['items'],
+			'total'  => $page['total'],
+			'counts' => $counts,
+			'now'    => time(),
+		);
+		if ( 'feed' === $group ) {
+			// The entries the owner allowed, so they can be taken off again.
+			$response['exceptions'] = BanStore::feed_exceptions();
+		}
+		return $this->ok( $response );
+	}
+
+	/** Lift a feed ban and keep it off the feed's bans. */
+	public function allow_feed_ban( WP_REST_Request $request ) {
+		$ip = Ip::canonical_cidr( trim( (string) $request->get_param( 'ip' ) ) );
+		$store = new BanStore();
+		if ( $store->is_feed_ban( $ip ) && BanStore::feed_exceptions_full( $ip ) ) {
+			return $this->fail( 'loyalsec_allowed_list_full', sprintf( /* translators: %d: most entries the allowed list holds. */ __( 'The allowed list is full (%d). Remove one first.', 'loyal-security' ), BanStore::MAX_FEED_EXCEPTIONS ), 409 );
+		}
+		if ( ! $store->allow_feed_entry( $ip ) ) {
+			return $this->fail( 'loyalsec_not_feed_ban', __( 'That address is not one of the IP reputation feed bans.', 'loyal-security' ), 404 );
+		}
+		$this->logger()->log( EventCatalog::WAF_BAN_REMOVED, array( 'ip' => $ip, 'allowed' => true ) );
+		return $this->ok( array( 'allowed' => $ip ) );
+	}
+
+	/** Take an address off the allowed list (the next feed refresh bans it again if it is still listed). */
+	public function disallow_feed_ban( WP_REST_Request $request ) {
+		$ip = Ip::canonical_cidr( trim( (string) $request->get_param( 'ip' ) ) );
+		BanStore::disallow_feed_entry( $ip );
+		return $this->ok( array( 'exceptions' => BanStore::feed_exceptions() ) );
 	}
 
 	public function add_ban( WP_REST_Request $request ) {
@@ -384,7 +466,9 @@ class FirewallController extends AbstractController {
 
 		return $this->ok(
 			array(
-				'mode'       => get_option( 'loyalsec_waf_mode', 'standard' ),
+				// On a multisite subsite this is the main site's mode: one firewall copy serves the network.
+				'mode'       => \LoyalSecurity\Setup\PrependInstaller::effective_mode(),
+				'network_managed' => \LoyalSecurity\Setup\PrependInstaller::is_network_subsite(),
 				// Whether the prepend ran on this request, and an activation still being checked.
 				'live'       => defined( 'LOYALSEC_WAF_PREPEND' ),
 				'activation' => (string) ( \LoyalSecurity\Setup\PrependInstaller::activation_status()['state'] ?? '' ),
@@ -505,35 +589,43 @@ class FirewallController extends AbstractController {
 	 * sense this list manages, just attack-tool fingerprints.
 	 */
 	public function bot_rules( WP_REST_Request $request ) {
-		$disabled       = array_map( 'strtolower', (array) $this->settings()->get( 'firewall', 'disabled_builtin_bots', array() ) );
-		$overrides      = (array) $this->settings()->get( 'firewall', 'bot_rate_overrides', array() );
-		$default_limit  = (int) $this->settings()->get( 'firewall', 'bot_verify_requests', 600 );
-		$default_window = (int) $this->settings()->get( 'firewall', 'bot_verify_window', 60 );
+		$disabled = array_map( 'strtolower', (array) $this->settings()->get( 'firewall', 'disabled_builtin_bots', array() ) );
+		$settings = $this->settings();
 
 		// Resolved requests/window this signature actually gets right now — the override if one
-		// exists, otherwise the shared default — so the UI can show and edit the real effective
-		// value per row without duplicating this fallback logic client-side.
-		$rate_for = static function ( string $sig ) use ( $overrides, $default_limit, $default_window ) {
-			$o = $overrides[ $sig ] ?? null;
-			$has_override = is_array( $o ) && isset( $o['requests'], $o['window'] );
+		// exists, otherwise the ordinary visitor limit for the AI crawler groups or the shared
+		// verified-bot default (BotBlocker::rate_for(), the one the firewall itself uses) — so the UI
+		// can show and edit the real effective value per row without duplicating this fallback logic
+		// client-side. `rate_tier` says which of the two defaults applies.
+		$rate_for = static function ( string $sig ) use ( $settings ) {
+			$rate = BotBlocker::rate_for( $settings, $sig );
 			return array(
-				'rate_limit_requests' => $has_override ? (int) $o['requests'] : $default_limit,
-				'rate_limit_window'   => $has_override ? (int) $o['window'] : $default_window,
-				'rate_limit_custom'   => $has_override,
+				'rate_limit_requests' => $rate[0],
+				'rate_limit_window'   => $rate[1],
+				'rate_limit_custom'   => $rate[2],
+				'rate_tier'           => BotSignatures::tier_for( $sig ),
 			);
 		};
 
 		$items = array();
 		foreach ( BotSignatures::GOOD_AGENTS as $sig ) {
-			$items[] = array_merge(
+			$suffixes = BotSignatures::suffixes_for( $sig );
+			$group    = BotSignatures::group_for( $sig );
+			$ranges   = '' !== $group && BotSignatures::has_ranges( $group );
+			$items[]  = array_merge(
 				array(
 					'id'             => $sig,
 					'signature'      => $sig,
 					'type'           => 'verified',
-					'trusted_suffix' => implode( ', ', BotSignatures::TRUSTED_SUFFIXES[ $sig ] ?? array() ),
+					'trusted_suffix' => implode( ', ', $suffixes ),
 					'note'           => '',
 					'enabled'        => ! in_array( $sig, $disabled, true ),
 					'origin'         => 'builtin',
+					// How a request claiming this bot can be verified: published IP ranges
+					// (instant), forward-confirmed reverse DNS (background), both, or neither.
+					'verification'   => self::verification_kind( $ranges, ! empty( $suffixes ) ),
+					// Number of published blocks (IPv4 + IPv6) it is verified against: 0 = none published.
+					'range_count'    => $ranges ? self::range_count( $group ) : 0,
 				),
 				$rate_for( $sig )
 			);
@@ -542,11 +634,33 @@ class FirewallController extends AbstractController {
 			$rule['origin'] = 'custom';
 			if ( 'verified' === ( $rule['type'] ?? '' ) ) {
 				$rule = array_merge( $rule, $rate_for( (string) ( $rule['signature'] ?? '' ) ) );
+				// A custom rule has no published ranges; only its own trusted suffixes or IP ranges make it
+				// verifiable (KAN-153).
+				$rule['verification'] = self::verification_kind( (bool) CustomBotRules::ranges_of( $rule ), (bool) CustomBotRules::suffixes_of( $rule ) );
+				// Both lists always present, whatever version stored the rule; `trusted_suffix` stays the older text.
+				$rule['trusted_suffixes'] = CustomBotRules::suffixes_of( $rule );
+				$rule['trusted_ranges']   = CustomBotRules::ranges_of( $rule );
+				$rule['trusted_suffix']   = implode( ', ', $rule['trusted_suffixes'] );
 			}
 			$items[] = $rule;
 		}
 
 		return $this->ok( array( 'items' => $items ) );
+	}
+
+	/**
+	 * How a bot rule can be verified, for the Bot Rules list: `range_dns` (published IP ranges and
+	 * reverse DNS), `range`, `dns`, or `none` (recognised and never blocked, but nothing can confirm
+	 * a claim, so it never earns the verified-bot rate tier).
+	 *
+	 * @param bool $has_ranges   Published IP ranges exist for the bot.
+	 * @param bool $has_suffixes A trusted reverse-DNS suffix exists for the bot.
+	 */
+	private static function verification_kind( bool $has_ranges, bool $has_suffixes ): string {
+		if ( $has_ranges ) {
+			return $has_suffixes ? 'range_dns' : 'range';
+		}
+		return $has_suffixes ? 'dns' : 'none';
 	}
 
 	/**
@@ -585,29 +699,59 @@ class FirewallController extends AbstractController {
 	}
 
 	/**
-	 * Add (or replace, by signature) a site-local bot rule. `type: verified` with a
-	 * `trusted_suffix` is real-DNS-verifiable (see BotVerifier); without one it's still always
-	 * trusted (never blocked) but never earns the bonus rate tier, since nothing confirms the
-	 * claim — see BotBlocker::verified_bot_signature()'s docblock.
+	 * Add (or replace, by signature) a site-local bot rule. `type: verified` with trusted DNS suffixes
+	 * (`trusted_suffixes`, see BotVerifier) and/or trusted IP ranges (`trusted_ranges`, matched at once) is
+	 * verifiable; without either it's still always trusted (never blocked) but never earns the bonus rate
+	 * tier, since nothing confirms the claim — see BotBlocker::verified_bot_signature()'s docblock.
 	 */
 	public function add_bot_rule( WP_REST_Request $request ) {
 		$signature = strtolower( trim( (string) $request->get_param( 'signature' ) ) );
 		$type      = (string) $request->get_param( 'type' );
-		$suffix    = trim( (string) $request->get_param( 'trusted_suffix' ) );
 		$note      = sanitize_text_field( (string) $request->get_param( 'note' ) );
 
 		if ( '' === $signature || ! in_array( $type, array( 'verified', 'blocked' ), true ) ) {
 			return $this->fail( 'loyalsec_bad_request', __( 'A signature and a valid type (verified or blocked) are required.', 'loyal-security' ), 422 );
 		}
 
+		// What the rule trusts (KAN-153): DNS suffixes and IP ranges, each a list, validated here whatever
+		// the browser already checked. An older client sends the single `trusted_suffix` text: its entries are
+		// read as suffixes, except an IP address or range, which goes to the range list.
+		$suffixes = array();
+		$ranges   = array();
+		if ( 'verified' === $type ) {
+			$legacy = $request->get_param( 'trusted_suffix' );
+			$parsed = BotTrust::parse(
+				$request->get_param( 'trusted_suffixes' ),
+				$request->get_param( 'trusted_ranges' ),
+				rest_sanitize_boolean( $request->get_param( 'confirm_wide' ) ), // The text "false" is false, not confirmed.
+				is_scalar( $legacy ) ? (string) $legacy : null
+			);
+			if ( ! $parsed['ok'] ) {
+				return new WP_Error(
+					$parsed['confirmable'] ? 'loyalsec_confirm_wide' : 'loyalsec_invalid_trust',
+					(string) $parsed['errors'][0]['message'],
+					array(
+						'status'      => 422,
+						'errors'      => $parsed['errors'],
+						'confirmable' => $parsed['confirmable'],
+					)
+				);
+			}
+			$suffixes = $parsed['suffixes'];
+			$ranges   = $parsed['ranges'];
+		}
+
 		$rule = array(
-			'id'             => sanitize_title( $signature ),
-			'signature'      => $signature,
-			'type'           => $type,
-			'trusted_suffix' => 'verified' === $type ? strtolower( $suffix ) : '',
-			'note'           => $note,
-			'enabled'        => true,
-			'source'         => 'custom',
+			'id'               => sanitize_title( $signature ),
+			'signature'        => $signature,
+			'type'             => $type,
+			// The older single text field is still written (the suffixes joined), so a reader from before the lists keeps working.
+			'trusted_suffix'   => implode( ', ', $suffixes ),
+			'trusted_suffixes' => $suffixes,
+			'trusted_ranges'   => $ranges,
+			'note'             => $note,
+			'enabled'          => true,
+			'source'           => 'custom',
 		);
 
 		( new CustomBotRules() )->add( $rule );
@@ -619,6 +763,35 @@ class FirewallController extends AbstractController {
 
 		$rule['origin'] = 'custom';
 		return $this->ok( array( 'item' => $rule ) );
+	}
+
+	/**
+	 * Number of published blocks (IPv4 and IPv6) of a bot group, for the Bot Rules list.
+	 *
+	 * @param string $group Group id.
+	 */
+	private static function range_count( string $group ): int {
+		return BotRangeBrowser::counts( $group )['total'];
+	}
+
+	/**
+	 * The published IP ranges a built-in bot is verified against (the "View ranges" screen): the counts, when
+	 * the data was last refreshed, where the operator publishes it, and one filtered page of blocks. Read-only.
+	 * `signature` is the bot's token, `search` an IP address (shows the block that holds it) or part of a block,
+	 * `offset` / `per_page` the page (at most 200 blocks).
+	 */
+	public function bot_ranges( WP_REST_Request $request ) {
+		$signature = strtolower( trim( (string) $request->get_param( 'signature' ) ) );
+		$view      = BotRangeBrowser::for_token(
+			$signature,
+			(string) $request->get_param( 'search' ),
+			(int) $request->get_param( 'offset' ),
+			$request->get_param( 'per_page' ) ? (int) $request->get_param( 'per_page' ) : BotRangeBrowser::DEFAULT_PER_PAGE
+		);
+		if ( null === $view ) {
+			return $this->fail( 'loyalsec_not_found', __( 'Not a built-in bot.', 'loyal-security' ), 404 );
+		}
+		return $this->ok( $view );
 	}
 
 	/**

@@ -1087,6 +1087,30 @@ body.admin-color-midnight #loyalsec-app {
   .ts-modal__panel--lg {
     width: 900px;
   }
+  /* Extra wide: the Bot Rules table has nine columns (KAN-151). */
+  .ts-modal__panel--xl {
+    width: 1180px;
+  }
+  /* The WordPress admin menu sits above the dialog, so the wide panel is centred in what is left of the
+     screen beside it (160px menu; 36px when WordPress folds it at 960px; hidden at 782px). */
+  .ts-modal:has(.ts-modal__panel--xl) {
+    padding-inline-start: 176px;
+  }
+  @media (max-width: 960px) {
+    .ts-modal:has(.ts-modal__panel--xl) {
+      padding-inline-start: 52px;
+    }
+  }
+  @media (max-width: 782px) {
+    .ts-modal:has(.ts-modal__panel--xl) {
+      padding-inline-start: 24px;
+    }
+  }
+  /* The panel takes focus when the dialog opens (tabindex -1, so a screen reader announces it);
+     it is not a control, so it gets no focus ring. Its controls keep theirs. */
+  .ts-modal__panel:focus {
+    outline: none;
+  }
   .ts-modal__header {
     display: flex;
     align-items: center;
@@ -3811,4 +3835,782 @@ body.admin-color-midnight #loyalsec-app {
 	padding: 8px 24px 16px;
 	font-size: 12px;
 	color: var(--ts-muted);
+}
+
+/* Setup Wizard, "Whitelist your IP": the managed list of allowed addresses (WhitelistManager.js). */
+#loyalsec-app {
+  .ts-wl {
+    margin-top: 16px;
+  }
+  .ts-wl__title {
+    margin: 0 0 8px;
+    font-size: 13px;
+    font-weight: 700;
+    color: var(--ts-ink);
+  }
+  .ts-wl__list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    border: 1px solid var(--ts-line);
+    border-radius: 8px;
+    overflow: hidden;
+  }
+  .ts-wl__item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin: 0;
+    padding: 8px 12px;
+    background: var(--ts-surface);
+  }
+  .ts-wl__item + .ts-wl__item {
+    border-top: 1px solid var(--ts-line);
+  }
+  .ts-wl__item.is-current {
+    background: var(--ts-bg);
+  }
+  .ts-wl__value {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px 8px;
+    min-width: 0;
+  }
+  .ts-wl__value code {
+    overflow-wrap: anywhere;
+    background: transparent;
+    padding: 0;
+    color: var(--ts-ink);
+  }
+  .ts-wl__item .ts-btn {
+    flex: 0 0 auto;
+  }
+  .ts-wl__error {
+    margin: 0 0 8px;
+  }
+  .ts-wl__empty {
+    margin: 0;
+  }
+
+  /* Bot Rules (KAN-151, KAN-152, KAN-153): the add-a-rule form, the rules table, the "View ranges" list. */
+  .ts-field__labelrow {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-bottom: 5px;
+  }
+  .ts-field__labelrow label {
+    display: inline-block;
+    margin-bottom: 0;
+  }
+  .ts-botform {
+    align-items: start;
+  }
+  .ts-botform .ts-botform__span {
+    grid-column: 1 / -1;
+  }
+  .ts-botform .ts-field input[type='text'],
+  .ts-botform .ts-field select,
+  .ts-botform .ts-field textarea {
+    max-width: none;
+  }
+  .ts-botform .ts-field textarea {
+    font-family: ui-monospace, Menlo, Consolas, monospace;
+    font-size: 12.5px;
+    line-height: 1.5;
+    resize: vertical;
+  }
+  .ts-botform [aria-invalid='true'] {
+    border-color: var(--ts-bad);
+  }
+  /* Error text sits on a fixed light tint with fixed dark red text (as .ts-notice does), so it reads in
+     both themes: the theme's own red is too dim on the dark surface. */
+  .ts-field__errors ul {
+    margin: 6px 0 0;
+    padding: 8px 12px 8px 28px;
+    background: #fef2f2;
+    color: #b91c1c;
+    border-left: 3px solid var(--ts-bad);
+    border-radius: 8px;
+    font-size: 12px;
+    line-height: 1.45;
+  }
+  .ts-field__errors li {
+    margin: 0 0 4px;
+  }
+  .ts-field__errors li:last-child {
+    margin-bottom: 0;
+  }
+
+  /* The table (KAN-151). Pills never wrap and the numbers have room for four digits. It is a table while the area
+     it sits in is wide enough for nine columns, and one card per rule below that. The switch is a container query
+     on the wrapper, so it follows the width the table really has (a dialog beside the WordPress menu, a phone,
+     a tablet) and not the screen's. If a table ever still does not fit, the wrapper scrolls sideways. */
+  .ts-botrules-wrap {
+    container-type: inline-size;
+  }
+  .ts-botrules {
+    font-size: 12.5px;
+  }
+  .ts-botrules th {
+    white-space: nowrap;
+  }
+  .ts-botrules th,
+  .ts-botrules td {
+    padding: 8px;
+    vertical-align: middle;
+  }
+  .ts-botrules .ts-badge {
+    padding: 2px 8px;
+    font-size: 11.5px;
+    white-space: nowrap;
+  }
+  /* A signature breaks after a hyphen when it must, never inside a word. */
+  .ts-botrules code {
+    overflow-wrap: normal;
+    word-break: normal;
+  }
+  .ts-botrules__th {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .ts-botrules__trusted {
+    min-width: 140px;
+    max-width: 200px;
+  }
+  .ts-botrules__note {
+    min-width: 90px;
+    max-width: 160px;
+    overflow-wrap: anywhere;
+  }
+  .ts-botrules__enabled {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 4px;
+  }
+  .ts-botrules__enabled .ts-btn {
+    padding: 2px 8px;
+    font-size: 12px;
+  }
+  .ts-bottrust {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 5px;
+  }
+  .ts-bottrust__suffixes {
+    font-size: 12px;
+    line-height: 1.4;
+    overflow-wrap: anywhere;
+  }
+  .ts-bottrust__ranges {
+    border: 1px solid var(--ts-line);
+    background: var(--ts-surface);
+    color: var(--ts-ink);
+    padding: 2px 9px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 600;
+    white-space: nowrap;
+    cursor: pointer;
+  }
+  .ts-bottrust__ranges:hover {
+    background: var(--ts-bg);
+  }
+  .ts-bottrust__ranges:focus-visible {
+    outline: 2px solid var(--ts-brand);
+    outline-offset: 2px;
+  }
+  .ts-botrate {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    white-space: nowrap;
+  }
+  .ts-botrate input[type='number'] {
+    box-sizing: border-box;
+    min-height: 30px;
+    padding: 4px 6px;
+    text-align: end;
+    font-variant-numeric: tabular-nums;
+  }
+  .ts-botrate__req {
+    width: 80px;
+  }
+  .ts-botrate__win {
+    width: 68px;
+  }
+  @container (max-width: 899px) {
+    .ts-botrules {
+      font-size: 13px;
+    }
+    .ts-botrules thead {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip: rect(0 0 0 0);
+    }
+    .ts-botrules,
+    .ts-botrules tbody {
+      display: block;
+    }
+    .ts-botrules tr {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px 14px;
+      border: 1px solid var(--ts-line);
+      border-radius: 10px;
+      padding: 12px;
+      margin-bottom: 12px;
+    }
+    .ts-botrules td {
+      display: block;
+      min-width: 0;
+      max-width: none;
+      padding: 0;
+      border: 0;
+      text-align: start;
+    }
+    .ts-botrules td::before {
+      content: attr(data-label);
+      display: block;
+      margin-bottom: 3px;
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--ts-muted);
+    }
+    /* Signature, trusted suffix / ranges, rate limit and note get the whole card width. */
+    .ts-botrules td:nth-child(1),
+    .ts-botrules td:nth-child(4),
+    .ts-botrules td:nth-child(6),
+    .ts-botrules td:nth-child(7) {
+      grid-column: 1 / -1;
+    }
+    .ts-botrules code {
+      overflow-wrap: anywhere;
+    }
+    .ts-botrate {
+      flex-wrap: wrap;
+    }
+    .ts-botrate__req {
+      width: 92px;
+    }
+    .ts-botrate__win {
+      width: 78px;
+    }
+    .ts-botrules__enabled {
+      flex-direction: row;
+      align-items: center;
+      gap: 10px;
+    }
+  }
+
+  /* "View ranges". */
+  .ts-botranges__facts {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 12px;
+    margin-bottom: 12px;
+  }
+  .ts-botranges__search input[type='search'] {
+    width: 100%;
+    max-width: 460px;
+    padding: 8px 10px;
+    border: 1px solid var(--ts-line);
+    border-radius: 8px;
+    font-size: 13px;
+  }
+  .ts-botranges__list {
+    list-style: none;
+    margin: 12px 0 0;
+    padding: 0;
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+    gap: 6px 10px;
+  }
+  .ts-botranges__list li {
+    margin: 0;
+    min-width: 0;
+  }
+  .ts-botranges__list code {
+    display: block;
+    padding: 3px 8px;
+    border-radius: 6px;
+    background: var(--ts-bg);
+    color: var(--ts-ink);
+    font-size: 12px;
+    overflow-wrap: anywhere;
+  }
+  .ts-botranges__pager {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-top: 12px;
+  }
+
+  /* Help tip: a block of examples (theme colours, so it reads in both themes). */
+  .ts-infotip__row--eg {
+    background: var(--ts-bg);
+    color: var(--ts-ink);
+  }
+  .ts-infotip__row--eg .ts-infotip__tag {
+    color: var(--ts-muted);
+  }
+  .ts-infotip__code {
+    font-family: ui-monospace, Menlo, Consolas, monospace;
+    font-size: 12px;
+    white-space: pre-line;
+    overflow-wrap: anywhere;
+  }
+}
+
+/* CSP Manager settings (KAN-158): titled groups, a label-left / control-right grid that stacks when
+   the group is narrow, a number input with its unit attached, and a folded "Learn more". */
+#loyalsec-app {
+  .ts-csp-group {
+    container-type: inline-size;
+    margin-top: 16px;
+    border: 1px solid var(--ts-line);
+    border-radius: 10px;
+    background: var(--ts-surface);
+  }
+  .ts-csp-group__head {
+    padding: 12px 16px;
+    border-bottom: 1px solid var(--ts-line);
+    background: var(--ts-bg);
+    border-radius: 10px 10px 0 0;
+  }
+  .ts-csp-group__title {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin: 0;
+    font-size: 15px;
+    font-weight: 700;
+    line-height: 1.3;
+    color: var(--ts-ink);
+  }
+  .ts-csp-group__intro {
+    margin: 4px 0 0;
+    font-size: 13px;
+    color: var(--ts-muted);
+  }
+  .ts-csp-group__pad {
+    padding: 14px 16px 16px;
+  }
+  /* The tab bar inside the Allowed sources group sits flush under the heading. */
+  .ts-csp-group--sources .ts-tabbar {
+    margin-top: 0;
+  }
+
+  .ts-csp-row {
+    display: grid;
+    grid-template-columns: minmax(0, 5fr) minmax(0, 4fr);
+    gap: 6px 20px;
+    align-items: start;
+    padding: 12px 16px;
+  }
+  .ts-csp-row + .ts-csp-row,
+  .ts-csp-group__head + .ts-csp-row {
+    border-top: 1px solid var(--ts-line);
+  }
+  .ts-csp-group__head + .ts-csp-row {
+    border-top: 0;
+  }
+  .ts-csp-row__label label {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--ts-ink);
+  }
+  .ts-csp-row__label .ts-infotip {
+    margin-left: 6px;
+  }
+  .ts-csp-row__hint,
+  .ts-csp-row__note {
+    margin: 4px 0 0;
+    font-size: 12px;
+    line-height: 1.45;
+    color: var(--ts-muted);
+    overflow-wrap: anywhere;
+  }
+  .ts-csp-row__hint code {
+    font-size: 11px;
+    background: transparent;
+    padding: 0;
+    color: inherit;
+  }
+  .ts-csp-row__control {
+    min-width: 0;
+  }
+  .ts-csp-row__control .ts-select {
+    max-width: 100%;
+  }
+
+  /* A number with its unit attached. */
+  .ts-csp-unit {
+    display: inline-flex;
+    align-items: stretch;
+    height: 36px;
+    border: 1px solid var(--ts-line);
+    border-radius: 8px;
+    background: var(--ts-surface);
+    overflow: hidden;
+  }
+  .ts-csp-unit:focus-within {
+    border-color: var(--ts-brand);
+    box-shadow: 0 0 0 1px var(--ts-brand);
+  }
+  .ts-csp-unit__input.ts-csp-unit__input {
+    width: 84px;
+    min-height: 0;
+    height: auto;
+    margin: 0;
+    padding: 0 10px;
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
+    outline: 0;
+    background: transparent;
+    color: var(--ts-ink);
+    font-size: 14px;
+    text-align: end;
+  }
+  .ts-csp-unit__suffix {
+    display: flex;
+    align-items: center;
+    padding: 0 12px;
+    border-left: 1px solid var(--ts-line);
+    background: var(--ts-bg);
+    color: var(--ts-muted);
+    font-size: 13px;
+  }
+
+  /* "Learn more": the long explanation, folded away. */
+  .ts-csp-learn {
+    margin: 0;
+    padding: 10px 16px 14px;
+    border-top: 1px solid var(--ts-line);
+  }
+  .ts-csp-learn summary {
+    cursor: pointer;
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--ts-brand);
+  }
+  .ts-csp-learn p {
+    margin: 8px 0 0;
+    font-size: 12px;
+    line-height: 1.55;
+    color: var(--ts-muted);
+  }
+
+  @container (max-width: 560px) {
+    .ts-csp-row {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+}
+
+/* Firewall > Active bans and the IP reputation feed popup (KAN-155 / KAN-156): the search row, the ban table (which
+   becomes one card per ban when the space is narrow, measured on the list itself so the popup and the page both
+   work), the pager, and the list of allowed feed entries. */
+#loyalsec-app {
+  .ts-bans {
+    container-type: inline-size;
+  }
+  .ts-bans__head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 8px 10px;
+  }
+  .ts-bans__tools {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    gap: 6px 14px;
+    margin-bottom: 12px;
+  }
+  .ts-bans__search {
+    flex: 1 1 280px;
+    max-width: 460px;
+    margin: 0;
+  }
+  .ts-bans__search input[type='search'] {
+    width: 100%;
+    box-sizing: border-box;
+    padding: 8px 10px;
+    border: 1px solid var(--ts-line);
+    border-radius: 8px;
+    font-size: 13px;
+  }
+  .ts-bans__status {
+    margin: 0;
+    min-height: 1.4em;
+    font-size: 13px;
+  }
+  .ts-bans__table {
+    min-width: 640px;
+  }
+  .ts-bans__table th {
+    white-space: nowrap;
+  }
+  .ts-bans__table td {
+    vertical-align: middle;
+  }
+  .ts-bans__table code {
+    white-space: nowrap;
+  }
+  .ts-bans__nowrap {
+    white-space: nowrap;
+  }
+  .ts-bans__reason {
+    min-width: 120px;
+    overflow-wrap: anywhere;
+  }
+  .ts-bans__sort {
+    padding: 0;
+    border: 0;
+    background: none;
+    color: inherit;
+    font: inherit;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .ts-bans__sort:hover {
+    color: var(--ts-brand);
+  }
+  .ts-bans__sort:focus-visible {
+    outline: 2px solid var(--ts-brand);
+    outline-offset: 2px;
+  }
+  .ts-bans__abs {
+    display: none;
+    font-size: 12px;
+  }
+  .ts-bans__actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    justify-content: flex-end;
+  }
+  .ts-bans__pager {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+    margin-top: 10px;
+  }
+  .ts-bans__allowed {
+    margin-top: 14px;
+    font-size: 13px;
+  }
+  .ts-bans__allowed summary {
+    cursor: pointer;
+    font-weight: 600;
+  }
+  .ts-bans__allowed ul {
+    list-style: none;
+    margin: 8px 0 0;
+    padding: 0;
+  }
+  .ts-bans__allowed li {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 4px 0;
+    border-bottom: 1px solid var(--ts-line);
+  }
+  @container (max-width: 700px) {
+    .ts-bans__table {
+      min-width: 0;
+    }
+    .ts-bans__table thead {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip: rect(0 0 0 0);
+    }
+    .ts-bans__table,
+    .ts-bans__table tbody,
+    .ts-bans__table tr,
+    .ts-bans__table td {
+      display: block;
+    }
+    .ts-bans__table tr {
+      border: 1px solid var(--ts-line);
+      border-radius: 10px;
+      padding: 6px 0;
+      margin-bottom: 12px;
+    }
+    .ts-bans__table td {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      border: 0;
+      padding: 6px 12px;
+      text-align: right;
+    }
+    .ts-bans__table code {
+      white-space: normal;
+      overflow-wrap: anywhere;
+    }
+    .ts-bans__nowrap {
+      white-space: normal;
+    }
+    .ts-bans__table td::before {
+      content: attr(data-label);
+      flex: 0 0 auto;
+      max-width: 40%;
+      text-align: left;
+      font-weight: 600;
+      color: var(--ts-muted);
+      text-align: left;
+    }
+    .ts-bans__table td:not([data-label])::before {
+      content: none;
+    }
+    .ts-bans__abs {
+      display: block;
+    }
+    .ts-bans__actions {
+      width: 100%;
+    }
+  }
+}
+
+#loyalsec-app {
+  /* The sampling select may shrink inside a narrow group instead of overflowing it. */
+  .ts-csp-row__control .ts-select--sm {
+    min-width: 0;
+    max-width: 100%;
+    width: 100%;
+  }
+  @container (min-width: 561px) {
+    .ts-csp-row__control .ts-select--sm {
+      width: auto;
+    }
+  }
+  .ts-uri__path {
+    color: var(--ts-muted);
+    font-size: 11px;
+    overflow-wrap: anywhere;
+  }
+}
+
+/* Firewall > DDoS / Burst Protection card and its Settings popup (KAN-150). */
+#loyalsec-app {
+  .ts-ddos__head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 8px 14px;
+  }
+  .ts-ddos__status {
+    margin: 0 0 12px;
+    font-size: 14px;
+    line-height: 1.5;
+  }
+  .ts-ddos__buttons {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 14px;
+  }
+  .ts-ddos__warn {
+    padding: 0;
+    border: 0;
+    background: none;
+    cursor: pointer;
+  }
+  .ts-ddos__warn:focus-visible {
+    outline: 2px solid var(--ts-brand);
+    outline-offset: 2px;
+    border-radius: 999px;
+  }
+  /* The popup's rows: the name and sentence on the left, the control in a column of its own on the right. */
+  .ts-ddos__row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 230px;
+    align-items: start;
+    gap: 6px 20px;
+  }
+  .ts-ddos__row .ts-row__label > span {
+    display: block;
+  }
+  .ts-ddos__row .ts-row__label > .ts-row__name {
+    display: flex;
+    margin-bottom: 2px;
+  }
+  .ts-ddos__row .ts-row__control {
+    display: flex;
+    justify-content: flex-start;
+  }
+  @media (max-width: 700px) {
+    .ts-ddos__row {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+  .ts-ddos__num {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+  }
+  .ts-ddos__num input.ts-ddos__input[type='number'][min] {
+    width: 110px;
+    min-width: 0;
+    box-sizing: border-box;
+  }
+  .ts-ddos__num input.ts-ddos__input[aria-invalid='true'] {
+    border-color: var(--ts-bad);
+  }
+  .ts-ddos__human {
+    font-size: 12px;
+  }
+  .ts-ddos__rec {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  /* Fixed light tint with fixed dark red text (as .ts-field__errors), readable in both themes. */
+  .ts-ddos__row .ts-field__error {
+    display: block;
+    margin-top: 6px;
+    padding: 6px 10px;
+    background: #fef2f2;
+    color: #b91c1c;
+    border-left: 3px solid var(--ts-bad);
+    border-radius: 8px;
+    font-size: 12px;
+  }
+  .ts-ddos__actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 10px;
+    margin-top: 16px;
+    padding-top: 12px;
+    border-top: 1px solid var(--ts-line);
+  }
+  .ts-ddos__actions .ts-muted {
+    margin-right: auto;
+  }
 }

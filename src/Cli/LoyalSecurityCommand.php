@@ -212,6 +212,11 @@ class LoyalSecurityCommand extends WP_CLI_Command {
 			return;
 		}
 
+		foreach ( $rows as &$block_row ) {
+			$block_row['request_uri'] = \LoyalSecurity\Support\RequestUri::strip_cron_token( (string) ( $block_row['request_uri'] ?? '' ) );
+		}
+		unset( $block_row );
+
 		$format = isset( $assoc_args['format'] ) ? (string) $assoc_args['format'] : 'table';
 		WP_CLI\Utils\format_items( $format, $rows, array( 'created_at', 'event_type', 'ip', 'request_uri' ) );
 	}

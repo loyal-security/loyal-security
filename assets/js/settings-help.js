@@ -21,6 +21,7 @@ export const SETTINGS_HELP = {
 	},
 	'firewall.detection_only': {
 		what: __( 'A “monitor but don’t block” mode for the firewall.', 'loyal-security' ),
+		scope: __( 'The firewall’s request inspection, rate limits and DDoS burst shield record what they detect instead of blocking. This includes the bot signatures you block yourself, in Standard and Optimized Mode alike. Addresses that are already on the ban list stay blocked. With Loyal Security Pro, Sentinel queues what it would block for your approval instead of blocking it, and a country blocked after repeated failed sign-ins is only recorded. A bot rule or ban you have pushed to Cloudflare is enforced by Cloudflare and still blocks. Sign-in lockouts and honeypot bans are separate protections and still apply.', 'loyal-security' ),
 		on: __( 'Attacks are logged but allowed through — useful for a few days to confirm the firewall isn’t blocking real visitors before you trust it.', 'loyal-security' ),
 		off: __( 'Normal protection: detected attacks are actually blocked. This is the recommended setting for a live site.', 'loyal-security' ),
 	},
@@ -394,6 +395,11 @@ export const SETTINGS_HELP = {
 		on: __( 'Updates arrive on their own. Each check sends only what is described under Threat Intelligence above.', 'loyal-security' ),
 		off: __( 'Nothing is fetched automatically; use “Sync now” on the Threat Intel screen when you want an update.', 'loyal-security' ),
 	},
+	'threatintel.show_row_notices': {
+		what: __( 'Choose whether a red warning is shown on the WordPress Plugins screen (and on the network Themes screen of a multisite) next to a plugin or theme that has a known vulnerability.', 'loyal-security' ),
+		on: __( 'The warning appears right where you manage updates, until the plugin or theme is updated to a fixed version or removed.', 'loyal-security' ),
+		off: __( 'Those screens show no warning. The Threat Intel screen and the scanner results still list known vulnerabilities, and they still count against the health score. This setting only applies while Threat Intelligence is on.', 'loyal-security' ),
+	},
 	'auth.pw_min_length': {
 		what: __( 'The minimum number of characters a user password must have.', 'loyal-security' ),
 		on: __( 'Longer minimums (12+) dramatically increase the time needed to crack a password.', 'loyal-security' ),
@@ -603,6 +609,7 @@ export const SETTING_LABELS = {
 	email_to: __( 'Send alerts to', 'loyal-security' ),
 	enable_file_fix: __( 'Allow one-click file fixes', 'loyal-security' ),
 	enabled: __( 'Enabled', 'loyal-security' ),
+	enforce_ready_days: __( 'Minimum days in Report-Only before suggesting Enforce', 'loyal-security' ),
 	extensions: __( 'File types to scan', 'loyal-security' ),
 	force_2fa: __( 'Require two-factor authentication', 'loyal-security' ),
 	force_2fa_grace_days: __( 'Two-factor grace period (days)', 'loyal-security' ),
@@ -667,6 +674,7 @@ export const SETTING_LABELS = {
 	scheduled: __( 'Scheduled', 'loyal-security' ),
 	scheduled_scan: __( 'Scheduled scans', 'loyal-security' ),
 	share_attacker_ip: __( 'Share the attacker’s IP', 'loyal-security' ),
+	show_row_notices: __( 'Show vulnerability warnings on the Plugins screen', 'loyal-security' ),
 	skip_static: __( 'Skip static files', 'loyal-security' ),
 	ssrf_allowlist: __( 'Allowed internal hosts', 'loyal-security' ),
 	strict_eval: __( 'Block eval()', 'loyal-security' ),
@@ -686,6 +694,7 @@ export const SETTING_LABELS = {
 	verify_plugins: __( 'Verify plugins', 'loyal-security' ),
 	verify_themes: __( 'Verify themes', 'loyal-security' ),
 	violations_log: __( 'Log CSP violations', 'loyal-security' ),
+	violations_sample: __( 'CSP report sampling', 'loyal-security' ),
 	virtual_patching: __( 'Virtual patching', 'loyal-security' ),
 	whitelist_admins: __( 'Skip checks for administrators', 'loyal-security' ),
 };

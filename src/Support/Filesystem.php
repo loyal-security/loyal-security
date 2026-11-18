@@ -17,6 +17,51 @@ defined( 'ABSPATH' ) || exit;
 final class Filesystem {
 
 	/**
+	 * The entries of one directory whose names start with $prefix and end with $suffix, as full
+	 * paths in name order. A replacement for glob(), which reads `[`, `]`, `*`, `?` and `{` in the
+	 * directory part as pattern characters, so a site whose uploads, plugin or root path contains
+	 * one gets an empty or a wrong list. Like glob( '*' ), names that start with a dot are left
+	 * out unless $prefix starts with one. Nothing is returned for a directory that cannot be read.
+	 *
+	 * @param string $dir    Directory (a trailing slash is fine).
+	 * @param string $prefix Required start of the entry name.
+	 * @param string $suffix Required end of the entry name.
+	 * @param string $only   `dir` for directories only, `file` for files only, '' for both.
+	 * @return string[] Paths, `$dir/name`.
+	 */
+	public static function children( string $dir, string $prefix = '', string $suffix = '', string $only = '' ): array {
+		$dir = rtrim( $dir, '/\\' );
+		if ( '' === $dir ) {
+			return array();
+		}
+		$dots = '.' === substr( $prefix, 0, 1 );
+		$out  = array();
+		try {
+			foreach ( new \DirectoryIterator( $dir ) as $entry ) {
+				$name = $entry->getFilename();
+				if ( $entry->isDot() || ( ! $dots && '.' === $name[0] ) ) {
+					continue;
+				}
+				if ( '' !== $prefix && 0 !== strpos( $name, $prefix ) ) {
+					continue;
+				}
+				if ( '' !== $suffix && ( strlen( $name ) < strlen( $prefix ) + strlen( $suffix ) || 0 !== substr_compare( $name, $suffix, -strlen( $suffix ) ) ) ) {
+					continue;
+				}
+				if ( ( 'dir' === $only && ! $entry->isDir() ) || ( 'file' === $only && ! $entry->isFile() ) ) {
+					continue;
+				}
+				$out[] = $dir . '/' . $name;
+			}
+		} catch ( \Throwable $e ) {
+			unset( $e );
+			return array();
+		}
+		sort( $out, SORT_STRING );
+		return $out;
+	}
+
+	/**
 	 * Initialise and return the global WP_Filesystem instance, or null if unavailable.
 	 *
 	 * @return \WP_Filesystem_Base|null
@@ -55,6 +100,33 @@ final class Filesystem {
 			return $fs->put_contents( $path, $contents, FS_CHMOD_FILE );
 		}
 		return false !== file_put_contents( $path, $contents ); // phpcs:ignore WordPress.WP.AlternativeFunctions
+	}
+
+	/**
+	 * Write a file so that a reader never sees it half written: the contents go to a temporary
+	 * file in the same directory and replace the target with one rename. For files PHP includes
+	 * on a live request (the firewall copy's classes and data), where a truncated file is a parse
+	 * error on somebody's page view. The temporary file is always removed.
+	 *
+	 * The target is NEVER deleted first: WP_Filesystem_Direct::move() with overwrite deletes the
+	 * target before it renames, which leaves no file at all when the rename then fails (on Windows
+	 * while a request still has the target open), and a missing prepend bootstrap takes every PHP
+	 * request down. PHP's own rename() replaces an existing file in one step (atomic on POSIX,
+	 * MoveFileEx with REPLACE_EXISTING on Windows). When it is refused, the contents are written
+	 * over the target in place, exactly like a plain write.
+	 */
+	public static function write_atomic( string $path, string $contents ): bool {
+		$tmp = $path . '.tmp-' . bin2hex( random_bytes( 4 ) );
+		if ( ! self::write( $tmp, $contents ) ) {
+			self::delete( $tmp );
+			return false;
+		}
+		if ( @rename( $tmp, $path ) ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors, WordPress.WP.AlternativeFunctions.rename_rename
+			return true;
+		}
+		$written = self::write( $path, $contents );
+		self::delete( $tmp );
+		return $written;
 	}
 
 	/**
@@ -131,8 +203,10 @@ final class Filesystem {
 	 *                                 destination — e.g. rewriting a direct-access guard for a
 	 *                                 relocated copy. Existing callers pass none and get a
 	 *                                 byte-identical copy, unchanged.
+	 * @param bool          $atomic    Replace each file with one rename (see {@see write_atomic()}) instead
+	 *                                 of writing into it, for files PHP may include while they change.
 	 */
-	public static function copy_dir( string $from, string $to, ?callable $transform = null ): bool {
+	public static function copy_dir( string $from, string $to, ?callable $transform = null, bool $atomic = false ): bool {
 		$from = untrailingslashit( wp_normalize_path( $from ) );
 		if ( ! is_dir( $from ) ) {
 			return false;
@@ -160,7 +234,7 @@ final class Filesystem {
 			if ( null !== $transform ) {
 				$contents = $transform( $contents, $rel );
 			}
-			if ( ! self::write( $dest, $contents ) ) {
+			if ( ! ( $atomic ? self::write_atomic( $dest, $contents ) : self::write( $dest, $contents ) ) ) {
 				return false;
 			}
 		}
@@ -203,8 +277,8 @@ final class Filesystem {
 		self::write( $backup, $contents );
 
 		// Keep only the most recent few — deploy/revert cycles otherwise accumulate indefinitely.
-		$existing = glob( trailingslashit( $dir ) . $base . '.loyalsec-bak-*' );
-		if ( is_array( $existing ) && count( $existing ) > $keep ) {
+		$existing = self::children( $dir, $base . '.loyalsec-bak-' );
+		if ( count( $existing ) > $keep ) {
 			rsort( $existing ); // Timestamped names sort chronologically; newest first.
 			foreach ( array_slice( $existing, $keep ) as $old ) {
 				self::delete( $old );

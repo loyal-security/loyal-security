@@ -23,7 +23,7 @@ part of this repository.
 
 This is the source of the free plugin, published so anyone — a site owner, a security
 researcher, or an AI assistant answering a question about this plugin — can read exactly what it
-does instead of taking a marketing page's word for it. Each release is tagged (`v1.5.6`, …) and
+does instead of taking a marketing page's word for it. Each release is tagged (`v1.6.0`, …) and
 matches the package published on WordPress.org.
 
 ## Features

@@ -17,26 +17,230 @@ class Installer {
 
 	private const VERSION_OPTION = 'loyalsec_db_version';
 
+	/** Cron event that builds the findings index on a table too big to alter during a request. */
+	public const FINDINGS_INDEX_HOOK = 'loyalsec_cron_findings_index';
+
+	/**
+	 * "version|time" or "version|time|pass": the next look at the upgrade to that version is due no
+	 * earlier than `time`. While it is set, requests do no schema work at all (one cached option
+	 * read), and one request at a time claims each retry.
+	 *
+	 * - "version|time": the schema pass is done and only the findings index is still outstanding.
+	 * - "version|time|pass": the whole pass is claimed, or was claimed and has not finished. It is
+	 *   written BEFORE the pass starts (an atomic claim), so a pass that dies (a fatal, a timeout, a
+	 *   step that keeps failing) is retried when `time` comes, never on every request.
+	 *
+	 * A later release that bumps the version simply claims its own pass: a marker for the old
+	 * version never holds it back, and one for this version delays nothing but its own retry.
+	 */
+	private const PENDING_OPTION = 'loyalsec_db_index_pending';
+
+	/** Time of the last daily check that an upgraded site still has its findings index. */
+	private const CHECK_OPTION = 'loyalsec_db_index_checked';
+
+	/** One builder at a time: "expires|token", taken with an atomic insert. */
+	private const LOCK_OPTION = 'loyalsec_findings_index_lock';
+
+	/** The findings index added in schema 1.4.1 (the de-dupe lookup: open + path + rule). */
+	private const FINDINGS_INDEX = 'path_rule';
+
+	/**
+	 * The index columns, as "column:prefix length" (an empty length means the whole column). The
+	 * key is 128 * 4 + 120 * 4 = 992 bytes on utf8mb4: under the 1000 bytes MyISAM allows, so the
+	 * ALTER works on every engine and charset the plugin's tables can be created with.
+	 */
+	private const FINDINGS_INDEX_COLUMNS = array( 'path:128', 'rule:' );
+
+	/** Rows up to which the index is added during the request that finds it missing (about 0.4 s). */
+	private const INLINE_ROWS = 20000;
+
+	/** Seconds before a postponed upgrade is looked at again. */
+	private const RETRY_SECONDS = 900;
+
+	/** Seconds after which a builder that never finished is presumed dead. */
+	private const LOCK_TTL = 1800;
+
+	/**
+	 * Register the hooks of the findings index: the deferred build and the daily self-check.
+	 * Runs on every request, before {@see self::maybe_install()}, so a cron request can find its handler.
+	 */
+	public static function register_hooks(): void {
+		add_action( self::FINDINGS_INDEX_HOOK, array( self::class, 'build_findings_index' ) );
+		add_action( 'admin_init', array( self::class, 'maybe_heal_findings_index' ), 20 );
+	}
+
 	/**
 	 * Create/upgrade all tables if the stored version is behind.
 	 */
 	public static function maybe_install(): void {
-		$installed = get_option( self::VERSION_OPTION, '' );
-		if ( LOYALSEC_DB_VERSION === $installed ) {
+		if ( LOYALSEC_DB_VERSION === get_option( self::VERSION_OPTION, '' ) ) {
 			return;
 		}
-		self::install();
-		Cron::clear_retired_events();
-		Assets::remove_legacy_htaccess();
-		// 1.4.0: bans stored before addresses were canonicalised (IPv6 spellings).
 		// An upgrade step that cannot run leaves the old version recorded and is retried on a
 		// later request; it must never be able to stop the site loading.
 		try {
-			if ( \LoyalSecurity\Modules\Firewall\BanStore::upgrade_stored_ips() ) {
-				update_option( self::VERSION_OPTION, LOYALSEC_DB_VERSION, true );
+			$pending = self::pending();
+			if ( null !== $pending && LOYALSEC_DB_VERSION === $pending[0] ) {
+				// A claim for this version exists: either only the findings index is outstanding, or a
+				// pass was started and has not finished. The gate is checked before any work, and the
+				// retry is claimed atomically, so one request at a time does it.
+				if ( $pending[1] <= time() && self::claim_retry( $pending ) ) {
+					if ( $pending[2] ) {
+						self::run_pass();
+					} else {
+						self::retry_index();
+					}
+				}
+				return;
+			}
+			// Claim the pass BEFORE running it: if it never gets to record anything (a fatal, a
+			// timeout) the marker is already there and the next request waits instead of repeating it.
+			if ( self::claim_pass() ) {
+				self::run_pass();
 			}
 		} catch ( \Throwable $e ) {
 			\LoyalSecurity\Support\Debug::log( 'database upgrade postponed - ' . $e->getMessage() );
+		}
+	}
+
+	/**
+	 * The whole upgrade: the schema, the clean-ups and the data steps. Records the new version
+	 * only when every step is done.
+	 */
+	private static function run_pass(): void {
+		self::install();
+		Cron::clear_retired_events();
+		Assets::remove_legacy_htaccess();
+		if ( self::upgrade_data() ) {
+			update_option( self::VERSION_OPTION, LOYALSEC_DB_VERSION, true );
+		}
+	}
+
+	/**
+	 * The data steps of an upgrade, after the schema pass. Idempotent. True only when every step
+	 * is done, so the caller records the new version only then.
+	 *
+	 * - 1.4.0: bans stored before addresses were canonicalised (IPv6 spellings).
+	 * - 1.4.1: the findings index (see {@see self::ensure_findings_index()}). When it is the only
+	 *   step left, the retry is scheduled ({@see self::PENDING_OPTION}) and the schema pass is not repeated.
+	 */
+	public static function upgrade_data(): bool {
+		$bans  = \LoyalSecurity\Modules\Firewall\BanStore::upgrade_stored_ips();
+		$index = self::ensure_findings_index();
+		if ( $bans && $index ) {
+			delete_option( self::PENDING_OPTION );
+			update_option( self::CHECK_OPTION, (string) time(), true );
+			return true;
+		}
+		if ( $bans ) {
+			// The pass itself is done: from now on only the index is retried, not the whole pass.
+			update_option( self::PENDING_OPTION, self::marker( LOYALSEC_DB_VERSION, time() + self::RETRY_SECONDS, false ), true );
+		}
+		// Otherwise (the ban rewrite did not commit) the pass marker claimed before the pass stays: the whole pass is retried when it is due.
+		return false;
+	}
+
+	/**
+	 * A claimed index retry: the table may have been created or the index built (by cron) since the
+	 * pass. A table that still does not exist gets the whole pass again.
+	 */
+	private static function retry_index(): void {
+		global $wpdb;
+		if ( 'missing' === self::findings_index_state( $wpdb->prefix . 'loyalsec_scan_findings' ) ) {
+			self::run_pass();
+			return;
+		}
+		if ( self::ensure_findings_index() ) {
+			update_option( self::VERSION_OPTION, LOYALSEC_DB_VERSION, true );
+			delete_option( self::PENDING_OPTION );
+			update_option( self::CHECK_OPTION, (string) time(), true );
+		}
+	}
+
+	/**
+	 * @return array{0:string,1:int,2:bool}|null The version the pending work belongs to, when it is
+	 *                                           due, and whether it is the whole pass (true) or only
+	 *                                           the findings index (false); null when nothing is pending.
+	 */
+	private static function pending(): ?array {
+		$raw = (string) get_option( self::PENDING_OPTION, '' );
+		if ( false === strpos( $raw, '|' ) ) {
+			return null;
+		}
+		$parts = explode( '|', $raw, 3 );
+		return array( $parts[0], (int) $parts[1], 'pass' === ( $parts[2] ?? '' ) );
+	}
+
+	/**
+	 * The marker text for a version, due time and stage: the inverse of {@see self::pending()}.
+	 */
+	private static function marker( string $version, int $due, bool $pass ): string {
+		return $version . '|' . $due . ( $pass ? '|pass' : '' );
+	}
+
+	/**
+	 * Take the next retry: a compare-and-set on the pending value, so of all the requests that saw it
+	 * due exactly one wins (it moves the due time forward before doing any work). The stage is kept.
+	 *
+	 * @param array{0:string,1:int,2?:bool} $pending As returned by {@see self::pending()} (the stage may be left out: index only).
+	 */
+	private static function claim_retry( array $pending ): bool {
+		return \LoyalSecurity\Support\Storage::swap_option(
+			self::PENDING_OPTION,
+			self::marker( $pending[0], $pending[1], ! empty( $pending[2] ) ),
+			self::marker( LOYALSEC_DB_VERSION, time() + self::RETRY_SECONDS, ! empty( $pending[2] ) )
+		);
+	}
+
+	/**
+	 * Claim the whole pass before running it. Only one request wins: the marker is created when there
+	 * is none, or taken over (compare-and-set) when it is one this version does not own (an older
+	 * version's, or unreadable). Where the database cannot answer at all the pass runs unclaimed, as
+	 * it always did, rather than not at all.
+	 */
+	private static function claim_pass(): bool {
+		$value = self::marker( LOYALSEC_DB_VERSION, time() + self::RETRY_SECONDS, true );
+		$held  = \LoyalSecurity\Support\Storage::read_option_uncached( self::PENDING_OPTION );
+		if ( null === $held ) {
+			$made = \LoyalSecurity\Support\Storage::insert_option_if_absent( self::PENDING_OPTION, $value, true );
+			return null === $made || $made;
+		}
+		if ( 0 === strpos( $held, LOYALSEC_DB_VERSION . '|' ) ) {
+			// This version already holds the claim (another request got there between our cached read and
+			// this one): never take over a LIVE claim, or two passes could run at once. Normally the retry in
+			// maybe_install() finishes an overdue one, but a stale object cache can hide the marker from that
+			// branch, so an overdue whole-pass claim is retried here, atomically (one request wins).
+			$parts = explode( '|', $held, 3 );
+			$due   = (int) ( $parts[1] ?? 0 );
+			return 'pass' === ( $parts[2] ?? '' ) && $due <= time() && self::claim_retry( array( $parts[0], $due, true ) );
+		}
+		return \LoyalSecurity\Support\Storage::swap_option( self::PENDING_OPTION, $held, $value );
+	}
+
+	/**
+	 * Self-heal, once a day and only in the admin: a site whose findings index went missing after
+	 * the upgrade (a restored backup, a manual DROP) gets it again. Cheap: one cached option read
+	 * on every admin request, two small queries once a day.
+	 */
+	public static function maybe_heal_findings_index(): void {
+		if ( LOYALSEC_DB_VERSION !== get_option( self::VERSION_OPTION, '' ) ) {
+			return; // An upgrade is still in progress: it builds the index itself.
+		}
+		$last = (string) get_option( self::CHECK_OPTION, '' );
+		if ( '' !== $last && (int) $last > time() - DAY_IN_SECONDS ) {
+			return;
+		}
+		$now = (string) time();
+		$won = '' === $last
+			? true === \LoyalSecurity\Support\Storage::insert_option_if_absent( self::CHECK_OPTION, $now, true )
+			: \LoyalSecurity\Support\Storage::swap_option( self::CHECK_OPTION, $last, $now );
+		if ( ! $won ) {
+			return;
+		}
+		try {
+			self::ensure_findings_index();
+		} catch ( \Throwable $e ) {
+			\LoyalSecurity\Support\Debug::log( 'findings index check failed - ' . $e->getMessage() );
 		}
 	}
 
@@ -220,6 +424,9 @@ class Installer {
 		// CSP violation reports. Grouped by (directive, blocked_uri) via the unique key so a
 		// noisy/repeated violation bumps `hits` instead of adding a row per occurrence — this
 		// bounds table size independently of the age-based retention pruned in Cron::prune_logs().
+		// The key is 60 * 4 + 190 * 4 = 1,000 bytes on utf8mb4, the most MyISAM accepts (with 191 it
+		// was 1,004: error 1071 on MySQL, the table was never created). A table that already has the
+		// 191-character key keeps it: dbDelta compares keys without their prefix lengths.
 		$queries[] = "CREATE TABLE {$prefix}csp_violations (
 			id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
 			directive VARCHAR(60) NOT NULL DEFAULT '',
@@ -230,12 +437,198 @@ class Installer {
 			first_seen DATETIME NOT NULL DEFAULT '0000-00-00 00:00:00',
 			last_seen DATETIME NOT NULL DEFAULT '0000-00-00 00:00:00',
 			PRIMARY KEY  (id),
-			UNIQUE KEY group_key (directive, blocked_uri(191)),
+			UNIQUE KEY group_key (directive, blocked_uri(190)),
 			KEY last_seen (last_seen)
 		) {$charset};";
 
 		foreach ( $queries as $sql ) {
 			dbDelta( $sql );
 		}
+	}
+
+	/**
+	 * Make sure `scan_findings` has its `path_rule` index (schema 1.4.1). The de-dupe lookup of
+	 * every new finding (status, path, rule) used to read every open row; on a table with
+	 * hundreds of thousands of open findings that is a second or more per finding.
+	 *
+	 * The key is NOT part of the CREATE TABLE schema, so creating the table can never fail on it;
+	 * a new install's table is empty and gets it here at once. Small tables get it now (a fraction
+	 * of a second). A big one gets it from a one-off cron event instead, because adding an index
+	 * there can take a minute or more and must not run inside a page load. Returns false while the
+	 * index is still to be built (or the table does not exist yet), so the caller keeps the old
+	 * schema version and tries again later.
+	 */
+	public static function ensure_findings_index(): bool {
+		global $wpdb;
+		$table = $wpdb->prefix . 'loyalsec_scan_findings';
+		$state = self::findings_index_state( $table );
+		if ( 'present' === $state ) {
+			return true;
+		}
+		if ( 'missing' === $state || 'unknown' === $state ) {
+			self::log_once( 'findings table ' . ( 'missing' === $state ? 'does not exist yet' : 'could not be inspected' ) );
+			return false;
+		}
+
+		/**
+		 * Filters how many rows `scan_findings` may hold for its index to be added during a request.
+		 *
+		 * @param int $rows Default 20000.
+		 */
+		$inline = max( 0, (int) apply_filters( 'loyalsec_findings_index_inline_rows', self::INLINE_ROWS ) );
+		// A bounded count: reads at most $inline + 1 index entries, however big the table is.
+		$rows = (int) $wpdb->get_var( $wpdb->prepare( 'SELECT COUNT(*) FROM ( SELECT 1 FROM %i LIMIT %d ) AS bounded', $table, $inline + 1 ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- one-off schema upgrade.
+		if ( $rows <= $inline ) {
+			return self::add_findings_index( $table, false, 'different' === $state );
+		}
+
+		if ( ! wp_next_scheduled( self::FINDINGS_INDEX_HOOK ) ) {
+			wp_schedule_single_event( time() + 30, self::FINDINGS_INDEX_HOOK );
+		}
+		return false;
+	}
+
+	/**
+	 * Cron handler: build the findings index on a big table. One builder at a time; a failure is
+	 * logged and leaves the old schema version, and the pending retry schedules another try.
+	 *
+	 * @return bool True when the index exists afterwards.
+	 */
+	public static function build_findings_index(): bool {
+		global $wpdb;
+		$table = $wpdb->prefix . 'loyalsec_scan_findings';
+		$state = self::findings_index_state( $table );
+		if ( 'present' === $state ) {
+			self::finish_pending();
+			return true;
+		}
+		if ( 'absent' !== $state && 'different' !== $state ) {
+			return false;
+		}
+		$token = self::lock();
+		if ( '' === $token ) {
+			return false; // Another builder is running.
+		}
+		try {
+			// The ALTER keeps running on the server even if the visitor who triggered cron goes away;
+			// this request must still get to record the result.
+			if ( function_exists( 'ignore_user_abort' ) ) {
+				ignore_user_abort( true );
+			}
+			$done = self::add_findings_index( $table, true, 'different' === $state );
+		} finally {
+			\LoyalSecurity\Support\Storage::delete_option_if( self::LOCK_OPTION, $token );
+		}
+		if ( $done ) {
+			self::finish_pending();
+		}
+		return $done;
+	}
+
+	/**
+	 * The index exists now: make the pending retry due at once, so the very next request (which does
+	 * no schema work, only this check) records the new version.
+	 */
+	private static function finish_pending(): void {
+		$pending = self::pending();
+		if ( null !== $pending ) {
+			update_option( self::PENDING_OPTION, self::marker( LOYALSEC_DB_VERSION, 0, $pending[2] ), true );
+		}
+	}
+
+	/**
+	 * Add the index with the least locking the server offers (InnoDB: online, writes continue).
+	 * Waiting for the table's metadata lock is bounded, so a long-running query cannot park this
+	 * statement, and every query queued behind it, for the server's default of a year.
+	 *
+	 * @param string $table    Table name.
+	 * @param bool   $deferred True in the cron run.
+	 * @param bool   $replace  True when a key of that name with other columns has to be dropped first.
+	 */
+	private static function add_findings_index( string $table, bool $deferred, bool $replace ): bool {
+		global $wpdb;
+		/**
+		 * Filters how many seconds the index build may wait for a lock on the table.
+		 *
+		 * @param int  $seconds  Default 5 inside a request, 60 in the cron run.
+		 * @param bool $deferred True in the cron run.
+		 */
+		$wait  = max( 1, (int) apply_filters( 'loyalsec_findings_index_lock_wait', $deferred ? 60 : 5, $deferred ) );
+		$quiet = $wpdb->suppress_errors( true );
+		$prev  = $wpdb->get_var( 'SELECT @@SESSION.lock_wait_timeout' ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- session setting.
+		$wpdb->query( $wpdb->prepare( 'SET SESSION lock_wait_timeout = %d', $wait ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- session setting.
+		$res = $replace
+			? $wpdb->query( $wpdb->prepare( 'ALTER TABLE %i DROP KEY %i, ADD KEY %i ( path(128), rule )', $table, self::FINDINGS_INDEX, self::FINDINGS_INDEX ) ) // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.DirectDatabaseQuery.SchemaChange -- one-off schema upgrade.
+			: $wpdb->query( $wpdb->prepare( 'ALTER TABLE %i ADD KEY %i ( path(128), rule )', $table, self::FINDINGS_INDEX ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.DirectDatabaseQuery.SchemaChange -- one-off schema upgrade.
+		$err = (string) $wpdb->last_error;
+		if ( null !== $prev ) {
+			$wpdb->query( $wpdb->prepare( 'SET SESSION lock_wait_timeout = %d', (int) $prev ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- restores the session setting.
+		}
+		$wpdb->suppress_errors( $quiet );
+		if ( false === $res ) {
+			if ( $deferred ) {
+				\LoyalSecurity\Support\Debug::log( 'findings index postponed - ' . $err );
+			} else {
+				self::log_once( $err );
+			}
+			return false;
+		}
+		return 'present' === self::findings_index_state( $table );
+	}
+
+	/**
+	 * Log a postponed step, but only the first time: while a retry is pending it is not repeated.
+	 */
+	private static function log_once( string $message ): void {
+		if ( null === self::pending() ) {
+			\LoyalSecurity\Support\Debug::log( 'findings index postponed - ' . $message );
+		}
+	}
+
+	/**
+	 * Whether the findings index is there: 'missing' (no table), 'present', 'absent' (the table
+	 * lacks it), 'different' (a key of that name with other columns) or 'unknown' (the database
+	 * did not answer).
+	 */
+	private static function findings_index_state( string $table ): string {
+		global $wpdb;
+		$quiet  = $wpdb->suppress_errors( true );
+		$tables = $wpdb->get_results( $wpdb->prepare( 'SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = %s', $table ), ARRAY_A ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- schema inspection.
+		if ( ! is_array( $tables ) ) {
+			$wpdb->suppress_errors( $quiet );
+			return 'unknown'; // A failed SELECT gives null; an empty answer is an empty array.
+		}
+		if ( array() === $tables ) {
+			$wpdb->suppress_errors( $quiet );
+			return 'missing';
+		}
+		$rows = $wpdb->get_results( $wpdb->prepare( 'SHOW INDEX FROM %i WHERE Key_name = %s', $table, self::FINDINGS_INDEX ), ARRAY_A ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- schema inspection.
+		$wpdb->suppress_errors( $quiet );
+		if ( ! is_array( $rows ) ) {
+			return 'unknown';
+		}
+		if ( array() === $rows ) {
+			return 'absent';
+		}
+		usort( $rows, static fn( $a, $b ) => (int) $a['Seq_in_index'] <=> (int) $b['Seq_in_index'] );
+		$columns = array_map( static fn( $r ) => $r['Column_name'] . ':' . (string) ( $r['Sub_part'] ?? '' ), $rows );
+		return self::FINDINGS_INDEX_COLUMNS === $columns ? 'present' : 'different';
+	}
+
+	/**
+	 * Take the builder lock (atomic create, or a compare-and-set over an expired one).
+	 *
+	 * @return string The token to release it with, or '' when another builder holds it.
+	 */
+	private static function lock(): string {
+		$token = ( time() + self::LOCK_TTL ) . '|' . \LoyalSecurity\Support\Storage::random_hex( 16 );
+		if ( true === \LoyalSecurity\Support\Storage::insert_option_if_absent( self::LOCK_OPTION, $token, false ) ) {
+			return $token;
+		}
+		$held = \LoyalSecurity\Support\Storage::read_option_uncached( self::LOCK_OPTION );
+		if ( null === $held || (int) strtok( $held, '|' ) > time() ) {
+			return '';
+		}
+		return \LoyalSecurity\Support\Storage::swap_option( self::LOCK_OPTION, $held, $token ) ? $token : '';
 	}
 }

@@ -173,7 +173,12 @@ function loyalsec_list_backups( $storage ) {
 	if ( ! $storage || ! is_dir( $storage ) ) {
 		return $out;
 	}
-	foreach ( (array) glob( rtrim( $storage, '/' ) . '/*', GLOB_ONLYDIR ) as $dir ) {
+	// Not glob(): a path containing "[" or "{" would be read as a pattern.
+	foreach ( (array) scandir( $storage ) as $entry ) {
+		$dir = rtrim( $storage, '/' ) . '/' . $entry;
+		if ( '.' === substr( $entry, 0, 1 ) || ! is_dir( $dir ) ) {
+			continue;
+		}
 		$mf = $dir . '/manifest.json';
 		if ( is_file( $mf ) ) {
 			$data = json_decode( (string) file_get_contents( $mf ), true );

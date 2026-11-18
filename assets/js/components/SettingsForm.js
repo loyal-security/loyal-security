@@ -13,6 +13,7 @@ import { settingHelp, settingLabel } from '../settings-help.js';
 import { useStore } from '../store.js';
 import { useIsAdvancedView } from './ViewMode.js';
 import { __, interpolate } from '../i18n.js';
+import { AutoWhitelistSettings } from './WhitelistManager.js';
 
 /** Friendly labels + module ordering. Exported for reuse anywhere else a module id needs to
  * read as a name a human recognizes (e.g. the Hub fleet card's "modules active" list). */
@@ -378,6 +379,10 @@ export function SettingsForm() {
 			control = h( 'input', { id, name: id, type: 'number', value, onChange: ( e ) => update( Number( e.target.value ) ) } );
 		} else if ( Array.isArray( value ) ) {
 			control = h( ListField, { value, onCommit: update, id } );
+			// The addresses allowed automatically at login are not part of this list (KAN-160): shown below it, read only, with a Remove.
+			if ( 'firewall.ip_whitelist' === id ) {
+				control = h( 'div', null, control, h( AutoWhitelistSettings, { store } ) );
+			}
 		} else {
 			control = h( 'input', {
 				id, name: id,

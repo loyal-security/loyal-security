@@ -55,7 +55,7 @@ class CompetitorImporter {
 	 * Read every source, merge into this plugin's ban list + IP whitelist, and report exactly
 	 * what was found and applied per source.
 	 *
-	 * @return array<string, array{found:int, imported:int, whitelisted:int, error:?string}>
+	 * @return array<string, array{found:int, imported:int, whitelisted:int, skipped:int, error:?string, skipped_note?:string}>
 	 */
 	public function import(): array {
 		$report = array();
@@ -66,10 +66,15 @@ class CompetitorImporter {
 	}
 
 	/**
-	 * @return array{found:int, imported:int, whitelisted:int, error:?string}
+	 * `skipped` counts allowed-list entries that were not taken over (KAN-172): a range that fails the same
+	 * save-time check the Settings screen applies ({@see WhitelistRanges::check_entry()}: too wide, reserved
+	 * space, overlaps a proxy or CDN), a range beyond the cap, or text that is no address. One bad entry never
+	 * fails the import.
+	 *
+	 * @return array{found:int, imported:int, whitelisted:int, skipped:int, error:?string, skipped_note?:string}
 	 */
 	private function import_source( string $slug ): array {
-		$result = array( 'found' => 0, 'imported' => 0, 'whitelisted' => 0, 'error' => null );
+		$result = array( 'found' => 0, 'imported' => 0, 'whitelisted' => 0, 'skipped' => 0, 'error' => null );
 		try {
 			$data = $this->read_source( $slug );
 		} catch ( \Throwable $e ) {
@@ -91,14 +96,51 @@ class CompetitorImporter {
 		if ( ! empty( $data['whitelisted'] ) ) {
 			$current = (array) $this->settings->get( 'firewall', 'ip_whitelist', array() );
 			$merged  = $current;
+			$ranges  = count( array_filter( $current, static fn( $e ) => is_string( $e ) && false !== strpos( $e, '/' ) ) );
 			foreach ( array_unique( $data['whitelisted'] ) as $ip ) {
-				if ( Ip::is_valid( $ip ) && ! in_array( $ip, $merged, true ) ) {
-					$merged[]                = $ip;
+				$ip = (string) $ip;
+				if ( false !== strpos( $ip, '/' ) ) {
+					// A range gets the Settings screen's save-time check (width floor, reserved space, proxy overlap);
+					// a one-address range comes back as the plain address.
+					$checked = WhitelistRanges::check_entry( $ip );
+					if ( null !== $checked['error'] ) {
+						++$result['skipped'];
+						continue;
+					}
+					$ip = $checked['value'];
+					if ( $checked['is_range'] ) {
+						$known = array_map( static fn( $e ) => Ip::canonical_cidr( is_scalar( $e ) ? (string) $e : '' ), $merged );
+						if ( in_array( Ip::canonical_cidr( $ip ), $known, true ) ) {
+							continue;
+						}
+						if ( $ranges >= WhitelistRanges::MAX_RANGES ) {
+							++$result['skipped'];
+							continue;
+						}
+						++$ranges;
+						$merged[] = $ip;
+						++$result['whitelisted'];
+						continue;
+					}
+				}
+				if ( ! Ip::is_valid( $ip ) ) {
+					++$result['skipped'];
+					continue;
+				}
+				if ( ! in_array( $ip, $merged, true ) ) {
+					$merged[] = $ip;
 					++$result['whitelisted'];
 				}
 			}
 			if ( $result['whitelisted'] > 0 ) {
 				$this->settings->update_module( 'firewall', array( 'ip_whitelist' => array_values( $merged ) ) );
+			}
+			if ( $result['skipped'] > 0 ) {
+				$result['skipped_note'] = sprintf(
+					/* translators: %d: number of allowed-list entries that were not imported. */
+					_n( '%d allowed entry was skipped: it is not a valid address, it is a range that is too wide or overlaps a proxy or CDN, or the list already holds the most ranges it can.', '%d allowed entries were skipped: they are not valid addresses, they are ranges that are too wide or overlap a proxy or CDN, or the list already holds the most ranges it can.', $result['skipped'], 'loyal-security' ),
+					$result['skipped']
+				);
 			}
 		}
 

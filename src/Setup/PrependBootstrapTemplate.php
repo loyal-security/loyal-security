@@ -39,6 +39,13 @@ defined( 'ABSPATH' ) || exit;
  * eligible virtual-patch rule — so without the fix, Standard Mode could silently execute the
  * relocated copy instead of the plugin's own, invisible until the two diverge (e.g. a plugin
  * update landing a fix that hasn't been resynced to `waf-kernel/` yet).
+ *
+ * Since KAN-80 the copy's classes live under their own root namespace
+ * (`LoyalSecurityWafKernel\`, see {@see WafKernelBundler::KERNEL_NAMESPACE}), so the two sets of
+ * classes can no longer shadow each other at all, and the script defines
+ * LOYALSEC_WAF_KERNEL_ISOLATED to say so. This file is a frozen contract with the plugin: it is
+ * rendered with the new names directly, and the bundled sources are renamed by
+ * {@see WafKernelBundler::deployed_source()}.
  */
 class PrependBootstrapTemplate {
 
@@ -74,12 +81,25 @@ if ( ! defined( 'LOYALSEC_WAF_PREPEND' ) ) {
 	define( 'LOYALSEC_WAF_PREPEND', true );
 }
 
+// This copy declares its classes under its own namespace (LoyalSecurityWafKernel\), so it can never
+// shadow the plugin's own classes. A copy written by 1.5.6 or older does not define this, and
+// StaleKernelGuard treats it as one that must be refreshed before the plugin boots (KAN-80).
+if ( ! defined( 'LOYALSEC_WAF_KERNEL_ISOLATED' ) ) {
+	define( 'LOYALSEC_WAF_KERNEL_ISOLATED', true );
+}
+
 // The plugin version that rendered this copy (filled in by render()). The plugin compares it with
 // its own version before it boots: the classes this file loads stay in memory for the whole
 // request, so a copy left behind by an update must be refreshed before the new plugin runs
 // against it. See StaleKernelGuard. Defined before anything below can return early.
 if ( ! defined( 'LOYALSEC_WAF_KERNEL_VERSION' ) ) {
 	define( 'LOYALSEC_WAF_KERNEL_VERSION', '__LOYALSEC_KERNEL_VERSION__' );
+}
+
+// Fingerprint of the source files this copy was rendered from (KAN-87), or '' when the build did not
+// ship one. The plugin's resync compares version and fingerprint together.
+if ( ! defined( 'LOYALSEC_WAF_KERNEL_FINGERPRINT' ) ) {
+	define( 'LOYALSEC_WAF_KERNEL_FINGERPRINT', '__LOYALSEC_KERNEL_FINGERPRINT__' );
 }
 
 /**
@@ -103,7 +123,7 @@ if ( ! defined( 'LOYALSEC_WAF_KERNEL_VERSION' ) ) {
 if ( ! function_exists( 'loyalsec_waf_block' ) ) {
 	function loyalsec_waf_block( $req, $storage, $type, $context, $status ) {
 		try {
-			( new \LoyalSecurity\Waf\Logger( $storage ) )->record( $type, $req, $context );
+			( new \LoyalSecurityWafKernel\Waf\Logger( $storage ) )->record( $type, $req, $context );
 		} catch ( \Throwable $e ) {
 			// Logging must never prevent the block.
 		}
@@ -114,11 +134,16 @@ if ( ! function_exists( 'loyalsec_waf_block' ) ) {
 			header( 'Content-Type: text/html; charset=utf-8' );
 			header( 'X-LoyalSec-WAF: blocked' );
 			if ( 429 === $code ) {
-				header( 'Retry-After: 60' );
+				// The query limiter knows when its window frees up; every other 429 waits a minute.
+				$retry = isset( $context['retry_after'] ) ? (int) $context['retry_after'] : 60;
+				header( 'Retry-After: ' . ( $retry >= 1 && $retry <= 86400 ? $retry : 60 ) );
 			}
 		}
 
 		$ref = isset( $context['rule'] ) ? (string) $context['rule'] : 'policy';
+		if ( 'waf.query_cardinality' === $type ) {
+			$ref = 'query-limit';
+		}
 		// Plain, unstyled page: WordPress (and so wp_enqueue_style) is not loaded here.
 		echo '<!doctype html><html><head><meta charset="utf-8"><title>Request blocked</title></head>'
 			. '<body><h1>Request blocked</h1>'
@@ -145,6 +170,9 @@ if ( ! function_exists( 'loyalsec_waf_block' ) ) {
 	// into a plain local (the WAF classes are not autoloaded yet) and hand it to RequestContext
 	// once available. Fail-safe: a failed read yields false and RequestContext falls back.
 	$loyalsec_raw_body = @file_get_contents( 'php://input' ); // phpcs:ignore WordPress.WP.AlternativeFunctions, WordPress.PHP.NoSilencedErrors
+	// This copy's RequestContext is not the one the plugin uses after WordPress starts, so the buffered body
+	// is also left in a global the plugin's own RequestContext picks up (it cannot read php://input twice).
+	$GLOBALS['loyalsec_waf_raw_body'] = is_string( $loyalsec_raw_body ) ? substr( $loyalsec_raw_body, 0, 262144 ) : null;
 
 	$config_file = __DIR__ . '/waf-config.php';
 	if ( ! is_file( $config_file ) ) {
@@ -173,7 +201,15 @@ if ( ! function_exists( 'loyalsec_waf_block' ) ) {
 	// feed_dir and kept the feed inside $storage.
 	$feed_dir = isset( $config['feed_dir'] ) ? (string) $config['feed_dir'] : rtrim( $storage, '/\\' ) . '/feed';
 
-	// Minimal PSR-4 autoloader for the LoyalSecurity\ namespace (Waf + Support classes).
+	// Tells the plugin (CspModule::early_report_active()) that THIS copy answers CSP reports itself (KAN-121), so
+	// the page header always carries report-uri and the sampling happens per report in step 1-csp below. Defined
+	// here, before any early return, from the config this copy actually loaded: a stale copy without this step
+	// never defines it and the plugin keeps sampling per page view, as before.
+	if ( isset( $config['csp_report']['enabled'] ) && ! empty( $config['csp_report']['enabled'] ) && ! defined( 'LOYALSEC_WAF_CSP_REPORT_EARLY' ) ) {
+		define( 'LOYALSEC_WAF_CSP_REPORT_EARLY', true );
+	}
+
+	// Minimal PSR-4 autoloader for the LoyalSecurityWafKernel\ namespace (Waf + Support classes).
 	// Stored in a variable (not registered anonymously) so it can be explicitly unregistered
 	// below — without this, the registration would outlive this file's execution for the rest
 	// of the request, and if WordPress boots afterward in the same request (the normal case),
@@ -183,7 +219,7 @@ if ( ! function_exists( 'loyalsec_waf_block' ) ) {
 	// which FirewallModule::enforce_auth_gate() instantiates on `init` in BOTH modes regardless
 	// of whether the prepend itself found an eligible virtual-patch rule this request).
 	$loyalsec_loader = static function ( $class ) use ( $src_dir ) {
-		$prefix = 'LoyalSecurity\\';
+		$prefix = 'LoyalSecurityWafKernel\\';
 		if ( 0 !== strncmp( $class, $prefix, strlen( $prefix ) ) ) {
 			return;
 		}
@@ -201,9 +237,9 @@ if ( ! function_exists( 'loyalsec_waf_block' ) ) {
 
 		// Hand the early-buffered raw body to RequestContext so capture() sees the full payload
 		// even for urlencoded/multipart POSTs (where php://input is now empty post-parse).
-		\LoyalSecurity\Waf\RequestContext::prime_raw_body( is_string( $loyalsec_raw_body ) ? $loyalsec_raw_body : null );
+		\LoyalSecurityWafKernel\Waf\RequestContext::prime_raw_body( is_string( $loyalsec_raw_body ) ? $loyalsec_raw_body : null );
 
-		$req = \LoyalSecurity\Waf\RequestContext::capture( $trust_proxy, $trusted_proxies );
+		$req = \LoyalSecurityWafKernel\Waf\RequestContext::capture( $trust_proxy, $trusted_proxies );
 
 		// Self-test sentinel: lets the Setup Wizard verify the prepend executed.
 		if ( isset( $req->headers['x-loyalsec-selftest'] ) ) {
@@ -211,7 +247,7 @@ if ( ! function_exists( 'loyalsec_waf_block' ) ) {
 			// Allow the request to continue; do not block the self-test probe.
 		}
 
-		$store = new \LoyalSecurity\Waf\FileStore( $storage );
+		$store = new \LoyalSecurityWafKernel\Waf\FileStore( $storage );
 
 		// An unresolved client IP falls back to the shared 0.0.0.0 sentinel; IP-keyed checks
 		// (ban, rate-limit) skip it so every unresolved request isn't pooled into one bucket.
@@ -219,7 +255,7 @@ if ( ! function_exists( 'loyalsec_waf_block' ) ) {
 		$ip_unresolved = ( '' === $req->ip || '0.0.0.0' === $req->ip );
 		// Behind a proxy that is not in Trusted proxies every visitor shares its internal address;
 		// treat that like an unresolved address so one visitor's ban or limit is not everyone's.
-		$ip_unresolved = $ip_unresolved || \LoyalSecurity\Support\Ip::behind_unknown_proxy( $req->ip, $_SERVER );
+		$ip_unresolved = $ip_unresolved || \LoyalSecurityWafKernel\Support\Ip::behind_unknown_proxy( $req->ip, $_SERVER );
 
 		// Effective IP allowlist (manual list + still-valid auto-added admin IPs), baked into
 		// waf-config.php at write time. Standard Mode bypasses ALL checks for these IPs,
@@ -229,8 +265,21 @@ if ( ! function_exists( 'loyalsec_waf_block' ) ) {
 		// The baked list is in canonical spelling (FirewallModule::effective_ip_whitelist()), so the
 		// visitor's address is compared in that spelling too. Ip.php is deployed with this file by
 		// WafKernelBundler::sync(), so the two always come from the same plugin version.
-		if ( ! $ip_unresolved && in_array( \LoyalSecurity\Support\Ip::canonical( $req->ip ), array_map( 'strval', (array) ( $config['ip_whitelist'] ?? array() ) ), true ) ) {
-			return;
+		// An entry may also be a CIDR range (KAN-159): the kernel copy's own matcher answers, guarded for an older copy
+		// (which keeps exact matching only: a range then simply does not exempt anyone, the safe side) and for a throw.
+		$loyalsec_whitelist = array_map( 'strval', (array) ( $config['ip_whitelist'] ?? array() ) );
+		if ( ! $ip_unresolved ) {
+			$loyalsec_allowed = in_array( \LoyalSecurityWafKernel\Support\Ip::canonical( $req->ip ), $loyalsec_whitelist, true );
+			if ( ! $loyalsec_allowed && method_exists( '\LoyalSecurityWafKernel\Support\Ip', 'in_whitelist' ) ) {
+				try {
+					$loyalsec_allowed = \LoyalSecurityWafKernel\Support\Ip::in_whitelist( (string) $req->ip, $loyalsec_whitelist );
+				} catch ( \Throwable $loyalsec_e ) {
+					$loyalsec_allowed = false;
+				}
+			}
+			if ( $loyalsec_allowed ) {
+				return;
+			}
 		}
 
 		// 1) Ban check — fastest rejection path.
@@ -239,12 +288,147 @@ if ( ! function_exists( 'loyalsec_waf_block' ) ) {
 			return;
 		}
 
+		// 1-csp) CSP violation reports (KAN-121). Every browser report is a POST to the plugin's REST route, and
+		// answered by WordPress it costs a full boot with every plugin (about half a second on a shop), which on a
+		// busy site made reports the largest share of PHP work. This step answers them here, before WordPress
+		// loads: a banned address is already refused above; everything below is cheap and file-based. The report is
+		// sampled 1 in N HERE (the page header no longer draws, so a cached page cannot freeze the rate), counted
+		// per address, and a kept one is appended to a small spool file that the plugin drains from WP-Cron or
+		// when its CSP screens open. No WordPress code, no database, no WAF event for these requests.
+		// Fail-open and narrow: only the exact report route (both URL spellings), only POST, only when the config
+		// carries csp_report; anything else, and any failure inside, carries on to the normal checks below.
+		$loyalsec_csp = isset( $config['csp_report'] ) && is_array( $config['csp_report'] ) ? $config['csp_report'] : array();
+		if ( ! empty( $loyalsec_csp['enabled'] ) && 'POST' === $req->method && is_string( $loyalsec_raw_body ) ) {
+			try {
+				$loyalsec_csp_route  = '/loyal-security/v1/csp/report';
+				$loyalsec_csp_prefix = strtolower( (string) ( $config['rest_prefix'] ?? '/wp-json/' ) );
+				$loyalsec_csp_hit    = false;
+				// Pretty spelling: the configured REST prefix plus the route, in the path as sent or percent-decoded
+				// once (what WordPress's own routing also tries); a trailing slash is tolerated. Plain permalinks
+				// have a bare "/" prefix, which has no pretty spelling.
+				if ( '' !== $loyalsec_csp_prefix && '/' !== $loyalsec_csp_prefix ) {
+					$loyalsec_csp_want = rtrim( $loyalsec_csp_prefix, '/' ) . $loyalsec_csp_route;
+					foreach ( array( (string) $req->path, rawurldecode( (string) $req->path ) ) as $loyalsec_csp_view ) {
+						if ( strtolower( rtrim( $loyalsec_csp_view, '/' ) ) === $loyalsec_csp_want ) {
+							$loyalsec_csp_hit = true;
+							break;
+						}
+					}
+				}
+				// Query spelling: ?rest_route=/loyal-security/v1/csp/report on the front controller (a path that ends in
+				// a slash or index.php), the only place WordPress reads rest_route from.
+				if ( ! $loyalsec_csp_hit && isset( $req->get['rest_route'] ) && is_string( $req->get['rest_route'] )
+					&& strtolower( rtrim( $req->get['rest_route'], '/' ) ) === $loyalsec_csp_route
+					&& ( '/' === substr( (string) $req->path, -1 ) || '/index.php' === strtolower( substr( (string) $req->path, -10 ) ) ) ) {
+					$loyalsec_csp_hit = true;
+				}
+				if ( $loyalsec_csp_hit ) {
+					// Returns true when the report is answered here (kept, or dropped on purpose), false to fall through.
+					$loyalsec_csp_answered = ( static function () use ( $loyalsec_csp, $loyalsec_raw_body, $req, $store, $ip_unresolved ) {
+						$max = min( 65536, max( 1, (int) ( $loyalsec_csp['max_bytes'] ?? 16384 ) ) );
+						// Over the cap by the declared length or the real body: dropped unread, like the REST handler.
+						if ( (int) ( $_SERVER['CONTENT_LENGTH'] ?? 0 ) > $max || strlen( $loyalsec_raw_body ) > $max ) {
+							return true;
+						}
+						// The REST handler ignores a body that is not a JSON object or array; so does this.
+						if ( ! is_array( json_decode( $loyalsec_raw_body, true ) ) ) {
+							return true;
+						}
+						$ip = \LoyalSecurityWafKernel\Support\Ip::canonical( (string) $req->ip );
+						// 120 reports per address per minute (CspReportThrottle::IP_LIMIT); an unresolved or shared
+						// proxy address is never limited, so unrelated visitors are not pooled (the spool cap below
+						// still bounds the work).
+						if ( ! $ip_unresolved ) {
+							$rate = $store->hit_rate( 'csp|' . $ip, 120, 60 );
+							if ( ! empty( $rate['exceeded'] ) ) {
+								// Not answered here: an address past its report limit carries on through the normal
+								// steps (burst shield, rate limit, bans), so a flood of reports is banned like any other.
+								return false;
+							}
+						}
+						// The endpoint sample: keep 1 in N. The plugin scales the hits it records by the same N.
+						$n = min( 100, max( 1, (int) ( $loyalsec_csp['sample'] ?? 1 ) ) );
+						if ( $n > 1 && 1 !== random_int( 1, $n ) ) {
+							return true;
+						}
+						// This report took its draw here. If the step then cannot keep it (no spool folder, a failed
+						// write) and falls through, WordPress must not draw again (CspController::receive_report()).
+						$GLOBALS['loyalsec_csp_sampled'] = true;
+						$dir = rtrim( (string) ( $loyalsec_csp['spool_dir'] ?? '' ), '/\\' );
+						if ( '' === $dir || ( ! is_dir( $dir ) && ! @mkdir( $dir, 0750, true ) && ! is_dir( $dir ) ) ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors, WordPress.WP.AlternativeFunctions
+							return false;
+						}
+						// Kept reports per address are limited as well (30 per 5 minutes; an unresolved or shared address
+						// shares one larger allowance), so one source cannot fill the spool between two drains and
+						// leave no room for other visitors' reports.
+						$keep = $store->hit_rate( 'csp-keep|' . ( $ip_unresolved ? 'shared' : $ip ), $ip_unresolved ? 300 : 30, 300 );
+						if ( ! empty( $keep['exceeded'] ) ) {
+							return true;
+						}
+						// Only what the plugin reads from a report is kept, each part cut to the length it is stored at, so
+						// a line is about 1 KB however large the posted body was (the 16 KB cap alone would let a handful
+						// of reports fill the spool). The classic wrapper is rebuilt so the plugin parses it as any report.
+						$decoded = json_decode( $loyalsec_raw_body, true );
+						$report  = ( isset( $decoded['csp-report'] ) && is_array( $decoded['csp-report'] ) ) ? $decoded['csp-report'] : $decoded;
+						$pick    = static function ( $report, $keys, $len ) {
+							foreach ( $keys as $k ) {
+								if ( isset( $report[ $k ] ) && is_scalar( $report[ $k ] ) ) {
+									return substr( (string) $report[ $k ], 0, $len );
+								}
+							}
+							return '';
+						};
+						// A cut can end inside a multibyte character: JSON_INVALID_UTF8_IGNORE (PHP 7.2+) drops the partial bytes
+						// instead of failing the whole report.
+						$slim = json_encode( // phpcs:ignore WordPress.WP.AlternativeFunctions.json_encode_json_encode
+							array(
+								'csp-report' => array(
+									'blocked-uri'        => $pick( $report, array( 'blocked-uri', 'blockedURL' ), 500 ),
+									'violated-directive' => $pick( $report, array( 'violated-directive', 'effectiveDirective' ), 100 ),
+									'document-uri'       => $pick( $report, array( 'document-uri', 'documentURL' ), 500 ),
+									'referrer'           => $pick( $report, array( 'referrer' ), 500 ),
+								),
+							),
+							JSON_INVALID_UTF8_IGNORE
+						);
+						if ( ! is_string( $slim ) ) {
+							return true; // Text that cannot be encoded (invalid UTF-8) is not a report worth keeping.
+						}
+						// One line per report; the body travels base64-encoded, so no byte of it can end the line.
+						$line = json_encode( array( 'v' => 1, 't' => time(), 'n' => $n, 'ip' => $ip, 'b' => base64_encode( $slim ) ) ); // phpcs:ignore WordPress.WP.AlternativeFunctions.json_encode_json_encode
+						if ( ! is_string( $line ) ) {
+							return false;
+						}
+						$line .= "\n";
+						// Hard cap on what waits for the plugin (the file being read counts too): a full spool drops
+						// new reports rather than growing.
+						clearstatcache();
+						$used = (int) @filesize( $dir . '/reports.spool' ) + (int) @filesize( $dir . '/reports.drain' ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
+						if ( $used + strlen( $line ) > 524288 ) {
+							return true;
+						}
+						// A write that fails (read-only folder) is not answered: WordPress handles the report instead.
+						return false !== @file_put_contents( $dir . '/reports.spool', $line, FILE_APPEND | LOCK_EX ); // phpcs:ignore WordPress.PHP.NoSilencedErrors, WordPress.WP.AlternativeFunctions
+					} )();
+					if ( $loyalsec_csp_answered ) {
+						if ( ! headers_sent() ) {
+							header( 'HTTP/1.1 204 No Content' );
+							header( 'X-LoyalSec-CSP: early' );
+						}
+						exit;
+					}
+				}
+			} catch ( \Throwable $loyalsec_e ) {
+				// Anything unexpected: WordPress handles the report exactly as before.
+			}
+		}
+
 		// 1a) Trusted users. Administrators and editors signed in through WordPress carry a
 		// cookie signed with this site's key (see TrustToken); Standard Mode gives them the same
 		// pass right after the ban check.
 		$loyalsec_trust_key = (string) ( $config['trust_key'] ?? '' );
-		if ( '' !== $loyalsec_trust_key && isset( $req->cookie[ \LoyalSecurity\Waf\TrustToken::COOKIE ] )
-			&& \LoyalSecurity\Waf\TrustToken::verify( (string) $req->cookie[ \LoyalSecurity\Waf\TrustToken::COOKIE ], $loyalsec_trust_key, time() ) > 0 ) {
+		if ( '' !== $loyalsec_trust_key && isset( $req->cookie[ \LoyalSecurityWafKernel\Waf\TrustToken::COOKIE ] )
+			&& \LoyalSecurityWafKernel\Waf\TrustToken::verify( (string) $req->cookie[ \LoyalSecurityWafKernel\Waf\TrustToken::COOKIE ], $loyalsec_trust_key, time() ) > 0 ) {
 			return;
 		}
 
@@ -254,19 +438,69 @@ if ( ! function_exists( 'loyalsec_waf_block' ) ) {
 		// to a trusted user. Volume limits are never handed over.
 		$loyalsec_rest_prefix = strtolower( (string) ( $config['rest_prefix'] ?? '/wp-json/' ) );
 		$loyalsec_defer       = '' !== $loyalsec_trust_key
-			&& ( 0 === stripos( (string) ( $req->headers['authorization'] ?? '' ), 'basic ' ) || isset( $_SERVER['PHP_AUTH_USER'] ) )
-			&& ( isset( $req->get['rest_route'] ) || ( '' !== $loyalsec_rest_prefix && false !== strpos( strtolower( $req->path ), $loyalsec_rest_prefix ) ) );
+			&& ( 0 === stripos( (string) ( $req->headers['authorization'] ?? '' ), 'basic ' ) || isset( $_SERVER['PHP_AUTH_USER'] ) );
+		if ( $loyalsec_defer ) {
+			// is_rest_request() arrived after 1.5.x: a kernel copy from before it has no such method, and calling it
+			// would throw (KAN-177) and skip every check for this request. Such a copy gets the same test spelled out
+			// here, the way RequestContext::is_rest_request() answers it: the rest_route form, or the REST prefix in
+			// the raw or the once percent-decoded path (lower case, as the prefix is).
+			if ( method_exists( $req, 'is_rest_request' ) ) {
+				$loyalsec_defer = $req->is_rest_request( $loyalsec_rest_prefix );
+			} else {
+				$loyalsec_route = $req->get['rest_route'] ?? '';
+				$loyalsec_defer = ( is_string( $loyalsec_route ) && '' !== $loyalsec_route && '0' !== $loyalsec_route )
+					|| ( '' !== $loyalsec_rest_prefix
+						&& ( false !== strpos( strtolower( (string) $req->path ), $loyalsec_rest_prefix )
+							|| false !== strpos( strtolower( rawurldecode( (string) $req->path ) ), $loyalsec_rest_prefix ) ) );
+			}
+		}
 		$loyalsec_handover    = static function ( $type, $context, $status ) {
 			$GLOBALS['loyalsec_waf_deferred'] = array( 'type' => $type, 'context' => $context, 'status' => $status );
 		};
 
+		// Requests from this server itself (WP-Cron, Site Health, loopback checks) skip the volume
+		// limits below and, like Standard Mode (FirewallModule::inspect_request_unsafe(): `! $is_loopback`), every bot
+		// step (1b and 1d: a generic owner-blocked token such as "wordpress" is also in WordPress's own loopback User-Agent,
+		// KAN-175); bans above and the content checks after them still apply. Computed here, before the first bot step.
+		// Only when the visitor is the direct peer: behind a trusted proxy on this server every
+		// visitor arrives from 127.0.0.1 and must not count as the server itself.
+		$loyalsec_server_ips = isset( $config['server_ips'] ) ? array_map( 'strval', (array) $config['server_ips'] ) : array();
+		$loyalsec_own_server = ( $req->ip === (string) ( $_SERVER['REMOTE_ADDR'] ?? '' ) && $req->from_own_server( $loyalsec_server_ips ) )
+			|| in_array( $req->ip, $loyalsec_server_ips, true );
+		// Or the request carries this site's loopback key (added to its requests to itself), which
+		// recognises them even when they come back through a CDN or NAT with another address.
+		if ( ! $loyalsec_own_server && ! empty( $config['loopback_key'] ) && isset( $req->headers['x-loyalsec-loopback'] ) ) {
+			$loyalsec_own_server = hash_equals( (string) $config['loopback_key'], (string) $req->headers['x-loyalsec-loopback'] );
+		}
+
 		// 1b) Custom-blocked bot signatures — an admin-added block always wins, even over a
 		// builtin-trusted signature. Mirrors BotBlocker::evaluate()'s priority order exactly.
-		if ( ! $ip_unresolved && ! empty( $config['bot_rules']['blocked'] ) ) {
+		// In detection-only mode (KAN-173) the match is only recorded, with the same event and context Standard Mode
+		// writes (FirewallModule::maybe_block() in audit mode), and the request carries on through the later steps.
+		// Like BotBlocker::evaluate() this answers with ONE reason, so step 1d below skips a request recorded here.
+		$loyalsec_bot_recorded = false;
+		if ( ! $ip_unresolved && ! $loyalsec_own_server && ! empty( $config['bot_rules']['blocked'] ) ) {
 			$ua = strtolower( trim( (string) $req->user_agent ) );
 			foreach ( (array) $config['bot_rules']['blocked'] as $loyalsec_blocked_sig ) {
 				$loyalsec_blocked_sig = (string) $loyalsec_blocked_sig;
 				if ( '' !== $loyalsec_blocked_sig && false !== strpos( $ua, $loyalsec_blocked_sig ) ) {
+					if ( ! empty( $config['detection_only'] ) ) {
+						$loyalsec_bot_recorded = true; // Matched: nothing else may record or block this request as a bad agent.
+						try {
+							( new \LoyalSecurityWafKernel\Waf\Logger( $storage ) )->record(
+								'waf.bot.block',
+								$req,
+								array(
+									'reason'     => 'bad_user_agent:custom:' . $loyalsec_blocked_sig,
+									'user_agent' => substr( (string) $req->user_agent, 0, 200 ),
+									'audit_only' => true,
+								)
+							);
+						} catch ( \Throwable $loyalsec_e ) {
+							// A log that cannot be written must not stop the later checks.
+						}
+						break;
+					}
 					if ( $loyalsec_defer ) {
 						$loyalsec_handover( 'waf.bot.block', array( 'reason' => 'bad_user_agent:custom:' . $loyalsec_blocked_sig ), (int) ( $config['block_status'] ?? 403 ) );
 						return;
@@ -285,7 +519,8 @@ if ( ! function_exists( 'loyalsec_waf_block' ) ) {
 		// $loyalsec_bot_rate holds the matched signature's own requests/window — already
 		// resolved server-side from any per-signature bot_rate_overrides entry, see
 		// FirewallModule::export_bot_rules() — once verified; null means "use the everyday tier".
-		$loyalsec_bot_rate = null;
+		$loyalsec_bot_rate     = null;
+		$loyalsec_bot_verified = false; // A built-in good bot named in the UA is proven for this address (step 1d).
 		if ( ! $ip_unresolved && ! empty( $config['bot_verify']['enabled'] ) && ! empty( $config['bot_rules']['trusted'] ) ) {
 			$ua = strtolower( trim( (string) $req->user_agent ) );
 			foreach ( (array) $config['bot_rules']['trusted'] as $loyalsec_trusted ) {
@@ -294,57 +529,124 @@ if ( ! function_exists( 'loyalsec_waf_block' ) ) {
 					continue;
 				}
 				$suffixes = (array) ( $loyalsec_trusted['suffixes'] ?? array() );
-				if ( $suffixes ) {
-					// 86400 = one day in seconds (not WordPress's DAY_IN_SECONDS -- undefined pre-WP).
-					$ttl     = 86400 * (int) ( $config['bot_verify']['ttl_days'] ?? 30 );
-					$verdict = $store->bot_verdict( $req->ip, $ttl );
-					if ( null === $verdict ) {
-						$store->queue_bot_verification( $req->ip, $sig, $suffixes );
-					} elseif ( $verdict ) {
-						$loyalsec_bot_rate = array(
-							'requests' => (int) ( $loyalsec_trusted['requests'] ?? ( $config['bot_verify']['requests'] ?? 600 ) ),
-							'window'   => (int) ( $loyalsec_trusted['window'] ?? ( $config['bot_verify']['window'] ?? 60 ) ),
-						);
+				// Published IP ranges first (KAN-139): an address inside the operator's own ranges is
+				// verified with no DNS and no cache, IPv4 and IPv6. The group id is baked into the
+				// config; a config written before it existed has none and falls through to DNS. A data
+				// file that is missing or damaged gives an empty table (nobody in range), and a throw
+				// from the lookup counts as "not in range": it must never reach the catch around this
+				// whole bootstrap, which would let the request through unchecked.
+				$loyalsec_group = (string) ( $loyalsec_trusted['group'] ?? '' );
+				$loyalsec_range = false;
+				if ( '' !== $loyalsec_group && method_exists( '\LoyalSecurityWafKernel\Waf\BotSignatures', 'match_range' ) ) {
+					try {
+						$loyalsec_range = null !== \LoyalSecurityWafKernel\Waf\BotSignatures::match_range( (string) $req->ip, $loyalsec_group );
+					} catch ( \Throwable $loyalsec_e ) {
+						$loyalsec_range = false;
 					}
+				}
+				// The owner's own trusted IP ranges of a custom rule (KAN-153): the same instant, no-DNS proof,
+				// matched by the kernel copy's own routine. A throw counts as "not in range", as above, and
+				// a copy without the routine (an older bundle) simply proves nothing here.
+				if ( ! $loyalsec_range && ! empty( $loyalsec_trusted['ranges'] ) && method_exists( '\LoyalSecurityWafKernel\Waf\BotSignatures', 'in_custom_ranges' ) ) {
+					try {
+						$loyalsec_range = \LoyalSecurityWafKernel\Waf\BotSignatures::in_custom_ranges( (string) $req->ip, (array) $loyalsec_trusted['ranges'] );
+					} catch ( \Throwable $loyalsec_e ) {
+						$loyalsec_range = false;
+					}
+				}
+				if ( $loyalsec_range ) {
+					$loyalsec_bot_verified = true;
+					$loyalsec_bot_rate     = array(
+						'requests' => (int) ( $loyalsec_trusted['requests'] ?? ( $config['bot_verify']['requests'] ?? 600 ) ),
+						'window'   => (int) ( $loyalsec_trusted['window'] ?? ( $config['bot_verify']['window'] ?? 60 ) ),
+					);
+					break;
+				}
+				if ( ! $suffixes ) {
+					continue; // Nothing can prove this name: the next name in the header gets its turn (as in BotBlocker).
+				}
+				// 86400 = one day in seconds (not WordPress's DAY_IN_SECONDS -- undefined pre-WP).
+				$ttl     = 86400 * (int) ( $config['bot_verify']['ttl_days'] ?? 30 );
+				// A verdict is valid only for the bot group it was made for (KAN-141): a built-in token's
+				// group id, 'custom:<token>' for an owner's own rule (what BotSignatures::verdict_group()
+				// answers; spelled out here so a copy without that method still reads the same key).
+				$loyalsec_vgroup = '' !== $loyalsec_group ? $loyalsec_group : 'custom:' . $sig;
+				$verdict         = $store->bot_verdict( $req->ip, $ttl, $loyalsec_vgroup );
+				if ( null === $verdict ) {
+					$store->queue_bot_verification( $req->ip, $sig, $suffixes, $loyalsec_vgroup );
+				} elseif ( $verdict ) {
+					$loyalsec_bot_verified = true;
+					$loyalsec_bot_rate     = array(
+						'requests' => (int) ( $loyalsec_trusted['requests'] ?? ( $config['bot_verify']['requests'] ?? 600 ) ),
+						'window'   => (int) ( $loyalsec_trusted['window'] ?? ( $config['bot_verify']['window'] ?? 60 ) ),
+					);
 				}
 				break;
 			}
 		}
 
-		// Requests from this server itself (WP-Cron, Site Health, loopback checks) skip the volume
-		// limits below; bans above and the content checks after them still apply.
-		// Only when the visitor is the direct peer: behind a trusted proxy on this server every
-		// visitor arrives from 127.0.0.1 and must not count as the server itself.
-		$loyalsec_server_ips = isset( $config['server_ips'] ) ? array_map( 'strval', (array) $config['server_ips'] ) : array();
-		$loyalsec_own_server = ( $req->ip === (string) ( $_SERVER['REMOTE_ADDR'] ?? '' ) && $req->from_own_server( $loyalsec_server_ips ) )
-			|| in_array( $req->ip, $loyalsec_server_ips, true );
-		// Or the request carries this site's loopback key (added to its requests to itself), which
-		// recognises them even when they come back through a CDN or NAT with another address.
-		if ( ! $loyalsec_own_server && ! empty( $config['loopback_key'] ) && isset( $req->headers['x-loyalsec-loopback'] ) ) {
-			$loyalsec_own_server = hash_equals( (string) $config['loopback_key'], (string) $req->headers['x-loyalsec-loopback'] );
-		}
-
 		// 1d) Bad user agents: attack tools always, plus the groups the owner opted into and
-		// their own list. A trusted crawler signature wins, as in BotBlocker::evaluate().
-		if ( ! $ip_unresolved && ! $loyalsec_own_server && ! empty( $config['bad_agents'] ) ) {
+		// their own list. Mirrors BotBlocker::evaluate(): the owner's own list
+		// ('custom_bad_agents') and the attack tools block whatever the header says; an opt-in group
+		// (HTTP clients, SEO crawlers) is excused only by a built-in good bot that step 1c VERIFIED
+		// for this address, or by one of the owner's own custom "verified" rules. A config written
+		// before 'custom_bad_agents' existed cannot tell the owner's entries from the groups, so
+		// nothing is excused then.
+		if ( ! $ip_unresolved && ! $loyalsec_own_server && ! $loyalsec_bot_recorded && ! empty( $config['bad_agents'] ) ) {
 			$ua = strtolower( trim( (string) $req->user_agent ) );
-			$loyalsec_good_ua = false;
-			foreach ( (array) ( $config['bot_rules']['trusted'] ?? array() ) as $loyalsec_trusted ) {
-				$sig = (string) ( $loyalsec_trusted['signature'] ?? '' );
-				if ( '' !== $sig && false !== strpos( $ua, $sig ) ) {
-					$loyalsec_good_ua = true;
-					break;
+			if ( '' !== $ua ) {
+				// Entries are matched trimmed and lower-cased (as BotBlocker::normalise_agents() writes them);
+				// a config from before that normalisation is cleaned here too, and an entry that is empty once
+				// trimmed matches nothing (it used to match every User-Agent that contains a space).
+				$loyalsec_owner_list = isset( $config['custom_bad_agents'] ) ? array_map( static fn( $loyalsec_v ) => strtolower( trim( (string) $loyalsec_v ) ), (array) $config['custom_bad_agents'] ) : null;
+				$loyalsec_excused    = null !== $loyalsec_owner_list && $loyalsec_bot_verified;
+				if ( null !== $loyalsec_owner_list && ! $loyalsec_excused ) {
+					foreach ( (array) ( $config['bot_rules']['trusted'] ?? array() ) as $loyalsec_trusted ) {
+						$sig = (string) ( $loyalsec_trusted['signature'] ?? '' );
+						if ( empty( $loyalsec_trusted['custom'] ) || '' === $sig || false === strpos( $ua, $sig ) ) {
+							continue;
+						}
+						$loyalsec_c_suffixes = (array) ( $loyalsec_trusted['suffixes'] ?? array() );
+						$loyalsec_c_ranges   = (array) ( $loyalsec_trusted['ranges'] ?? array() );
+						if ( ! $loyalsec_c_suffixes && ! $loyalsec_c_ranges ) {
+							$loyalsec_excused = true; // No proof configured: the owner's explicit decision (as BotBlocker::excused_by_good_bot()).
+							break;
+						}
+						// A rule with a range or suffix excuses only a request that passes it: the address inside one of
+						// its ranges, or a cached positive reverse-DNS verdict for its suffixes (no lookup, nothing queued).
+						// Verification switched off proves nothing; an older kernel copy without the range routine proves
+						// nothing by range.
+						if ( ! empty( $config['bot_verify']['enabled'] ) && ! $ip_unresolved ) {
+							if ( $loyalsec_c_ranges && method_exists( '\LoyalSecurityWafKernel\Waf\BotSignatures', 'in_custom_ranges' ) ) {
+								try {
+									$loyalsec_excused = \LoyalSecurityWafKernel\Waf\BotSignatures::in_custom_ranges( (string) $req->ip, $loyalsec_c_ranges );
+								} catch ( \Throwable $loyalsec_e ) {
+									$loyalsec_excused = false;
+								}
+							}
+							if ( ! $loyalsec_excused && $loyalsec_c_suffixes ) {
+								// 86400 = one day in seconds (not WordPress's DAY_IN_SECONDS -- undefined pre-WP).
+								$loyalsec_excused = true === $store->bot_verdict( $req->ip, 86400 * (int) ( $config['bot_verify']['ttl_days'] ?? 30 ), 'custom:' . $sig );
+							}
+						}
+						if ( $loyalsec_excused ) {
+							break;
+						}
+					}
 				}
-			}
-			if ( '' !== $ua && ! $loyalsec_good_ua ) {
 				foreach ( (array) $config['bad_agents'] as $loyalsec_bad ) {
-					$loyalsec_bad = (string) $loyalsec_bad;
+					$loyalsec_bad = strtolower( trim( (string) $loyalsec_bad ) );
 					if ( '' === $loyalsec_bad || false === strpos( $ua, $loyalsec_bad ) ) {
+						continue;
+					}
+					if ( $loyalsec_excused
+						&& ! in_array( $loyalsec_bad, \LoyalSecurityWafKernel\Waf\BotSignatures::BAD_AGENTS, true )
+						&& ! in_array( $loyalsec_bad, $loyalsec_owner_list, true ) ) {
 						continue;
 					}
 					$loyalsec_bot_ctx = array( 'reason' => 'bad_user_agent:' . $loyalsec_bad, 'user_agent' => substr( (string) $req->user_agent, 0, 200 ) );
 					if ( ! empty( $config['detection_only'] ) ) {
-						( new \LoyalSecurity\Waf\Logger( $storage ) )->record( 'waf.bot.block', $req, array_merge( $loyalsec_bot_ctx, array( 'audit_only' => true ) ) );
+						( new \LoyalSecurityWafKernel\Waf\Logger( $storage ) )->record( 'waf.bot.block', $req, array_merge( $loyalsec_bot_ctx, array( 'audit_only' => true ) ) );
 						break;
 					}
 					if ( $loyalsec_defer ) {
@@ -374,7 +676,7 @@ if ( ! function_exists( 'loyalsec_waf_block' ) ) {
 				$ddos_ctx = array( 'reason' => 'ddos_burst', 'count' => $ddos_hit['count'], 'burst' => $ddos_burst, 'window' => $ddos_window );
 				if ( ! empty( $config['detection_only'] ) ) {
 					$ddos_ctx['audit_only'] = true;
-					( new \LoyalSecurity\Waf\Logger( $storage ) )->record( 'waf.ddos', $req, $ddos_ctx );
+					( new \LoyalSecurityWafKernel\Waf\Logger( $storage ) )->record( 'waf.ddos', $req, $ddos_ctx );
 				} else {
 					// Escalating ban length for a repeat offender inside the memory window
 					// (base x multiplier^(offences-1), capped). Only counted when actually banning.
@@ -407,7 +709,7 @@ if ( ! function_exists( 'loyalsec_waf_block' ) ) {
 			$rate   = $store->hit_rate( $req->ip, $limit, $window );
 			if ( ! empty( $rate['exceeded'] ) ) {
 				if ( ! empty( $config['detection_only'] ) ) {
-					( new \LoyalSecurity\Waf\Logger( $storage ) )->record( 'waf.ratelimit', $req, array( 'count' => $rate['count'], 'limit' => $limit, 'audit_only' => true ) );
+					( new \LoyalSecurityWafKernel\Waf\Logger( $storage ) )->record( 'waf.ratelimit', $req, array( 'count' => $rate['count'], 'limit' => $limit, 'audit_only' => true ) );
 				} else {
 					loyalsec_waf_block( $req, $storage, 'waf.ratelimit', array( 'count' => $rate['count'], 'limit' => $limit ), 429 );
 					return;
@@ -421,7 +723,7 @@ if ( ! function_exists( 'loyalsec_waf_block' ) ) {
 		// plain rate limiter above, since any single combination might be requested only once).
 		if ( ! $ip_unresolved && ! $loyalsec_own_server && ! $req->is_cron_request() && ! empty( $config['query_cardinality']['enabled'] ) ) {
 			// Page views only: see QueryCardinality for what is and is not counted.
-			$qc_signature = \LoyalSecurity\Waf\QueryCardinality::signature( $req, $loyalsec_rest_prefix );
+			$qc_signature = \LoyalSecurityWafKernel\Waf\QueryCardinality::signature( $req, $loyalsec_rest_prefix );
 			if ( '' !== $qc_signature ) {
 				$qc = $store->hit_distinct(
 					$req->ip,
@@ -431,9 +733,9 @@ if ( ! function_exists( 'loyalsec_waf_block' ) ) {
 				);
 				if ( ! empty( $qc['exceeded'] ) ) {
 					if ( ! empty( $config['detection_only'] ) ) {
-						( new \LoyalSecurity\Waf\Logger( $storage ) )->record( 'waf.query_cardinality', $req, array( 'count' => $qc['count'], 'audit_only' => true ) );
+						( new \LoyalSecurityWafKernel\Waf\Logger( $storage ) )->record( 'waf.query_cardinality', $req, array( 'count' => $qc['count'], 'audit_only' => true ) );
 					} else {
-						loyalsec_waf_block( $req, $storage, 'waf.query_cardinality', array( 'count' => $qc['count'] ), 429 );
+						loyalsec_waf_block( $req, $storage, 'waf.query_cardinality', array( 'count' => $qc['count'], 'retry_after' => (int) ( $qc['retry'] ?? 60 ) ), 429 );
 						return;
 					}
 				}
@@ -490,7 +792,7 @@ if ( ! function_exists( 'loyalsec_waf_block' ) ) {
 					}
 
 					$installed_plugins = isset( $config['installed_plugins'] ) && is_array( $config['installed_plugins'] ) ? $config['installed_plugins'] : array();
-					$vp_rule = ( new \LoyalSecurity\Waf\VirtualPatch( $vp_rules, $installed_plugins ) )->evaluate( $req );
+					$vp_rule = ( new \LoyalSecurityWafKernel\Waf\VirtualPatch( $vp_rules, $installed_plugins ) )->evaluate( $req );
 					if ( null !== $vp_rule ) {
 						if ( empty( $config['detection_only'] ) ) {
 							if ( $loyalsec_defer ) {
@@ -500,7 +802,7 @@ if ( ! function_exists( 'loyalsec_waf_block' ) ) {
 							loyalsec_waf_block( $req, $storage, 'waf.vpatch', array( 'rule' => $vp_rule ), (int) ( $config['block_status'] ?? 403 ) );
 							return;
 						}
-						( new \LoyalSecurity\Waf\Logger( $storage ) )->record( 'waf.vpatch', $req, array( 'rule' => $vp_rule, 'audit_only' => true ) );
+						( new \LoyalSecurityWafKernel\Waf\Logger( $storage ) )->record( 'waf.vpatch', $req, array( 'rule' => $vp_rule, 'audit_only' => true ) );
 					}
 				} catch ( \Throwable $e ) {
 					// Fail open — virtual patching is best-effort in the prepend.
@@ -533,8 +835,8 @@ if ( ! function_exists( 'loyalsec_waf_block' ) ) {
 			// Remote merge failed — base rules only.
 		}
 
-		$kernel   = new \LoyalSecurity\Waf\Kernel(
-			new \LoyalSecurity\Waf\SignatureSet( $base_rules, $base_version ),
+		$kernel   = new \LoyalSecurityWafKernel\Waf\Kernel(
+			new \LoyalSecurityWafKernel\Waf\SignatureSet( $base_rules, $base_version ),
 			$waf_cfg
 		);
 		$decision = $kernel->inspect( $req );
@@ -550,7 +852,7 @@ if ( ! function_exists( 'loyalsec_waf_block' ) ) {
 
 		if ( $decision->blocked ) {
 			// Detection-only mode: log but allow.
-			( new \LoyalSecurity\Waf\Logger( $storage ) )->record( 'waf.block', $req, array_merge( $decision->to_context(), array( 'detection_only' => true ) ) );
+			( new \LoyalSecurityWafKernel\Waf\Logger( $storage ) )->record( 'waf.block', $req, array_merge( $decision->to_context(), array( 'detection_only' => true ) ) );
 		}
 	} catch ( \Throwable $e ) {
 		// Fail open on any unexpected error.
@@ -566,6 +868,10 @@ if ( ! function_exists( 'loyalsec_waf_block' ) ) {
 
 LOYALSEC_PREPEND_BOOTSTRAP;
 
-		return str_replace( '__LOYALSEC_KERNEL_VERSION__', LOYALSEC_VERSION, $source );
+		return str_replace(
+			array( '__LOYALSEC_KERNEL_VERSION__', '__LOYALSEC_KERNEL_FINGERPRINT__' ),
+			array( LOYALSEC_VERSION, KernelFingerprint::expected() ),
+			$source
+		);
 	}
 }

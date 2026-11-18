@@ -138,6 +138,9 @@ class LogRepository {
 			$row['proxy_headers'] = isset( $row['proxy_headers'] ) ? json_decode( (string) $row['proxy_headers'], true ) : null;
 			$row['severity']      = (int) $row['severity'];
 			$row['severity_label'] = EventCatalog::severity_label( $row['severity'] );
+			// Rows stored before the cron token was dropped at the source still carry it.
+			$row['request_uri']   = \LoyalSecurity\Support\RequestUri::strip_cron_token( (string) ( $row['request_uri'] ?? '' ) );
+			$row['request_label'] = \LoyalSecurity\Support\RequestUri::label( $row['request_uri'] );
 			$ctx             = is_array( $row['context'] ) ? $row['context'] : array();
 			$row['country']  = isset( $ctx['country'] ) ? (string) $ctx['country'] : ( isset( $ctx['country_code'] ) ? (string) $ctx['country_code'] : null );
 		}

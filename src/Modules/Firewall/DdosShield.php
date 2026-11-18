@@ -44,6 +44,14 @@ class DdosShield {
 
 		$result = $this->limiter->hit( 'ddos:' . $ip, $burst, $window );
 		if ( ! empty( $result['exceeded'] ) ) {
+			// Detection only (audit) mode: the caller logs the burst and lets the request through, so
+			// nothing may be banned here either (a stored ban is enforced by the ban check, the ban
+			// file and the web-server layer whatever the mode). The repeat-offence counter below is
+			// not advanced either: it counts bans actually made, as in the Optimized-Mode prepend.
+			if ( $this->settings->get( 'firewall', 'detection_only', false ) ) {
+				return 'ddos_burst:' . $result['count'];
+			}
+
 			$ban_secs = (int) $this->settings->get( 'firewall', 'ddos_ban', 900 );
 
 			// Temporary escalating ban: a repeat offender inside the memory window is banned for

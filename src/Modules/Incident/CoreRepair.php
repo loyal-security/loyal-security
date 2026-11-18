@@ -187,11 +187,7 @@ class CoreRepair {
 		// Files a normal install legitimately adds at the root.
 		$known = array( 'wp-config.php', '.htaccess', '.htaccess.bak', 'robots.txt', 'php.ini', '.user.ini', 'web.config', 'sitemap.xml', 'sitemap.xml.gz' );
 
-		$entries = glob( \LoyalSecurity\Support\Paths::root() . '*' );
-		if ( ! is_array( $entries ) ) {
-			return;
-		}
-		foreach ( $entries as $path ) {
+		foreach ( Filesystem::children( \LoyalSecurity\Support\Paths::root() ) as $path ) {
 			if ( ! is_file( $path ) ) {
 				continue;
 			}

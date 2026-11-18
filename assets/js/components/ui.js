@@ -71,7 +71,11 @@ export function Badge( { children, tone = 'neutral' } ) {
 
 let toggleAutoId = 0;
 
-export function Toggle( { checked, onChange, label, disabled, id, name } ) {
+/**
+ * A switch (a native checkbox, so its on/off state is announced as checked / not checked).
+ * `ariaLabel` names what it switches when the visible label alone ("On" / "Off") would not.
+ */
+export function Toggle( { checked, onChange, label, disabled, id, name, describedBy, ariaLabel } ) {
 	const [ autoId ] = useState( () => 'ts-toggle-' + ( ++toggleAutoId ) );
 	const fieldId = id || autoId;
 	return h(
@@ -83,6 +87,8 @@ export function Toggle( { checked, onChange, label, disabled, id, name } ) {
 			type: 'checkbox',
 			checked: !! checked,
 			disabled: !! disabled,
+			'aria-describedby': describedBy || undefined,
+			'aria-label': ariaLabel || undefined,
 			onChange: disabled ? undefined : ( e ) => onChange( e.target.checked ),
 		} ),
 		h( 'span', { className: 'ts-toggle__track' }, h( 'span', { className: 'ts-toggle__thumb' } ) ),
@@ -125,11 +131,22 @@ export function severityTone( severity ) {
 /**
  * An (i) help button that reveals a popover explaining a setting: what it does, what
  * happens when enabled, and the security risk if disabled/misconfigured. Pass a `help`
- * object shaped { what, on, off } (see settings-help.js); any field may be omitted.
- * Click to toggle; click the ✕ or the backdrop to close.
+ * object shaped { what, on, off, examples } (see settings-help.js); any field may be omitted.
+ * `examples` is plain text, one example per line, shown in a block of its own.
+ * Click (or tap, or Enter / Space on the focused button) to toggle; Escape, the ✕ or the backdrop
+ * closes it, and Escape returns focus to the button. While it is open Escape closes ONLY the tip,
+ * never the dialog it sits in.
  */
+let infoTipSeq = 0;
+
 export function InfoTip( { help, label } ) {
 	const [ open, setOpen ] = useState( false );
+	const btnRef = useRef( null );
+	const idRef = useRef( null );
+	if ( null === idRef.current ) {
+		infoTipSeq += 1;
+		idRef.current = 'ts-infotip-' + infoTipSeq;
+	}
 	// Popovers default to opening rightward/downward from the icon (see .ts-infotip__pop's
 	// `left: 0; top: calc(100% + 8px)`), which overflows the viewport — and, worse, forces an
 	// unwanted horizontal scrollbar on an ancestor Modal — whenever the icon sits near the right
@@ -147,6 +164,21 @@ export function InfoTip( { help, label } ) {
 		} );
 	}, [ open ] );
 
+	// Escape closes the tip. Registered on window in the capture phase so it runs before a dialog's own
+	// Escape handler (a document listener) and stops the event there: one Escape, one thing closes.
+	useEffect( () => {
+		if ( ! open ) return undefined;
+		const onKey = ( e ) => {
+			if ( 'Escape' !== e.key && 'Esc' !== e.key ) return;
+			e.stopPropagation();
+			e.preventDefault();
+			setOpen( false );
+			if ( btnRef.current ) btnRef.current.focus();
+		};
+		window.addEventListener( 'keydown', onKey, true );
+		return () => window.removeEventListener( 'keydown', onKey, true );
+	}, [ open ] );
+
 	if ( ! help ) return null;
 
 	return h(
@@ -157,8 +189,10 @@ export function InfoTip( { help, label } ) {
 			{
 				type: 'button',
 				className: 'ts-infotip__btn',
+				ref: btnRef,
 				'aria-label': label ? sprintf( /* translators: %s: name of the setting being explained. */ __( 'Explain: %s', 'loyal-security' ), label ) : __( 'What does this do?', 'loyal-security' ),
 				'aria-expanded': open ? 'true' : 'false',
+				'aria-controls': open ? idRef.current : undefined,
 				onClick: ( e ) => { e.preventDefault(); e.stopPropagation(); setOpen( ! open ); },
 			},
 			'i'
@@ -171,11 +205,25 @@ export function InfoTip( { help, label } ) {
 				'span',
 				{
 					className: cx( 'ts-infotip__pop', flip.x && 'ts-infotip__pop--right', flip.y && 'ts-infotip__pop--up' ),
+					id: idRef.current,
 					role: 'dialog',
+					'aria-label': label || __( 'What does this do?', 'loyal-security' ),
 					ref: popRef,
 				},
 				label && h( 'span', { className: 'ts-infotip__title' }, label ),
 				help.what && h( 'span', { className: 'ts-infotip__what' }, help.what ),
+				help.scope && h(
+					'span',
+					{ className: 'ts-infotip__row ts-infotip__row--eg' },
+					h( 'span', { className: 'ts-infotip__tag' }, __( 'What it covers', 'loyal-security' ) ),
+					h( 'span', null, help.scope )
+				),
+				help.examples && h(
+					'span',
+					{ className: 'ts-infotip__row ts-infotip__row--eg' },
+					h( 'span', { className: 'ts-infotip__tag' }, __( 'Examples', 'loyal-security' ) ),
+					h( 'span', { className: 'ts-infotip__code' }, help.examples )
+				),
 				help.on && h(
 					'span',
 					{ className: 'ts-infotip__row ts-infotip__row--on' },
@@ -194,6 +242,142 @@ export function InfoTip( { help, label } ) {
 	);
 }
 
+/* ---------------------------------------------------------------------------------------------
+ * Focus handling shared by Modal and ConfirmDialog (KAN-122).
+ *
+ * The first three declarations (FOCUSABLE, focusableWithin, tabTarget) are pure: they use only the
+ * element they are given, so docs/tests/kan122-modal-focus.test.cjs lifts them out of this file by
+ * name and runs them without a browser. Keep them free of imports and module state.
+ * ------------------------------------------------------------------------------------------- */
+
+/** What a Tab key can reach. A negative tabindex is dropped by focusableWithin(). */
+const FOCUSABLE = 'a[href], area[href], button, input:not([type="hidden"]), select, textarea, summary, iframe, audio[controls], video[controls], [contenteditable]:not([contenteditable="false"]), [tabindex]';
+
+/**
+ * The elements inside `root` that Tab can reach, in DOM order: not disabled, not hidden, not taken
+ * out of the tab order with a negative tabindex, and actually rendered (a closed <details> body or
+ * a display:none subtree has no layout box).
+ *
+ * @param {Element}  root
+ * @param {Function} [isVisible] Replaces the layout test (the unit test has no layout).
+ * @return {Element[]}
+ */
+function focusableWithin( root, isVisible ) {
+	const visible = isVisible || ( ( el ) => !! ( el.offsetWidth || el.offsetHeight || ( el.getClientRects && el.getClientRects().length ) ) );
+	return Array.prototype.filter.call( root.querySelectorAll( FOCUSABLE ), ( el ) => {
+		const tabindex = el.getAttribute( 'tabindex' );
+		if ( null !== tabindex && parseInt( tabindex, 10 ) < 0 ) return false;
+		if ( el.disabled || el.hidden ) return false;
+		return visible( el );
+	} );
+}
+
+/**
+ * Where a Tab (or Shift+Tab) key press must send focus so it never leaves `panel`.
+ *
+ * @param {Element[]} items  focusableWithin( panel ).
+ * @param {Element}   active The focused element.
+ * @param {boolean}   shift  Shift is held.
+ * @param {Element}   panel  The dialog panel.
+ * @return {Element|null} The element to focus (the caller prevents the default), or null when the
+ *                        browser's own move stays inside the panel.
+ */
+function tabTarget( items, active, shift, panel ) {
+	if ( ! items.length ) return panel;
+	const first = items[ 0 ];
+	const last = items[ items.length - 1 ];
+	const inside = active === panel || ( !! active && panel.contains( active ) );
+	if ( ! inside ) return shift ? last : first;
+	if ( shift && ( active === first || active === panel ) ) return last;
+	if ( ! shift && active === last ) return first;
+	return null;
+}
+
+let dialogSeq = 0;
+
+/** A stable unique id for a dialog's title / description, for aria-labelledby / aria-describedby. */
+function useDialogId( prefix ) {
+	const ref = useRef( null );
+	if ( null === ref.current ) {
+		dialogSeq += 1;
+		ref.current = prefix + '-' + dialogSeq;
+	}
+	return ref.current;
+}
+
+/**
+ * Keyboard and focus behaviour of a modal dialog, for as long as it is open:
+ * - focus moves inside (to `initialFocus( panel )`, else the panel itself, which is tabindex -1);
+ * - Tab / Shift+Tab wrap around inside the panel, and focus that lands outside it (a click on the
+ *   backdrop, the browser chrome) is pulled back in;
+ * - Escape calls `onEscape`;
+ * - when it closes, focus returns to the element that had it when the dialog opened.
+ *
+ * Only the topmost dialog acts: the one opened LAST (a stack of open panels, not document order: Pro
+ * renders its ConfirmDialog before the Modal it is opened from). A ConfirmDialog opened from inside a
+ * Modal gets the keys, and the Modal under it does nothing until it closes. Focus
+ * inside any OTHER dialog (a foreign overlay that is not aria-modal) is left alone.
+ *
+ * The effect depends on `open` only: the callbacks are read through a ref, so a parent that passes a
+ * new onClose on every render does not re-run it (that would "restore" focus to an element inside the
+ * dialog and capture a wrong opener).
+ *
+ * @param {Object}   opts
+ * @param {boolean}  opts.open
+ * @param {Object}   opts.panelRef     Ref of the dialog panel element.
+ * @param {Function} [opts.onEscape]   Called with the keydown event.
+ * @param {Function} [opts.initialFocus] ( panel ) => element to focus first.
+ */
+const dialogStack = []; // Open dialog panels, oldest first; the last one is the topmost.
+
+function useDialogFocus( { open, panelRef, onEscape, initialFocus } ) {
+	const latest = useRef( {} );
+	latest.current = { onEscape, initialFocus };
+
+	useEffect( () => {
+		const panel = panelRef.current;
+		if ( ! open || ! panel ) return undefined;
+		const opener = document.activeElement;
+		const start = latest.current.initialFocus ? latest.current.initialFocus( panel ) : null;
+		( start || panel ).focus( { preventScroll: true } );
+
+		dialogStack.push( panel );
+		const isTop = () => dialogStack.length > 0 && dialogStack[ dialogStack.length - 1 ] === panel;
+		const inOtherDialog = ( el ) => {
+			const dialog = el && el.closest ? el.closest( '[role="dialog"], [role="alertdialog"], [aria-modal="true"]' ) : null;
+			return !! dialog && dialog !== panel && ! panel.contains( dialog );
+		};
+		const onKey = ( e ) => {
+			if ( ! isTop() ) return;
+			if ( 'Escape' === e.key || 'Esc' === e.key ) {
+				if ( latest.current.onEscape ) latest.current.onEscape( e );
+				return;
+			}
+			if ( 'Tab' !== e.key || e.altKey || e.ctrlKey || e.metaKey ) return;
+			if ( inOtherDialog( document.activeElement ) ) return;
+			const target = tabTarget( focusableWithin( panel ), document.activeElement, e.shiftKey, panel );
+			if ( target ) {
+				e.preventDefault();
+				target.focus();
+			}
+		};
+		const onFocusIn = ( e ) => {
+			if ( ! isTop() || panel.contains( e.target ) || inOtherDialog( e.target ) ) return;
+			( focusableWithin( panel )[ 0 ] || panel ).focus( { preventScroll: true } );
+		};
+		document.addEventListener( 'keydown', onKey );
+		document.addEventListener( 'focusin', onFocusIn );
+		return () => {
+			document.removeEventListener( 'keydown', onKey );
+			document.removeEventListener( 'focusin', onFocusIn );
+			const at = dialogStack.lastIndexOf( panel );
+			if ( at > -1 ) dialogStack.splice( at, 1 );
+			// Back to where the user was (the button that opened the dialog), unless it is gone.
+			if ( opener && opener.isConnected && 'function' === typeof opener.focus ) opener.focus( { preventScroll: true } );
+		};
+	}, [ open ] );
+}
+
 /**
  * Shared confirm-before-acting modal for any action that isn't safely reversible with a
  * click. Replaces native window.confirm() — a native dialog is the one place in this app
@@ -204,21 +388,17 @@ export function InfoTip( { help, label } ) {
  * confirm label for a spinner while the wrapped action is in flight.
  */
 export function ConfirmDialog( { open, title, message, consequence, confirmLabel = __( 'Confirm', 'loyal-security' ), cancelLabel = __( 'Cancel', 'loyal-security' ), danger = true, busy, onConfirm, onCancel } ) {
-	useEffect( () => {
-		if ( ! open ) return undefined;
-		const onKey = ( e ) => {
-			if ( e.key === 'Escape' && ! busy ) onCancel();
-		};
-		document.addEventListener( 'keydown', onKey );
-		return () => document.removeEventListener( 'keydown', onKey );
-	}, [ open, busy, onCancel ] );
-
 	const panelRef = useRef( null );
-	useEffect( () => {
-		if ( ! open || ! panelRef.current ) return;
-		const first = panelRef.current.querySelector( 'button' );
-		if ( first ) first.focus();
-	}, [ open ] );
+	const titleId = useDialogId( 'ts-confirm-title' );
+	const messageId = useDialogId( 'ts-confirm-message' );
+	useDialogFocus( {
+		open,
+		panelRef,
+		onEscape: () => {
+			if ( ! busy ) onCancel();
+		},
+		initialFocus: ( panel ) => panel.querySelector( 'button' ),
+	} );
 
 	if ( ! open ) return null;
 
@@ -228,9 +408,17 @@ export function ConfirmDialog( { open, title, message, consequence, confirmLabel
 		h( 'div', { className: 'ts-confirm__backdrop', onClick: () => ! busy && onCancel() } ),
 		h(
 			'div',
-			{ ref: panelRef, className: 'ts-confirm__panel', role: 'alertdialog', 'aria-modal': 'true', 'aria-label': title },
-			h( 'h3', { className: 'ts-confirm__title' }, title ),
-			message && h( 'p', { className: 'ts-confirm__message' }, message ),
+			{
+				ref: panelRef,
+				className: 'ts-confirm__panel',
+				role: 'alertdialog',
+				'aria-modal': 'true',
+				'aria-labelledby': titleId,
+				'aria-describedby': message ? messageId : undefined,
+				tabIndex: -1,
+			},
+			h( 'h3', { className: 'ts-confirm__title', id: titleId }, title ),
+			message && h( 'p', { className: 'ts-confirm__message', id: messageId }, message ),
 			consequence && h( 'p', { className: 'ts-confirm__consequence' }, consequence ),
 			h(
 				'div',
@@ -320,6 +508,12 @@ export function confirmAction( message, opts = {} ) {
  * @param {Object}   props
  * @param {boolean}  props.open    Whether the modal is visible.
  * @param {Function} props.onClose Called on backdrop click, Escape, or the × button.
+ *
+ * Accessibility (KAN-122): the panel is role="dialog" aria-modal, named by its title
+ * (aria-labelledby); focus moves into it when it opens (to the first element marked
+ * `data-autofocus`, else the panel itself, so a screen reader announces the dialog and the first Tab
+ * reaches the first control), Tab and Shift+Tab stay inside, Escape closes it, and focus goes back
+ * to the element that opened it. The page behind is locked against scrolling. See useDialogFocus().
  * @param {string}   props.title   Header text.
  * @param {string}   [props.icon]  Optional leading emoji for the header.
  * @param {'md'|'lg'} [props.size] 'md' (560px, the default) or 'lg' (900px) — pick 'lg' once the
@@ -327,20 +521,23 @@ export function confirmAction( message, opts = {} ) {
  * @param {*}        props.children Body content — typically one or more <Card> elements.
  */
 export function Modal( { open, onClose, title, icon, size = 'md', children } ) {
+	const panelRef = useRef( null );
+	const titleId = useDialogId( 'ts-modal-title' );
+	useDialogFocus( {
+		open,
+		panelRef,
+		onEscape: () => onClose(),
+		initialFocus: ( panel ) => panel.querySelector( '[data-autofocus]' ),
+	} );
 	useEffect( () => {
 		if ( ! open ) return undefined;
-		const onKey = ( e ) => {
-			if ( e.key === 'Escape' ) onClose();
-		};
-		document.addEventListener( 'keydown', onKey );
 		// Lock the page behind the modal so there is only ever one scroll position in play.
 		const prevOverflow = document.body.style.overflow;
 		document.body.style.overflow = 'hidden';
 		return () => {
-			document.removeEventListener( 'keydown', onKey );
 			document.body.style.overflow = prevOverflow;
 		};
-	}, [ open, onClose ] );
+	}, [ open ] );
 
 	if ( ! open ) return null;
 
@@ -351,15 +548,17 @@ export function Modal( { open, onClose, title, icon, size = 'md', children } ) {
 		h(
 			'div',
 			{
-				className: cx( 'ts-modal__panel', 'lg' === size && 'ts-modal__panel--lg' ),
+				ref: panelRef,
+				className: cx( 'ts-modal__panel', 'lg' === size && 'ts-modal__panel--lg', 'xl' === size && 'ts-modal__panel--xl' ),
 				role: 'dialog',
 				'aria-modal': 'true',
-				'aria-label': title,
+				'aria-labelledby': titleId,
+				tabIndex: -1,
 			},
 			h(
 				'header',
 				{ className: 'ts-modal__header' },
-				h( 'h3', { className: 'ts-modal__title' }, icon && h( 'span', { 'aria-hidden': 'true' }, icon + ' ' ), title ),
+				h( 'h3', { className: 'ts-modal__title', id: titleId }, icon && h( 'span', { 'aria-hidden': 'true' }, icon + ' ' ), title ),
 				h( 'button', { type: 'button', className: 'ts-modal__close', 'aria-label': __( 'Close', 'loyal-security' ), onClick: onClose }, '×' )
 			),
 			h( 'div', { className: 'ts-modal__body' }, children )

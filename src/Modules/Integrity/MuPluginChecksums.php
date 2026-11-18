@@ -50,17 +50,27 @@ class MuPluginChecksums {
 	 * @return int Total files recorded.
 	 */
 	public function snapshot_all(): int {
-		$total = 0;
+		return $this->snapshot_mu_plugins() + $this->snapshot_dropins();
+	}
 
+	/**
+	 * Snapshot the mu-plugins tree.
+	 *
+	 * @return int Files recorded (0 when there is no mu-plugins directory).
+	 */
+	public function snapshot_mu_plugins(): int {
 		$mu = $this->mu_dir();
-		if ( null !== $mu ) {
-			$total += $this->baseline->snapshot( 'mu-plugins', $mu );
-		}
+		return null === $mu ? 0 : $this->baseline->snapshot( 'mu-plugins', $mu );
+	}
 
-		// Always snapshot drop-ins (even if none exist yet) so a later addition is detected.
-		$total += $this->baseline->snapshot_files( 'dropins', \LoyalSecurity\Support\Paths::content(), $this->present_dropins() );
-
-		return $total;
+	/**
+	 * Snapshot all present drop-ins. Always runs (even if none exist yet) so a later addition is
+	 * detected.
+	 *
+	 * @return int Files recorded.
+	 */
+	public function snapshot_dropins(): int {
+		return $this->baseline->snapshot_files( 'dropins', \LoyalSecurity\Support\Paths::content(), $this->present_dropins() );
 	}
 
 	/**
@@ -71,18 +81,39 @@ class MuPluginChecksums {
 	public function verify_all(): array {
 		$out = array();
 
-		$mu = $this->mu_dir();
+		$mu = $this->verify_mu_plugins();
 		if ( null !== $mu ) {
-			$diff           = $this->baseline->diff( 'mu-plugins', $mu );
-			$diff['source'] = 'mu-plugins';
-			$out[]          = $diff;
+			$out[] = $mu;
 		}
-
-		$diff           = $this->baseline->diff_files( 'dropins', \LoyalSecurity\Support\Paths::content(), $this->present_dropins() );
-		$diff['source'] = 'dropins';
-		$out[]          = $diff;
+		$out[] = $this->verify_dropins();
 
 		return $out;
+	}
+
+	/**
+	 * Diff the mu-plugins tree against its baseline.
+	 *
+	 * @return array<string, mixed>|null Null when there is no mu-plugins directory.
+	 */
+	public function verify_mu_plugins(): ?array {
+		$mu = $this->mu_dir();
+		if ( null === $mu ) {
+			return null;
+		}
+		$diff           = $this->baseline->diff( 'mu-plugins', $mu );
+		$diff['source'] = 'mu-plugins';
+		return $diff;
+	}
+
+	/**
+	 * Diff the present drop-ins against their baseline.
+	 *
+	 * @return array<string, mixed>
+	 */
+	public function verify_dropins(): array {
+		$diff           = $this->baseline->diff_files( 'dropins', \LoyalSecurity\Support\Paths::content(), $this->present_dropins() );
+		$diff['source'] = 'dropins';
+		return $diff;
 	}
 
 	/**

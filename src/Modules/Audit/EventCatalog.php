@@ -58,7 +58,10 @@ final class EventCatalog {
 	public const SCAN_STARTED     = 'scan.started';
 	public const SCAN_COMPLETED   = 'scan.completed';
 	public const SCAN_FINDING     = 'scan.finding';
+	public const SCAN_INCOMPLETE  = 'scan.incomplete';
 	public const INTEGRITY_CHANGED = 'integrity.changed';
+	public const INTEGRITY_INCOMPLETE = 'integrity.incomplete';
+	public const INTEGRITY_RESOLVED   = 'integrity.resolved';
 
 	/* Incident. */
 	public const QUARANTINE_ADD   = 'incident.quarantine.add';
@@ -141,6 +144,9 @@ final class EventCatalog {
 	public const SENTINEL_ACTION_REVERSED = 'sentinel.action.reversed';
 	public const SENTINEL_FALSE_POSITIVE  = 'sentinel.false_positive';
 	public const SENTINEL_RATE_LIMITED    = 'sentinel.rate_limited';
+	/* Written by Loyal Security Pro (clean-up screen, local triage); named here so the audit log can label them. */
+	public const SENTINEL_CLEANUP         = 'sentinel.cleanup';
+	public const SENTINEL_ANALYSIS_FAILED = 'sentinel.analysis_failed';
 
 	/* Reporting. */
 	public const DIGEST_SENT = 'reporting.digest.sent';
@@ -232,6 +238,9 @@ final class EventCatalog {
 			self::SENTINEL_ACTION_TAKEN,
 		);
 		$warning  = array(
+			self::INTEGRITY_INCOMPLETE,
+			self::SCAN_INCOMPLETE,
+			self::SENTINEL_ANALYSIS_FAILED,
 			self::LOGIN_FAILED,
 			self::LOGIN_BLOCKED,
 			self::TWOFA_FAILED,
@@ -279,6 +288,7 @@ final class EventCatalog {
 			self::SENTINEL_CASE_OPENED,
 			self::SENTINEL_ACTION_QUEUED,
 			self::SENTINEL_FALSE_POSITIVE,
+			self::SENTINEL_CLEANUP,
 			self::CLEANUP_NEEDS_REVIEW,
 			self::IP_REPUTATION_REFRESHED,
 			self::DIGEST_SENT,

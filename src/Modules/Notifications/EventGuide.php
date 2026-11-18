@@ -321,6 +321,23 @@ final class EventGuide {
 	}
 
 	/**
+	 * An event type that an older EventCatalog may not define (KAN-199).
+	 *
+	 * While WordPress replaces the plugin's files, the request that does it still runs the OLD classes. If the
+	 * first alert it dispatches comes after the files were swapped (an upload-over install, `wp plugin install
+	 * --force`), this file is loaded fresh against the OLD EventCatalog, and a constant added since is a fatal
+	 * "undefined constant". The ones added in 1.6.0 are looked up here; the literal is the same string the
+	 * catalogue holds.
+	 *
+	 * @param string $name  Constant name in EventCatalog.
+	 * @param string $value Its value.
+	 */
+	private static function type( string $name, string $value ): string {
+		$const = EventCatalog::class . '::' . $name;
+		return defined( $const ) ? (string) constant( $const ) : $value;
+	}
+
+	/**
 	 * The full per-type guidance catalogue.
 	 *
 	 * @return array<string, array{title:string,icon:string,meaning:string,legit:string,fix:string[]}>
@@ -457,6 +474,35 @@ final class EventGuide {
 					__( 'Open Scanner → review the finding and inspect the flagged file.', 'loyal-security' ),
 					__( 'If it is malware, quarantine it from the Quarantine panel (reversible).', 'loyal-security' ),
 					__( 'If it is a known-good file, mark it as ignored in the Scanner so it stops being reported.', 'loyal-security' ),
+				),
+			),
+			self::type( 'SCAN_INCOMPLETE', 'scan.incomplete' ) => array(
+				'title'   => __( 'A malware scan did not finish', 'loyal-security' ),
+				'icon'    => '⏸',
+				'meaning' => __( 'A malware scan stopped before it had looked at every file, so some files have not been checked. Anything it found before stopping was reported.', 'loyal-security' ),
+				'legit'   => __( 'Can happen when the server ran out of time or memory, or when a temporary file was removed while the scan ran. Not a sign of a problem by itself.', 'loyal-security' ),
+				'fix'     => array(
+					__( 'Run the scan again from Scanner.', 'loyal-security' ),
+					__( 'If it keeps stopping, ask your host about time limits for background tasks.', 'loyal-security' ),
+				),
+			),
+			self::type( 'INTEGRITY_INCOMPLETE', 'integrity.incomplete' ) => array(
+				'title'   => __( 'A file integrity check did not finish', 'loyal-security' ),
+				'icon'    => '⏸',
+				'meaning' => __( 'A file integrity check stopped before it had looked at everything, so some files have not been checked. Anything it found before stopping was reported.', 'loyal-security' ),
+				'legit'   => __( 'Can happen when the server is very busy or an update was running. Not a sign of a problem by itself.', 'loyal-security' ),
+				'fix'     => array(
+					__( 'Run the integrity check again from Scanner → Integrity.', 'loyal-security' ),
+					__( 'If it keeps stopping, ask your host about time limits for background tasks.', 'loyal-security' ),
+				),
+			),
+			self::type( 'INTEGRITY_RESOLVED', 'integrity.resolved' ) => array(
+				'title'   => __( 'A flagged file is back to normal', 'loyal-security' ),
+				'icon'    => '✅',
+				'meaning' => __( 'A file that an earlier integrity check had flagged was checked again and now matches its official version or its recorded baseline, or it was removed, so its finding was closed.', 'loyal-security' ),
+				'legit'   => __( 'Expected after you restore a file, reinstall a plugin or update WordPress.', 'loyal-security' ),
+				'fix'     => array(
+					__( 'Nothing to do. If you did not restore or update anything, check who changed the file back.', 'loyal-security' ),
 				),
 			),
 			EventCatalog::INTEGRITY_CHANGED => array(

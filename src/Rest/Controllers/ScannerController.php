@@ -62,6 +62,7 @@ class ScannerController extends AbstractController {
 		$get( '/scanner/history', 'history' );
 		$post( '/integrity/run', 'integrity_run' );
 		$post( '/integrity/snapshot', 'integrity_snapshot' );
+		$post( '/integrity/continue', 'integrity_continue' );
 	}
 
 	private function scanner(): ?ScannerModule {
@@ -96,14 +97,20 @@ class ScannerController extends AbstractController {
 		if ( '' === $scan_id ) {
 			return $this->fail( 'loyalsec_no_scan', __( 'Missing scan id.', 'loyal-security' ), 422 );
 		}
-		return $this->ok( $scanner->run_batch( $scan_id ) );
+		/**
+		 * Filters how many seconds of scanning one dashboard request does (paced; never more than 60).
+		 *
+		 * @param float $seconds Default 8.
+		 */
+		$seconds = max( 0.0, min( 60.0, (float) apply_filters( 'loyalsec_scan_slice_seconds', 8.0 ) ) );
+		return $this->ok( $scanner->run_slice( $scan_id, $seconds ) );
 	}
 
 	public function progress( WP_REST_Request $request ) {
 		$state   = new ScanState();
 		$scan_id = (string) $request->get_param( 'scan_id' );
 		$row     = $scan_id ? $state->get( $scan_id ) : $state->latest();
-		return $this->ok( $row ?: array( 'status' => 'none' ) );
+		return $this->ok( $row ? ScanState::with_phase( $row ) : array( 'status' => 'none' ) );
 	}
 
 	public function findings( WP_REST_Request $request ) {
@@ -458,19 +465,72 @@ class ScannerController extends AbstractController {
 		return $this->ok( array( 'items' => array_values( $history ) ) );
 	}
 
+	/**
+	 * Start an integrity check as a background job (or join the one that is running). Returns the
+	 * job id and its first state; the dashboard then calls /integrity/continue until it is done, and
+	 * a background event finishes it if nobody does. `sync=1` runs it in this request and returns the
+	 * result itself.
+	 */
 	public function integrity_run( WP_REST_Request $request ) {
-		$integrity = $this->integrity();
-		if ( ! $integrity ) {
-			return $this->fail( 'loyalsec_integrity_off', __( 'The integrity module is disabled.', 'loyal-security' ), 409 );
-		}
-		return $this->ok( $integrity->run() );
+		return $this->integrity_job( $request, 'run' );
 	}
 
+	/**
+	 * Start a baseline snapshot as a background job; same contract as {@see integrity_run()}.
+	 */
 	public function integrity_snapshot( WP_REST_Request $request ) {
+		return $this->integrity_job( $request, 'snapshot' );
+	}
+
+	/**
+	 * Do one more slice of a running integrity job and return its state (the same shape as
+	 * GET /jobs/{id}; a finished job carries its result).
+	 */
+	public function integrity_continue( WP_REST_Request $request ) {
 		$integrity = $this->integrity();
 		if ( ! $integrity ) {
 			return $this->fail( 'loyalsec_integrity_off', __( 'The integrity module is disabled.', 'loyal-security' ), 409 );
 		}
-		return $this->ok( array( 'recorded' => $integrity->snapshot_baselines() ) );
+		$job_id = (string) $request->get_param( 'job_id' );
+		if ( ! \LoyalSecurity\Modules\Integrity\IntegrityJob::valid_id( $job_id ) ) {
+			return $this->fail( 'loyalsec_no_job', __( 'Missing job id.', 'loyal-security' ), 422 );
+		}
+		return $this->ok( $integrity->advance_job( $job_id, 'request' ) );
+	}
+
+	/**
+	 * @param string $kind `run` or `snapshot`.
+	 */
+	private function integrity_job( WP_REST_Request $request, string $kind ) {
+		$integrity = $this->integrity();
+		if ( ! $integrity ) {
+			return $this->fail( 'loyalsec_integrity_off', __( 'The integrity module is disabled.', 'loyal-security' ), 409 );
+		}
+
+		$started = null;
+		if ( ! filter_var( $request->get_param( 'sync' ), FILTER_VALIDATE_BOOLEAN ) ) {
+			$started = $integrity->start_job( $kind, true );
+		}
+		if ( null !== $started && 'unavailable' !== $started['status'] ) {
+			return $this->ok( $started );
+		}
+
+		// Inline: asked for (`sync=1`), or the plugin has no private folder to keep a job's state in.
+		$result = $integrity->run_exclusive( $kind );
+		if ( null === $result ) {
+			return $this->fail( 'loyalsec_integrity_busy', __( 'An integrity task is already running. Try again when it has finished.', 'loyal-security' ), 409 );
+		}
+		if ( null === $started ) {
+			return $this->ok( $result );
+		}
+		return $this->ok(
+			array(
+				'job_id'   => '',
+				'status'   => 'done',
+				'kind'     => $kind,
+				'existing' => false,
+				'job'      => array( 'status' => 'done', 'pct' => 100, 'step' => '', 'result' => $result ),
+			)
+		);
 	}
 }

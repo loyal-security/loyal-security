@@ -96,6 +96,13 @@ class RestApiGuard {
 			&& in_array( $method, array( 'GET', 'HEAD' ), true ) ) {
 			return $result;
 		}
+		// Browsers deliver CSP violation reports anonymously, so the plugin's own report endpoint
+		// stays reachable. POST only; the handler enforces its own size cap and per-IP throttle.
+		if ( defined( 'REST_REQUEST' ) && REST_REQUEST && is_string( $route )
+			&& '/' . LOYALSEC_REST_NAMESPACE . '/csp/report' === untrailingslashit( $route )
+			&& 'POST' === $method ) {
+			return $result;
+		}
 		if ( $this->public_namespaces && $this->current_route_is_public() ) {
 			return $result;
 		}
@@ -119,7 +126,7 @@ class RestApiGuard {
 	 */
 	private function record_learning_hit(): void {
 		$route     = isset( $_SERVER['REQUEST_URI'] ) ? (string) strtok( sanitize_text_field( wp_unslash( (string) $_SERVER['REQUEST_URI'] ) ), '?' ) : '';
-		$namespace = $this->namespace_of_uri( $route );
+		$namespace = $this->namespace_of_route( $this->dispatched_route() );
 
 		$tally = get_option( self::OPT_LEARNING, array() );
 		if ( ! is_array( $tally ) ) {
@@ -190,38 +197,40 @@ class RestApiGuard {
 	}
 
 	/**
-	 * Namespace segment of a raw request URI (not just the REST-dispatched request), since
-	 * learning needs to record the namespace even though the guard itself never blocked it.
+	 * Namespace segment of the route WordPress dispatches (see dispatched_route()), so learning
+	 * records what a request really reached, whatever way its URL was spelled.
+	 *
+	 * @param string $route Route without its leading slash.
 	 */
-	private function namespace_of_uri( string $uri ): string {
-		$prefix = '/' . rest_get_url_prefix() . '/';
-		$pos    = strpos( $uri, $prefix );
-		if ( false === $pos ) {
-			return '';
-		}
-		$route = ltrim( substr( $uri, $pos + strlen( $prefix ) ), '/' );
+	private function namespace_of_route( string $route ): string {
 		$parts = explode( '/', $route );
 		if ( count( $parts ) >= 2 ) {
 			return $parts[0] . '/' . $parts[1];
 		}
-		return $parts[0] ?? '';
+		return $parts[0];
 	}
 
 	/**
-	 * Whether the current REST request path starts with a public namespace.
+	 * The route WordPress is dispatching, without its leading slash: the parsed `rest_route` query
+	 * variable, the same value core's rest_api_loaded() hands to the REST server. A `?rest_route=`
+	 * parameter overrides the path core derived from `/wp-json/...`, and the path is percent-decoded
+	 * once on the way in, so the REQUEST_URI is not a reliable statement of what will run.
+	 */
+	private function dispatched_route(): string {
+		$route = $GLOBALS['wp']->query_vars['rest_route'] ?? null;
+		return is_string( $route ) ? ltrim( $route, '/' ) : '';
+	}
+
+	/**
+	 * Whether the current REST request is for a public namespace. Decided on the route WordPress
+	 * dispatches (see dispatched_route()), never on REQUEST_URI: `/wp-json/wc/store/x?rest_route=/wp/v2/users`
+	 * began with a public namespace in the URI while core served the users route to the visitor.
 	 */
 	private function current_route_is_public(): bool {
 		if ( ! defined( 'REST_REQUEST' ) || ! REST_REQUEST ) {
 			return false;
 		}
-		$uri    = isset( $_SERVER['REQUEST_URI'] ) ? sanitize_text_field( wp_unslash( (string) $_SERVER['REQUEST_URI'] ) ) : '';
-		$prefix = '/' . rest_get_url_prefix() . '/';
-		$pos    = strpos( $uri, $prefix );
-		if ( false === $pos ) {
-			return false;
-		}
-		$route = ltrim( substr( $uri, $pos + strlen( $prefix ) ), '/' );
-		$route = (string) strtok( $route, '?' );
+		$route = $this->dispatched_route();
 		foreach ( $this->public_namespaces as $ns ) {
 			$ns = ltrim( (string) $ns, '/' );
 			if ( '' !== $ns && str_starts_with( $route, $ns ) ) {

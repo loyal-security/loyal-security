@@ -21,6 +21,17 @@ defined( 'ABSPATH' ) || exit;
  * | notifications     | `history_retention_days` (90) | 10,000                          |
  * | scan_findings     | closed findings: 90 days      | 20,000 closed (open ones kept)  |
  * | scan_state        | finished scans: 90 days       | -                               |
+ * | integrity_baseline| -                             | - (never trimmed; optional orphan sweep, off by default, below) |
+ *
+ * The integrity baseline is never trimmed by size, and its rows of deleted plugins and themes are
+ * removed by the `deleted_plugin` / `deleted_theme` hooks (Baseline::on_deleted_*), not here.
+ * An optional time-based sweep for sources whose plugin or theme is no longer installed exists
+ * but is OFF by default (`loyalsec_baseline_orphan_sweep` returns true to enable it): a baseline
+ * is the reference that detects tampering, and someone who can write files could rename a
+ * plugin folder, wait out the grace period and put back a modified copy that then has no
+ * reference at all. When enabled it only touches `plugin:` / `theme:` sources that have been
+ * missing for at least 24 hours (`loyalsec_baseline_orphan_grace_seconds`) and never acts when
+ * the list of installed plugins and themes looks unreliable.
  *
  * Rows are deleted in batches by primary key (ids read first, then `DELETE ... WHERE id IN`),
  * so no single statement removes more than BATCH rows and the SQL stays portable.
@@ -34,6 +45,12 @@ final class StorageBounds {
 	public const NOTIFICATIONS_MAX  = 10000;
 	public const FINDINGS_MAX       = 20000;
 	public const CLOSED_DAYS        = 90;
+
+	/** Option holding "source => time it was first seen missing" for the baseline sweep (not autoloaded). */
+	public const ORPHANS_OPTION = 'loyalsec_baseline_orphans';
+
+	/** How long a plugin or theme must be gone before its baseline rows are removed. */
+	public const ORPHAN_GRACE = DAY_IN_SECONDS;
 
 	/**
 	 * Run every bound. Called from the daily prune (Cron::prune_logs()).
@@ -89,7 +106,112 @@ final class StorageBounds {
 		);
 		// phpcs:enable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
 
+		// Baselines of plugins and themes that are gone (not a size cap: see the class docblock).
+		$out['integrity_baseline'] = self::sweep_orphan_baselines( $p . 'integrity_baseline', $deadline );
+
 		return $out;
+	}
+
+	/**
+	 * Remove the integrity-baseline rows of plugins and themes that no longer exist.
+	 *
+	 * OFF by default (see the class docblock): runs only when `loyalsec_baseline_orphan_sweep`
+	 * returns true.
+	 *
+	 * Losing a baseline loses the reference that detects tampering, so this is conservative:
+	 * - it only considers `plugin:` and `theme:` sources (never `mu-plugins`, `dropins`, or any
+	 *   source it does not know);
+	 * - a source must have been missing for the whole grace period, measured from the first run
+	 *   that noticed it (a source that reappears starts over);
+	 * - a source whose name matches an installed plugin or theme in letter case only (`plugin:Foo`
+	 *   against an installed `foo`) is never swept: the database compares sources without regard to
+	 *   case, so deleting the stale spelling could take the live one's baseline with it, and a
+	 *   case-insensitive file system makes the two the same folder (KAN-134). Rows are deleted
+	 *   only for the exact spelling that was found missing;
+	 * - it does nothing at all when the list of present sources is empty, which
+	 *   {@see \LoyalSecurity\Modules\Integrity\Baseline::present_sources()} returns when WordPress
+	 *   listed no plugins or themes or the plugins folder could not be read.
+	 *
+	 * @param string $table    Full baseline table name.
+	 * @param float  $deadline microtime() to stop at.
+	 * @return int Rows deleted.
+	 */
+	private static function sweep_orphan_baselines( string $table, float $deadline ): int {
+		global $wpdb;
+		if ( ! apply_filters( 'loyalsec_baseline_orphan_sweep', false ) ) {
+			return 0;
+		}
+		$present = \LoyalSecurity\Modules\Integrity\Baseline::present_sources();
+		if ( ! $present ) {
+			return 0; // Cannot tell what is installed: change nothing.
+		}
+		// Present sources by lower-case spelling too: a case variant of an installed plugin or theme is not an orphan.
+		$present_ci = array();
+		foreach ( $present as $key ) {
+			$present_ci[ self::fold( (string) $key ) ] = true;
+		}
+		$present = array_flip( $present );
+		$grace   = max( 0, (int) apply_filters( 'loyalsec_baseline_orphan_grace_seconds', self::ORPHAN_GRACE ) );
+		$now     = time();
+
+		// phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- batched maintenance reads on the plugin's own table.
+		// BINARY: every spelling is listed on its own (the column would fold Foo and foo into one).
+		$stored  = (array) $wpdb->get_col( $wpdb->prepare( 'SELECT DISTINCT BINARY source FROM %i LIMIT 5000', $table ) );
+		$tracked = get_option( self::ORPHANS_OPTION, array() );
+		$tracked = is_array( $tracked ) ? $tracked : array();
+		$next    = array();
+		$due     = array();
+		foreach ( $stored as $source ) {
+			$source = (string) $source;
+			if ( 0 !== strpos( $source, 'plugin:' ) && 0 !== strpos( $source, 'theme:' ) ) {
+				continue;
+			}
+			if ( isset( $present[ $source ] ) || isset( $present_ci[ self::fold( $source ) ] ) ) {
+				continue; // Installed (again), or a spelling of an installed one that differs in case only: its timer is dropped.
+			}
+			$since           = isset( $tracked[ $source ] ) ? (int) $tracked[ $source ] : $now;
+			$next[ $source ] = min( $since, $now );
+			if ( $now - $next[ $source ] >= $grace ) {
+				$due[] = $source;
+			}
+		}
+
+		$deleted = 0;
+		foreach ( $due as $source ) {
+			if ( microtime( true ) >= $deadline ) {
+				break;
+			}
+			$deleted += self::delete_ids(
+				$table,
+				// BINARY: the column compares without regard to case (and accents); only this exact spelling goes.
+				static fn( int $batch ) => $wpdb->get_col( $wpdb->prepare( 'SELECT id FROM %i WHERE source = %s AND BINARY source = BINARY %s ORDER BY id ASC LIMIT %d', $table, $source, $source, $batch ) ),
+				$deadline
+			);
+			if ( ! $wpdb->get_var( $wpdb->prepare( 'SELECT 1 FROM %i WHERE source = %s AND BINARY source = BINARY %s LIMIT 1', $table, $source, $source ) ) ) {
+				// Rows a killed snapshot left parked for this source go too: a plugin installed again would get them back.
+				\LoyalSecurity\Modules\Integrity\Baseline::forget_parked( $source );
+				unset( $next[ $source ] ); // Fully removed.
+			}
+		}
+		// phpcs:enable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+
+		if ( $next !== $tracked ) {
+			if ( $next ) {
+				update_option( self::ORPHANS_OPTION, $next, false );
+			} else {
+				delete_option( self::ORPHANS_OPTION );
+			}
+		}
+		return $deleted;
+	}
+
+	/**
+	 * Lower-case form of a baseline source key, for comparing spellings that differ in letter case only.
+	 *
+	 * @param string $key Source key such as `plugin:My-Plugin`.
+	 */
+	private static function fold( string $key ): string {
+		return function_exists( 'mb_strtolower' ) ? mb_strtolower( $key, 'UTF-8' ) : strtolower( $key );
 	}
 
 	/**

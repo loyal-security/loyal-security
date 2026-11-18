@@ -171,7 +171,11 @@ class AuthController extends AbstractController {
 		if ( $m->twofa()->is_enabled( get_current_user_id() ) ) {
 			return $this->fail( 'loyalsec_2fa_already_active', __( 'Two-factor is already active. Disable it before starting a new enrollment.', 'loyal-security' ), 409 );
 		}
-		return $this->ok( $m->twofa()->begin_enroll( get_current_user_id() ) );
+		$payload = $m->twofa()->begin_enroll( get_current_user_id() );
+		if ( isset( $payload['error'] ) ) {
+			return $this->fail( (string) $payload['error'], (string) ( $payload['message'] ?? '' ), 409 );
+		}
+		return $this->ok( $payload );
 	}
 
 	public function confirm( WP_REST_Request $request ) {

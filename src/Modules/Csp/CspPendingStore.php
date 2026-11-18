@@ -24,6 +24,16 @@ class CspPendingStore {
 	/** Hard cap on stored entries to prevent unbounded growth. */
 	private const MAX_ENTRIES = 500;
 
+	/**
+	 * An already-known domain/directive pair refreshes its `last_seen`/`count` at most this often
+	 * (seconds). Every other repeat returns without reading or writing anything beyond the one
+	 * option read: the option is a single serialized blob, so each write rewrites all of it, and
+	 * a busy site's repeats would otherwise do that on every report. Neither field drives the
+	 * notification logic (that uses `last_new_ts` and `new_flag`, written only for new
+	 * domains/directives); `count` is therefore approximate.
+	 */
+	private const REFRESH_SECONDS = 3600;
+
 	/* ------------------------------------------------------------------ */
 	/* Public API                                                           */
 	/* ------------------------------------------------------------------ */
@@ -36,8 +46,9 @@ class CspPendingStore {
 	 *
 	 * @param string $domain    Hostname (e.g. 'secure.gravatar.com').
 	 * @param string $directive CSP directive name (e.g. 'img-src').
+	 * @param int    $weight    Reports this call stands for (1 + repeats the endpoint throttle suppressed).
 	 */
-	public function record( string $domain, string $directive ): bool {
+	public function record( string $domain, string $directive, int $weight = 1 ): bool {
 		$data    = $this->load();
 		$domains = $data['domains'] ?? array();
 
@@ -51,7 +62,7 @@ class CspPendingStore {
 				'directives' => array( $directive ),
 				'first_seen' => time(),
 				'last_seen'  => time(),
-				'count'      => 1,
+				'count'      => max( 1, $weight ),
 				'preset'     => $this->find_preset( $domain ),
 				'status'     => 'pending',
 			);
@@ -67,9 +78,11 @@ class CspPendingStore {
 				$directives[]         = $directive;
 				$entry['directives']  = $directives;
 				$is_new               = true; // new directive = actionable new info
+			} elseif ( ( time() - (int) ( $entry['last_seen'] ?? 0 ) ) < self::REFRESH_SECONDS ) {
+				return false; // known pair, refreshed recently: nothing to write.
 			}
 			$entry['last_seen']   = time();
-			$entry['count']       = (int) ( $entry['count'] ?? 0 ) + 1;
+			$entry['count']       = (int) ( $entry['count'] ?? 0 ) + max( 1, $weight );
 			$domains[ $domain ]   = $entry;
 		}
 
@@ -107,6 +120,28 @@ class CspPendingStore {
 		$data = $this->load();
 		if ( isset( $data['domains'][ $domain ] ) ) {
 			$data['domains'][ $domain ]['status'] = 'approved';
+			$this->save( $data );
+		}
+	}
+
+	/**
+	 * Mark several domains approved with one save.
+	 *
+	 * @param string[] $domains Hostnames.
+	 */
+	public function approve_many( array $domains ): void {
+		if ( ! $domains ) {
+			return;
+		}
+		$data    = $this->load();
+		$changed = false;
+		foreach ( $domains as $domain ) {
+			if ( isset( $data['domains'][ $domain ] ) && 'approved' !== ( $data['domains'][ $domain ]['status'] ?? '' ) ) {
+				$data['domains'][ $domain ]['status'] = 'approved';
+				$changed                              = true;
+			}
+		}
+		if ( $changed ) {
 			$this->save( $data );
 		}
 	}

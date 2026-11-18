@@ -194,7 +194,8 @@ class IncidentCorrelator {
 				'id'         => (int) ( $row['id'] ?? 0 ),
 				'event_type' => $type,
 				'severity'   => (int) ( $row['severity'] ?? 0 ),
-				'request_uri' => (string) ( $row['request_uri'] ?? '' ),
+				'request_uri' => \LoyalSecurity\Support\RequestUri::strip_cron_token( (string) ( $row['request_uri'] ?? '' ) ),
+				'request_label' => \LoyalSecurity\Support\RequestUri::label( (string) ( $row['request_uri'] ?? '' ) ),
 				'created_at' => (string) ( $row['created_at'] ?? '' ),
 			);
 		}

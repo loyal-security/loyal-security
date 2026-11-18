@@ -9,8 +9,6 @@ namespace LoyalSecurity\Modules\Integrity;
 
 defined( 'ABSPATH' ) || exit;
 
-use LoyalSecurity\Support\Http;
-
 /**
  * Verifies installed plugins hosted on WordPress.org against published per-file checksums.
  * Plugins not on WordPress.org (premium/custom — Loyal Security Pro included) can't be
@@ -28,27 +26,14 @@ use LoyalSecurity\Support\Http;
  */
 class PluginChecksums {
 
-	private const API = 'https://downloads.wordpress.org/plugin-checksums/';
-
 	private Baseline $baseline;
+
+	/** @var string[] Files the last verify_plugin() compared ('slug/relative path'). */
+	private array $checked = array();
 
 	public function __construct( ?Baseline $baseline = null ) {
 		$this->baseline = $baseline ?? new Baseline();
 	}
-
-	/** Cache lifetime for the per-plugin flattened hash list (see {@see official_hash_set()}). */
-	private const HASHSET_CACHE_TTL = 6 * HOUR_IN_SECONDS;
-
-	/**
-	 * Cache lifetime when a fetch comes back empty. An empty result means either "not hosted
-	 * on WordPress.org" (permanently empty, harmless to re-ask) or a transient API/network
-	 * failure — and the two are indistinguishable here. Caching a failure for the full 6 hours
-	 * blinds the scanner's trust allowlist for that whole window, which is exactly how
-	 * heuristic false positives on unmodified vendor code (e.g. WooCommerce) get persisted:
-	 * one timeout on a large checksum file and every scan batch for the next 6 hours runs
-	 * without that plugin's hashes. Kept short so the allowlist heals on the next batch.
-	 */
-	private const HASHSET_EMPTY_TTL = 15 * MINUTE_IN_SECONDS;
 
 	/**
 	 * Verify every active/installed plugin.
@@ -74,26 +59,19 @@ class PluginChecksums {
 		$manifests     = array();
 
 		foreach ( get_plugins() as $file => $data ) {
-			$slug    = dirname( $file );
 			$version = isset( $data['Version'] ) ? (string) $data['Version'] : '';
-			if ( '.' === $slug || '' === $version ) {
-				$unverifiable[] = $this->baseline_diff( $file );
-				continue;
+			$one     = $this->verify_file( (string) $file, $version );
+			if ( $one['verified'] ) {
+				$verified++;
 			}
-
-			$result = $this->verify_plugin( $slug, $version );
-			if ( null === $result ) {
-				$manifest = ( new ManifestChecksums() )->verify_plugin( $slug, $version );
-				if ( null !== $manifest ) {
-					$manifests[] = $manifest;
-					$this->heal_baseline( $file, $manifest );
-				}
-				$unverifiable[] = $this->baseline_diff( $file, $manifest );
-				continue;
+			foreach ( $one['modified'] as $bad ) {
+				$modified[] = $bad;
 			}
-			$verified++;
-			foreach ( $result as $bad ) {
-				$modified[] = array( 'slug' => $slug, 'file' => $bad );
+			if ( null !== $one['manifest'] ) {
+				$manifests[] = $one['manifest'];
+			}
+			if ( null !== $one['unverifiable'] ) {
+				$unverifiable[] = $one['unverifiable'];
 			}
 		}
 
@@ -102,6 +80,57 @@ class PluginChecksums {
 			'unverifiable' => $unverifiable,
 			'modified'     => $modified,
 			'manifest'     => $manifests,
+		);
+	}
+
+	/**
+	 * Verify one installed plugin: the work {@see verify_all()} does for each entry of
+	 * `get_plugins()`, available on its own so an integrity job can do it one plugin at a time.
+	 *
+	 * @param string $file    Plugin file relative to the plugins folder, e.g. "my-plugin/my-plugin.php".
+	 * @param string $version Installed version ('' when the header has none).
+	 * @return array{verified:bool,modified:array<int,array{slug:string,file:string}>,manifest:array<string,mixed>|null,unverifiable:array<string,mixed>|null}
+	 *         `verified` is true for a plugin WordPress.org could check; otherwise `unverifiable`
+	 *         holds its baseline diff and `manifest` the signed-release result, when it ships one.
+	 */
+	public function verify_file( string $file, string $version ): array {
+		$slug = dirname( $file );
+		if ( '.' === $slug || '' === $version ) {
+			return array(
+				'verified'     => false,
+				'modified'     => array(),
+				'manifest'     => null,
+				'unverifiable' => $this->baseline_diff( $file ),
+			);
+		}
+
+		$result = $this->verify_plugin( $slug, $version );
+		if ( null === $result ) {
+			$manifest = ( new ManifestChecksums() )->verify_plugin( $slug, $version );
+			if ( null !== $manifest ) {
+				$this->heal_baseline( $file, $manifest );
+			}
+			return array(
+				'verified'     => false,
+				'modified'     => array(),
+				'manifest'     => $manifest,
+				'unverifiable' => $this->baseline_diff( $file, $manifest ),
+			);
+		}
+
+		$modified = array();
+		foreach ( $result as $bad ) {
+			$modified[] = array( 'slug' => $slug, 'file' => $bad );
+		}
+		return array(
+			'verified'     => true,
+			'slug'         => $slug,
+			// Files this check really compared with the official list ('slug/relative path'): a finding for any other
+			// file of the plugin is left open, because nothing here looked at it.
+			'checked'      => $this->checked,
+			'modified'     => $modified,
+			'manifest'     => null,
+			'unverifiable' => null,
 		);
 	}
 
@@ -151,13 +180,29 @@ class PluginChecksums {
 
 		$total = 0;
 		foreach ( get_plugins() as $file => $data ) {
-			$slug    = dirname( $file );
-			$version = isset( $data['Version'] ) ? (string) $data['Version'] : '';
-			if ( '.' === $slug || '' === $version || null === $this->verify_plugin( $slug, $version ) ) {
-				$total += $this->baseline_snapshot( $file );
-			}
+			$total += $this->snapshot_file( (string) $file, isset( $data['Version'] ) ? (string) $data['Version'] : '' );
 		}
 		return $total;
+	}
+
+	/**
+	 * Snapshot one plugin's baseline if WordPress.org cannot verify it: the work
+	 * {@see snapshot_unverifiable()} does for each plugin, available on its own so a snapshot job can
+	 * do it one plugin at a time.
+	 *
+	 * "Cannot verify" is decided from the checksum lookup alone ({@see ChecksumCache::files()}, which
+	 * {@see verify_plugin()} also reads), so a plugin WordPress.org does host is not hashed here.
+	 *
+	 * @param string $file    Plugin file relative to the plugins folder.
+	 * @param string $version Installed version ('' when the header has none).
+	 * @return int Files recorded (0 for a plugin WordPress.org verifies).
+	 */
+	public function snapshot_file( string $file, string $version ): int {
+		$slug = dirname( $file );
+		if ( '.' === $slug || '' === $version || null === ChecksumCache::files( $slug, $version ) ) {
+			return $this->baseline_snapshot( $file );
+		}
+		return 0;
 	}
 
 	/**
@@ -233,26 +278,28 @@ class PluginChecksums {
 	}
 
 	/**
-	 * Verify one plugin against WordPress.org checksums.
+	 * Verify one plugin against WordPress.org checksums (read through {@see ChecksumCache}, so a
+	 * plugin is looked up at most once per day however many callers ask).
 	 *
 	 * @return string[]|null List of modified files, or null if unverifiable.
 	 */
 	public function verify_plugin( string $slug, string $version ): ?array {
-		$url  = self::API . rawurlencode( $slug ) . '/' . rawurlencode( $version ) . '.json';
-		$data = Http::get_json( $url );
+		$files = ChecksumCache::files( $slug, $version );
 
-		if ( ! is_array( $data ) || empty( $data['files'] ) || ! is_array( $data['files'] ) ) {
+		if ( null === $files ) {
 			return null; // Not on WordPress.org (premium/custom) or no data.
 		}
 
-		$plugin_dir = \LoyalSecurity\Support\Paths::plugin( $slug );
-		$modified   = array();
+		$plugin_dir    = \LoyalSecurity\Support\Paths::plugin( $slug );
+		$modified      = array();
+		$this->checked = array();
 
-		foreach ( $data['files'] as $rel => $hashes ) {
+		foreach ( $files as $rel => $hashes ) {
 			$path = $plugin_dir . '/' . $rel;
 			if ( ! file_exists( $path ) ) {
 				continue; // Missing optional file — skip.
 			}
+			$this->checked[] = $slug . '/' . $rel;
 			$expected_sha = isset( $hashes['sha256'] ) ? (array) $hashes['sha256'] : array();
 			$expected_md5 = isset( $hashes['md5'] ) ? (array) $hashes['md5'] : array();
 
@@ -277,8 +324,8 @@ class PluginChecksums {
 	 * WordPress.org-hosted plugin at its currently-installed version — content-addressed (by
 	 * hash, not path), so it can be handed straight to {@see \LoyalSecurity\Modules\Scanner\HeuristicScanner}'s
 	 * `$allow_hashes` allowlist to trust any file whose content provably matches an official
-	 * release, regardless of where it lives. Cached per slug+version (so an upgrade invalidates
-	 * automatically) to avoid hitting the WordPress.org checksum API on every scan batch.
+	 * release, regardless of where it lives. Looked up per slug+version through {@see ChecksumCache} (so an upgrade
+	 * invalidates automatically), which keeps the WordPress.org checksum API off every scan batch.
 	 *
 	 * @return array<string, bool> sha256 (lowercase hex) => true
 	 */
@@ -304,46 +351,16 @@ class PluginChecksums {
 	}
 
 	/**
-	 * Official sha256 hash list for one plugin at one version, transient-cached. Shared by
-	 * {@see official_hash_set()} (all plugins, for the scanner allowlist) and
-	 * {@see \LoyalSecurity\Modules\Firewall\PatchSuggester} (single slug, to recognise a
-	 * pristine official file before drafting a virtual-patch suggestion against it).
-	 * Non-empty lists cache for {@see HASHSET_CACHE_TTL}; empty ones (not on WordPress.org,
-	 * or a fetch failure) only for {@see HASHSET_EMPTY_TTL} — see that constant for why.
+	 * Official sha256 hash list for one plugin at one version, read through {@see ChecksumCache}
+	 * (file-backed, shared with {@see verify_plugin()}). Shared by {@see official_hash_set()} (all
+	 * plugins, for the scanner allowlist) and {@see \LoyalSecurity\Modules\Firewall\PatchSuggester}
+	 * (single slug, to recognise a pristine official file before drafting a virtual-patch
+	 * suggestion against it). An empty list (not on WordPress.org, or a fetch failure) is cached
+	 * only for {@see ChecksumCache::EMPTY_TTL} — see that constant for why.
 	 *
 	 * @return string[] Lowercase sha256 hex hashes ([] when unverifiable).
 	 */
 	public function hash_list_for( string $slug, string $version ): array {
-		$key    = 'loyalsec_officialhashes_' . md5( $slug . '|' . $version );
-		$cached = get_transient( $key );
-		if ( ! is_array( $cached ) ) {
-			$cached = $this->fetch_hash_list( $slug, $version );
-			set_transient( $key, $cached, $cached ? self::HASHSET_CACHE_TTL : self::HASHSET_EMPTY_TTL );
-		}
-		return $cached;
-	}
-
-	/**
-	 * Fetch and flatten every file's sha256 hash(es) for one plugin/version from the
-	 * WordPress.org checksums API. Returns an empty array when the plugin isn't on
-	 * WordPress.org or the API has no data (cached by {@see hash_list_for()}).
-	 *
-	 * @return string[]
-	 */
-	private function fetch_hash_list( string $slug, string $version ): array {
-		$url  = self::API . rawurlencode( $slug ) . '/' . rawurlencode( $version ) . '.json';
-		$data = Http::get_json( $url );
-
-		if ( ! is_array( $data ) || empty( $data['files'] ) || ! is_array( $data['files'] ) ) {
-			return array();
-		}
-
-		$out = array();
-		foreach ( $data['files'] as $file_hashes ) {
-			foreach ( (array) ( $file_hashes['sha256'] ?? array() ) as $hash ) {
-				$out[] = strtolower( (string) $hash );
-			}
-		}
-		return $out;
+		return ChecksumCache::sha256_list( $slug, $version );
 	}
 }

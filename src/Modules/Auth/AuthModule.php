@@ -99,6 +99,12 @@ class AuthModule extends AbstractModule {
 			( new Captcha( $this->settings() ) )->register();
 		}
 
+		// One-time removal of trusted-device records issued before trust epochs existed. Never
+		// needed for safety (they are refused anyway); it only cleans them up.
+		if ( class_exists( TrustedDevice::class ) && method_exists( TrustedDevice::class, 'upgrade_legacy_records' ) ) {
+			add_action( 'init', array( TrustedDevice::class, 'upgrade_legacy_records' ), 20 );
+		}
+
 		// Two-factor login integration + enforcement.
 		if ( class_exists( LoginGuard::class ) && class_exists( TwoFactor::class ) ) {
 			( new LoginGuard( $this->settings(), $this->twofa(), $this->logger() ) )->register();

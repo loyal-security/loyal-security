@@ -33,11 +33,19 @@ class SetupWizard {
 	 */
 	public function status(): array {
 		$info       = $this->probe->detect();
-		$kernel_dir = trailingslashit( ( new WafKernelBundler() )->deploy_dir() );
+		$bundler    = new WafKernelBundler();
+		$kernel_dir = trailingslashit( $bundler->deploy_dir() );
+		// On a network the firewall copy and the server setting belong to the whole install, and the
+		// main site owns them (KAN-82). A subsite reports that copy, not its own empty folder.
+		$network_managed = PrependInstaller::is_network_subsite();
+		if ( $network_managed ) {
+			$kernel_dir = trailingslashit( $bundler->main_site_deploy_dir() );
+		}
 		PrependInstaller::confirm_from_request();
 		return array(
 			'server'          => $info,
-			'mode'            => get_option( 'loyalsec_waf_mode', 'standard' ),
+			'mode'            => PrependInstaller::effective_mode(),
+			'network_managed' => $network_managed,
 			// Whether the prepend ran on this very request (the admin's browser, not a loopback),
 			// and the state of an activation still waiting for, or that failed, its self-test.
 			'live'            => defined( 'LOYALSEC_WAF_PREPEND' ),
@@ -57,10 +65,14 @@ class SetupWizard {
 	 * @return array<string, mixed>
 	 */
 	public function deploy_optimized(): array {
+		// One directive for the whole network: a subsite must not write its own copy or repoint it.
+		if ( PrependInstaller::is_network_subsite() ) {
+			return array( 'ok' => false, 'code' => 'network_managed', 'message' => PrependInstaller::message_for( 'network_managed' ) );
+		}
 		// The bundle is now this version's: record it before the deploy, as the resync on `init`
 		// does, so neither the deploy's own self-test nor the next visitor redeploys it.
 		if ( ( new WafKernelBundler() )->sync() ) {
-			update_option( FirewallModule::WAF_KERNEL_VERSION_OPTION, LOYALSEC_VERSION, false );
+			update_option( FirewallModule::WAF_KERNEL_VERSION_OPTION, KernelFingerprint::stamp(), false );
 		}
 		$this->write_config();
 		return $this->installer->deploy();

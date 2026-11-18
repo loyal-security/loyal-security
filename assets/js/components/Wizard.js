@@ -6,6 +6,7 @@ import { api } from '../api.js';
 import { Card, Button, Badge, Spinner } from './ui.js';
 import { useStore } from '../store.js';
 import { __, sprintf, interpolate } from '../i18n.js';
+import { WhitelistManager } from './WhitelistManager.js';
 
 export function Wizard() {
 	const store = useStore();
@@ -87,10 +88,15 @@ export function Wizard() {
 	const unconfirmed = optimized && ! activating && ! status.live;
 	// Only .htaccess and .user.ini can be written automatically; on any other server the
 	// Deploy button could only fail, so it is replaced by the manual instructions.
-	const canDeploy = srv.strategy === 'htaccess' || srv.strategy === 'user_ini';
+	// On a multisite network the firewall copy and its server setting are shared by every site, so
+	// only the main site can change them; a subsite sees the network's state and no buttons.
+	const networkManaged = !! status.network_managed;
+	const canDeploy = ! networkManaged && ( srv.strategy === 'htaccess' || srv.strategy === 'user_ini' );
 
 	const whitelist = status.ip_whitelist || [];
-	const ipAlreadySaved = whitelist.includes( ipInput.trim() );
+	// Also true for the visitor's own address in another spelling (the server marks it).
+	const ipAlreadySaved = whitelist.includes( ipInput.trim() )
+		|| ( ipInput.trim() === status.my_ip && ( status.ip_whitelist_entries || [] ).some( ( e ) => e.is_current ) );
 
 	return h(
 		Fragment,
@@ -118,7 +124,7 @@ export function Wizard() {
 					className: 'regular-text',
 					value: ipInput,
 					onChange: ( e ) => setIpInput( e.target.value ),
-					placeholder: __( 'e.g. 203.0.113.42', 'loyal-security' ),
+					placeholder: __( 'e.g. 203.0.113.42 or 203.0.113.0/24', 'loyal-security' ),
 					style: { fontFamily: 'monospace' },
 				} ),
 				h( Button, {
@@ -127,9 +133,13 @@ export function Wizard() {
 					onClick: addIp,
 				}, busy === 'whitelist-ip' ? __( 'Saving…', 'loyal-security' ) : ipAlreadySaved ? __( 'Already whitelisted ✅', 'loyal-security' ) : __( 'Add to whitelist', 'loyal-security' ) )
 			),
-			whitelist.length > 0 && h( 'p', { className: 'ts-hint' },
-				interpolate( /* translators: <ips /> is the list of whitelisted IP addresses. */ __( 'Whitelisted IPs: <ips />', 'loyal-security' ), { ips: h( 'code', null, whitelist.join( ', ' ) ) } )
-			)
+			h( WhitelistManager, {
+				entries: status.ip_whitelist_entries,
+				autoEntries: status.auto_whitelist_entries,
+				autoAdmins: !! status.auto_whitelist_admins,
+				onChanged: load,
+				store,
+			} )
 		),
 
 		h(
@@ -142,6 +152,7 @@ export function Wizard() {
 							: optimized ? __( 'Current: Optimized', 'loyal-security' ) : __( 'Current: Standard', 'loyal-security' ) ),
 			},
 			h( 'p', null, __( 'Optimized Mode runs the firewall before WordPress loads via PHP\'s auto_prepend_file. Deployment is backed up and self-tested automatically; if the test shows the site is broken it rolls back to Standard Mode and tells you why.', 'loyal-security' ) ),
+			networkManaged && h( 'p', { className: 'ts-notice ts-notice--info' }, __( 'This site is part of a multisite network. Optimized Mode is shared by every site on the network and is managed from the main site, so it cannot be changed here.', 'loyal-security' ) ),
 			activating && h( 'p', { className: 'ts-notice ts-notice--info' }, __( 'Optimized Mode is activating. PHP re-reads its settings file only every few minutes, so the plugin checks again automatically once every request can run the firewall. Until then Standard Mode keeps inspecting every request.', 'loyal-security' ) ),
 			unconfirmed && h( 'p', { className: 'ts-notice ts-notice--warn' }, __( 'Optimized Mode is selected, but the firewall did not run before WordPress on this page load, so Standard Mode is inspecting requests instead. Click Verify to check again.', 'loyal-security' ) ),
 			! optimized && status.live && h( 'p', { className: 'ts-notice ts-notice--info' }, __( 'Standard Mode is selected, but the firewall still ran before WordPress on this page load. PHP can keep its cached settings for a few minutes; this clears by itself.', 'loyal-security' ) ),
@@ -150,12 +161,17 @@ export function Wizard() {
 				__( 'Optimized Mode was switched off automatically because its self-test failed: %s', 'loyal-security' ),
 				activation.reason || ''
 			) ),
+			optimized && activation.state === 'rollback_failed' && h( 'p', { className: 'ts-notice ts-notice--error' }, sprintf(
+				/* translators: %s: the file(s) that could not be changed. */
+				__( 'Optimized Mode could not be switched off: the setting that runs it is still in force. It could not be removed from: %s. The plugin keeps trying; you can also delete the Loyal Security block from that file by hand.', 'loyal-security' ),
+				( activation.files || [] ).join( ', ' )
+			) ),
 			optimized && activation.state === 'unverified' && activation.reason && h( 'p', { className: 'ts-hint' }, sprintf(
 				/* translators: %s: why the self-test could not confirm Optimized Mode. */
 				__( 'Last self-test: %s', 'loyal-security' ),
 				activation.reason
 			) ),
-			h( 'div', { className: 'ts-actions-row' },
+			! networkManaged && h( 'div', { className: 'ts-actions-row' },
 				optimized
 					? h( Button, { variant: 'primary', disabled: !! busy, onClick: () => run( 'rollback', '/wizard/rollback', null, __( 'Reverted to Standard Mode.', 'loyal-security' ) ) }, busy === 'rollback' ? __( 'Reverting…', 'loyal-security' ) : __( 'Deploy Standard Mode', 'loyal-security' ) )
 					: canDeploy && h( Button, { variant: 'primary', disabled: !! busy, onClick: () => run( 'deploy', '/wizard/deploy', null, __( 'Deployment attempted.', 'loyal-security' ) ) }, busy === 'deploy' ? __( 'Deploying…', 'loyal-security' ) : __( 'Deploy Optimized Mode', 'loyal-security' ) ),

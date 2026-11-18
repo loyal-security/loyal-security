@@ -10,10 +10,10 @@
  * Shared features on both tabs: color-coded rows, expandable row detail, block-IP, pause/resume.
  */
 import { h, useState, useEffect, useRef, useCallback, Fragment } from '../el.js';
-import { api } from '../api.js';
+import { api, everyWhileVisible } from '../api.js';
 import { Card, Button, Badge, Spinner, EmptyState, confirmAction } from './ui.js';
 import { useStore } from '../store.js';
-import { severityLabel, eventTypeMeta, isKnownEventType, attackCategoryLabel } from '../events.js';
+import { severityLabel, eventTypeMeta, isKnownEventType, attackCategoryLabel, requestUrlText } from '../events.js';
 import { __, sprintf } from '../i18n.js';
 
 const POLL_MS  = 5000;
@@ -301,8 +301,7 @@ function SecurityEventsTab( { store } ) {
 
 	useEffect( () => {
 		refreshSummary();
-		const id = setInterval( refreshSummary, 30000 );
-		return () => clearInterval( id );
+		return everyWhileVisible( refreshSummary, 30000 );
 	}, [ refreshSummary ] );
 
 	const poll = useCallback( async () => {
@@ -335,8 +334,7 @@ function SecurityEventsTab( { store } ) {
 
 	useEffect( () => {
 		poll();
-		const id = setInterval( poll, POLL_MS );
-		return () => clearInterval( id );
+		return everyWhileVisible( poll, POLL_MS );
 	}, [ poll ] );
 
 	const toggle = () => {
@@ -445,7 +443,11 @@ function SecurityEventsTab( { store } ) {
 									),
 									h( 'td', { className: 'ts-col--ip' }, ev.ip || '—' ),
 									h( 'td', null, country || '—' ),
-									h( 'td', { className: 'ts-uri', title: ev.request_uri || '' }, ev.request_uri || '—' ),
+									h( 'td', { className: 'ts-uri', title: requestUrlText( ev ) },
+										ev.request_label
+											? h( Fragment, null, ev.request_label, h( 'small', { className: 'ts-uri__path', style: { display: 'block' } }, ev.request_uri ) )
+											: ( ev.request_uri || '—' )
+									),
 									h( 'td', { className: 'ts-col--toggle', 'aria-hidden': 'true' }, open ? '−' : '+' )
 								),
 								open && h( 'tr', { className: 'ts-detail' },
@@ -482,9 +484,9 @@ function AllTrafficTab( { store } ) {
 	useEffect( () => { filtersRef.current = filters; }, [ filters ] );
 
 	useEffect( () => {
-		api.get( '/traffic/summary', { window: 3600 } ).then( setSummary ).catch( () => {} );
-		const tid = setInterval( () => { api.get( '/traffic/summary', { window: 3600 } ).then( setSummary ).catch( () => {} ); }, 30000 );
-		return () => clearInterval( tid );
+		const loadSummary = () => api.get( '/traffic/summary', { window: 3600 } ).then( setSummary ).catch( () => {} );
+		loadSummary();
+		return everyWhileVisible( loadSummary, 30000 );
 	}, [] );
 
 	const poll = useCallback( async () => {
@@ -520,8 +522,7 @@ function AllTrafficTab( { store } ) {
 
 	useEffect( () => {
 		poll();
-		const id = setInterval( poll, POLL_MS );
-		return () => clearInterval( id );
+		return everyWhileVisible( poll, POLL_MS );
 	}, [ poll ] );
 
 	const toggle = () => {

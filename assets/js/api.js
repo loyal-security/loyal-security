@@ -96,12 +96,81 @@ async function request( path, { method = 'GET', body = null, params = null } = {
 	return json && Object.prototype.hasOwnProperty.call( json, 'data' ) ? json.data : json;
 }
 
+/*
+ * Reads are paced. Every REST call is a full WordPress boot on the server, and a screen used to start
+ * about ten at once (several of them the same one), which can take most of a small server's PHP workers
+ * for a moment. Reads now share three lanes (a fourth waits for a free one), and a read that is already
+ * on its way is shared instead of sent twice. Writes are never queued behind reads.
+ */
+export const MAX_PARALLEL_READS = 3;
+const waiting = [];
+const inFlight = new Map();
+let running = 0;
+
+function pump() {
+	while ( running < MAX_PARALLEL_READS && waiting.length ) {
+		const job = waiting.shift();
+		running++;
+		job.start().then( job.resolve, job.reject ).finally( () => {
+			running--;
+			pump();
+		} );
+	}
+}
+
+function pacedGet( path, params ) {
+	// Same path and the same filters: one request, shared (a result is never kept for later).
+	const key = path + '?' + JSON.stringify( params || {} );
+	if ( inFlight.has( key ) ) {
+		return inFlight.get( key );
+	}
+	const promise = new Promise( ( resolve, reject ) => {
+		waiting.push( { start: () => request( path, { method: 'GET', params } ), resolve, reject } );
+		pump();
+	} ).finally( () => {
+		if ( inFlight.get( key ) === promise ) inFlight.delete( key );
+	} );
+	inFlight.set( key, promise );
+	return promise;
+}
+
+/**
+ * Run `fn` every `ms` while this browser tab is visible, and once when the tab becomes visible again.
+ * A hidden tab makes no requests. Returns the function that stops it.
+ *
+ * @param {Function} fn Work to repeat.
+ * @param {number}   ms Interval in milliseconds.
+ * @return {Function} Cleanup.
+ */
+export function everyWhileVisible( fn, ms ) {
+	const id = setInterval( () => {
+		if ( ! document.hidden ) fn();
+	}, ms );
+	const onVisible = () => {
+		if ( ! document.hidden ) fn();
+	};
+	document.addEventListener( 'visibilitychange', onVisible );
+	return () => {
+		clearInterval( id );
+		document.removeEventListener( 'visibilitychange', onVisible );
+	};
+}
+
+/**
+ * A write is sent at once. Reads already in flight stop being shared from the moment it starts until it ends, so a
+ * read asked for after a save is never answered by one that began before it (that answer could be the old data).
+ */
+function write( path, options ) {
+	inFlight.clear();
+	return request( path, options ).finally( () => inFlight.clear() );
+}
+
 export const api = {
-	get: ( path, params ) => request( path, { method: 'GET', params } ),
-	post: ( path, body ) => request( path, { method: 'POST', body } ),
-	put: ( path, body ) => request( path, { method: 'PUT', body } ),
-	patch: ( path, body ) => request( path, { method: 'PATCH', body } ),
-	del: ( path, body ) => request( path, { method: 'DELETE', body } ),
+	get: ( path, params ) => pacedGet( path, params ),
+	post: ( path, body ) => write( path, { method: 'POST', body } ),
+	put: ( path, body ) => write( path, { method: 'PUT', body } ),
+	patch: ( path, body ) => write( path, { method: 'PATCH', body } ),
+	del: ( path, body ) => write( path, { method: 'DELETE', body } ),
 };
 
 export const config = cfg;

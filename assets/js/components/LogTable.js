@@ -4,7 +4,7 @@
 import { h, useState, useEffect, Fragment } from '../el.js';
 import { api, saveFile } from '../api.js';
 import { Card, Button, Badge, Spinner, EmptyState, severityTone, ScrollPanel, ConfirmDialog, confirmAction } from './ui.js';
-import { describeEvent, incidentDetails, attackMatches, severityLabel, eventTypeMeta } from '../events.js';
+import { describeEvent, incidentDetails, attackMatches, severityLabel, eventTypeMeta, requestUrlText } from '../events.js';
 import { useStore } from '../store.js';
 import { __, _n, sprintf } from '../i18n.js';
 
@@ -229,7 +229,11 @@ export function LogTable() {
 								h( 'td', null, ev.user_id || '—' ),
 								h( 'td', null, ev.ip || '—' ),
 								h( 'td', null, ev.country || '—' ),
-								h( 'td', { className: 'ts-uri', title: ev.request_uri || '' }, ev.request_uri || '—' ),
+								h( 'td', { className: 'ts-uri', title: requestUrlText( ev ) },
+									ev.request_label
+										? h( Fragment, null, ev.request_label, h( 'small', { className: 'ts-uri__path', style: { display: 'block' } }, ev.request_uri ) )
+										: ( ev.request_uri || '—' )
+								),
 								h( 'td', { style: { display: 'flex', gap: '4px' } },
 									ev.ip && h( Button, {
 										variant: 'ghost', title: __( 'Ban this IP', 'loyal-security' ),

@@ -413,12 +413,13 @@ class FileStore {
 		$sig = 's' . substr( sha1( $signature ), 0, 8 );
 		// About 16 bytes per stored signature: as many IPs per file as fit the byte budget.
 		$per_file = max( 2, intdiv( self::QC_FILE_BUDGET, 16 * $keep + 60 ) );
+		$retry    = 0;
 		$count    = $this->with_bucket(
 			'q',
 			Ip::canonical( $ip ),
 			self::QC_BUCKETS,
 			$per_file,
-			static function ( array $entry, int $now ) use ( $sig, $keep, $window ): array {
+			static function ( array $entry, int $now ) use ( $sig, $keep, $max, $window, &$retry ): array {
 				// Ages are stored relative to the last write ('b'); rebuild last-seen times,
 				// prune anything outside the window, then record/refresh this signature.
 				$base = (int) ( $entry['b'] ?? $now );
@@ -428,6 +429,28 @@ class FileStore {
 					if ( $ts > $now - $window ) {
 						$seen[ (string) $s ] = $ts;
 					}
+				}
+				// Buckets written before this rule (or with a higher limit) may hold more than $max: keep
+				// the newest $max, so such an IP can drain instead of staying over the limit for good.
+				if ( count( $seen ) > $max ) {
+					arsort( $seen );
+					$seen = array_slice( $seen, 0, $max, true );
+				}
+				// A request that would take the IP over the limit is reported but NOT recorded:
+				// a blocked client that keeps retrying must not keep its own block alive, so the
+				// window drains from the last request that was let through.
+				if ( ! isset( $seen[ $sig ] ) && count( $seen ) >= $max ) {
+					$ages = array();
+					$last = 0;
+					foreach ( $seen as $s => $ts ) {
+						$ages[ $s ] = $base - $ts;
+						$last       = max( $last, $ts );
+					}
+					// Seconds until enough of the oldest counted requests leave the window for one more to fit.
+					$oldest_first = array_values( $seen );
+					sort( $oldest_first );
+					$retry = max( 1, $oldest_first[ count( $oldest_first ) - $max ] + $window - $now );
+					return array( array( 'e' => $last + $window, 'b' => $base, 'd' => $ages ), count( $seen ) + 1 );
 				}
 				$seen[ $sig ] = $now;
 
@@ -447,7 +470,7 @@ class FileStore {
 		if ( null === $count ) {
 			return array( 'exceeded' => false, 'count' => 0 );
 		}
-		return array( 'exceeded' => $count > $max, 'count' => $count );
+		return array( 'exceeded' => $count > $max, 'count' => $count, 'retry' => $retry );
 	}
 
 	/**
@@ -532,42 +555,90 @@ class FileStore {
 
 	/**
 	 * Cached forward-confirmed-DNS verdict for an IP claiming to be a known good bot, or null if
-	 * never checked or the cache entry has aged past $ttl. Pure read, no I/O beyond one file —
-	 * the actual DNS lookup never happens here or anywhere in either mode's per-request
-	 * inspection path; only a periodic WP-Cron job (Standard Mode only, registered
+	 * never checked, checked for another bot, or the cache entry has aged past $ttl. Pure read, no
+	 * I/O beyond one file — the actual DNS lookup never happens here or anywhere in either mode's
+	 * per-request inspection path; only a periodic WP-Cron job (Standard Mode only, registered
 	 * unconditionally regardless of WAF mode) ever calls {@see store_bot_verdict()}.
+	 *
+	 * A verdict belongs to the bot GROUP it was made for (KAN-141): an address that proved to be
+	 * Google's must not verify a User-Agent that claims Bing, so a lookup names the group and only a
+	 * verdict stored for that group counts. A verdict stored without a group (cache files written
+	 * before KAN-141) answers no group lookup at all, so it verifies nothing new: the address is
+	 * simply asked again.
+	 *
+	 * @param string $ip    Client address.
+	 * @param int    $ttl   Seconds a verdict stays valid.
+	 * @param string $group Group the claim is for (see BotSignatures::verdict_group()). Empty asks "is this
+	 *                      address verified for ANY bot" (no bot claimed, an exemption by address only: Pro's
+	 *                      Under Attack challenge), where a verdict without a group still counts as before.
 	 */
-	public function bot_verdict( string $ip, int $ttl ): ?bool {
+	public function bot_verdict( string $ip, int $ttl, string $group = '' ): ?bool {
 		$file = $this->dir . '/verified-bots/' . sha1( $ip ) . '.json';
 		if ( ! is_file( $file ) ) {
 			return null;
 		}
 		$data = json_decode( (string) file_get_contents( $file ), true ); // phpcs:ignore WordPress.WP.AlternativeFunctions
-		if ( ! is_array( $data ) || ! isset( $data['checked_at'], $data['verified'] ) ) {
+		if ( ! is_array( $data ) ) {
 			return null;
 		}
-		if ( ( time() - (int) $data['checked_at'] ) > $ttl ) {
-			return null;
+		$now    = time();
+		$fresh  = static function ( $one ) use ( $now, $ttl ): bool {
+			return is_array( $one ) && isset( $one['checked_at'], $one['verified'] ) && ( $now - (int) $one['checked_at'] ) <= $ttl;
+		};
+		$groups = isset( $data['groups'] ) && is_array( $data['groups'] ) ? $data['groups'] : array();
+		if ( '' !== $group ) {
+			$one = $groups[ $group ] ?? null;
+			return $fresh( $one ) ? (bool) $one['verified'] : null;
 		}
-		return (bool) $data['verified'];
+		$seen = null;
+		foreach ( array_merge( array( $data ), array_values( $groups ) ) as $one ) {
+			if ( $fresh( $one ) ) {
+				if ( $one['verified'] ) {
+					return true;
+				}
+				$seen = false;
+			}
+		}
+		return $seen;
 	}
 
 	/**
-	 * Persist a bot-verification verdict. Called only from the periodic verification cron —
-	 * never from request-inspection code in either mode.
+	 * Persist a bot-verification verdict for one bot group. Called only from the periodic verification
+	 * cron — never from request-inspection code in either mode. Verdicts of other groups for the same
+	 * address are kept (at most 8, the newest); a file written before KAN-141 (a verdict with no group)
+	 * is replaced, not carried over.
+	 *
+	 * @param string $ip       Client address.
+	 * @param bool   $verified Whether the forward-confirmed check passed.
+	 * @param string $group    Group it was made for. Empty writes the old group-less form (kept for callers
+	 *                         that predate KAN-141: it answers only the any-bot lookup).
 	 */
-	public function store_bot_verdict( string $ip, bool $verified ): void {
+	public function store_bot_verdict( string $ip, bool $verified, string $group = '' ): void {
 		$dir = $this->dir . '/verified-bots';
 		if ( ! is_dir( $dir ) ) {
 			// phpcs:ignore WordPress.PHP.NoSilencedErrors, WordPress.WP.AlternativeFunctions.file_system_operations_mkdir -- shared with the pre-WordPress prepend; WP_Filesystem is unavailable there.
 			@mkdir( $dir, 0750, true );
 		}
+		$file = $dir . '/' . sha1( $ip ) . '.json';
+		if ( '' === $group ) {
+			$record = array( 'verified' => $verified, 'checked_at' => time() );
+		} else {
+			$groups = array();
+			if ( is_file( $file ) ) {
+				$old = json_decode( (string) file_get_contents( $file ), true ); // phpcs:ignore WordPress.WP.AlternativeFunctions
+				if ( is_array( $old ) && isset( $old['groups'] ) && is_array( $old['groups'] ) ) {
+					$groups = $old['groups'];
+				}
+			}
+			$groups[ $group ] = array( 'verified' => $verified, 'checked_at' => time() );
+			if ( count( $groups ) > 8 ) {
+				uasort( $groups, static fn( $a, $b ) => (int) ( $b['checked_at'] ?? 0 ) <=> (int) ( $a['checked_at'] ?? 0 ) );
+				$groups = array_slice( $groups, 0, 8, true );
+			}
+			$record = array( 'groups' => $groups );
+		}
 		// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents -- shared with the pre-WordPress prepend; WP_Filesystem is unavailable there.
-		file_put_contents(
-			$dir . '/' . sha1( $ip ) . '.json',
-			(string) json_encode( array( 'verified' => $verified, 'checked_at' => time() ) ),
-			LOCK_EX
-		);
+		file_put_contents( $file, (string) json_encode( $record ), LOCK_EX );
 	}
 
 	/**
@@ -579,13 +650,16 @@ class FileStore {
 	 * @param string        $ip        Claimant IP.
 	 * @param string        $signature UA signature that matched (for logging/display only).
 	 * @param array<string> $suffixes  Trusted PTR-hostname suffixes to verify against — resolved
-	 *                                 by the caller (builtin {@see \LoyalSecurity\Waf\BotSignatures::TRUSTED_SUFFIXES}
+	 *                                 by the caller (builtin {@see BotSignatures::suffixes_for()}
 	 *                                 or an admin-provided custom suffix), snapshotted here rather
 	 *                                 than re-resolved by the verification cron, so a rule edited
 	 *                                 or deleted between queuing and verification can't change
 	 *                                 what an already-queued claim gets checked against.
+	 * @param string        $group     Group the verdict will be stored for (see BotSignatures::verdict_group());
+	 *                                 empty lets the cron derive it from $signature, as for an entry queued
+	 *                                 before KAN-141.
 	 */
-	public function queue_bot_verification( string $ip, string $signature, array $suffixes = array() ): void {
+	public function queue_bot_verification( string $ip, string $signature, array $suffixes = array(), string $group = '' ): void {
 		$dir = $this->dir . '/verified-bots';
 		if ( ! is_dir( $dir ) ) {
 			// phpcs:ignore WordPress.PHP.NoSilencedErrors, WordPress.WP.AlternativeFunctions.file_system_operations_mkdir -- shared with the pre-WordPress prepend; WP_Filesystem is unavailable there.
@@ -607,6 +681,9 @@ class FileStore {
 		// worst case some claims wait for the next cron run's next-200 batch to be queued.
 		if ( ! isset( $queue[ $ip ] ) && count( $queue ) < 200 ) {
 			$queue[ $ip ] = array( 'signature' => $signature, 'suffixes' => array_values( $suffixes ), 'queued_at' => time() );
+			if ( '' !== $group ) {
+				$queue[ $ip ]['group'] = $group;
+			}
 		}
 
 		ftruncate( $fh, 0 );
@@ -622,7 +699,7 @@ class FileStore {
 	 * Pop up to $max queued IPs pending bot verification (removes them from the queue as
 	 * returned — the caller verifies each and stores its own verdict). Standard-Mode-cron-only.
 	 *
-	 * @return array<string, array{signature:string,suffixes:array<string>,queued_at:int}>
+	 * @return array<string, array{signature:string,suffixes:array<string>,queued_at:int,group?:string}>
 	 */
 	public function pop_pending_bot_verifications( int $max = 20 ): array {
 		$file = $this->dir . '/verified-bots/pending.json';
@@ -649,5 +726,40 @@ class FileStore {
 		fclose( $fh );
 
 		return $batch;
+	}
+
+	/**
+	 * Put entries popped by {@see pop_pending_bot_verifications()} back at the FRONT of the queue, in their
+	 * order (the cron stopped before reaching them: its time budget ran out). An address queued again in
+	 * the meantime keeps its newer entry; the queue stays bounded at 200.
+	 *
+	 * @param array<string, array> $entries As popped.
+	 */
+	public function requeue_bot_verifications( array $entries ): void {
+		if ( ! $entries ) {
+			return;
+		}
+		$dir = $this->dir . '/verified-bots';
+		if ( ! is_dir( $dir ) ) {
+			// phpcs:ignore WordPress.PHP.NoSilencedErrors, WordPress.WP.AlternativeFunctions.file_system_operations_mkdir -- shared with the pre-WordPress prepend; WP_Filesystem is unavailable there.
+			@mkdir( $dir, 0750, true );
+		}
+		$fh = @fopen( $dir . '/pending.json', 'c+' ); // phpcs:ignore WordPress.WP.AlternativeFunctions, WordPress.PHP.NoSilencedErrors
+		if ( ! $fh ) {
+			return;
+		}
+		@flock( $fh, LOCK_EX ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
+		$queue = json_decode( (string) stream_get_contents( $fh ), true );
+		if ( ! is_array( $queue ) ) {
+			$queue = array();
+		}
+		$queue = array_slice( array_merge( $entries, $queue ), 0, 200, true );
+		ftruncate( $fh, 0 );
+		rewind( $fh );
+		// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite -- shared with the pre-WordPress prepend; WP_Filesystem is unavailable there.
+		fwrite( $fh, (string) json_encode( $queue ) );
+		@flock( $fh, LOCK_UN ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
+		// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose -- shared with the pre-WordPress prepend; WP_Filesystem is unavailable there.
+		fclose( $fh );
 	}
 }

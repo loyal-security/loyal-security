@@ -68,12 +68,52 @@ class CoreChecksums {
 		return array_map( 'strval', (array) apply_filters( 'loyalsec_expected_root_files', $files ) );
 	}
 
+	/** Files checked per step when a verification is split into resumable steps. */
+	public const CHUNK_FILES = 400;
+
+	/** Areas {@see unknown_in()} walks, in the order {@see verify()} reports them. */
+	public const UNKNOWN_AREAS = array( 'root', 'admin', 'includes' );
+
 	/**
 	 * Verify core files.
+	 *
+	 * Does in one call what a resumable integrity job does step by step with
+	 * {@see fetch_manifest()}, {@see verify_chunk()} and {@see unknown_in()}.
 	 *
 	 * @return array{checked:int,modified:string[],missing:string[],unknown:string[],error:string}
 	 */
 	public function verify(): array {
+		$checksums = $this->fetch_manifest();
+		if ( null === $checksums ) {
+			return self::failure();
+		}
+
+		$chunk = $this->verify_chunk( $checksums );
+
+		return array(
+			'checked'  => $chunk['checked'],
+			'modified' => $chunk['modified'],
+			'missing'  => $chunk['missing'],
+			'unknown'  => $this->find_unknown( $checksums ),
+			'error'    => '',
+		);
+	}
+
+	/**
+	 * The result for a site whose official checksums could not be fetched.
+	 *
+	 * @return array{checked:int,modified:string[],missing:string[],unknown:string[],error:string}
+	 */
+	public static function failure(): array {
+		return array( 'checked' => 0, 'modified' => array(), 'missing' => array(), 'unknown' => array(), 'error' => __( 'Could not fetch core checksums.', 'loyal-security' ) );
+	}
+
+	/**
+	 * The official checksums of the installed WordPress version and locale.
+	 *
+	 * @return array<string,string>|null Relative path => md5, or null when none could be fetched.
+	 */
+	public function fetch_manifest(): ?array {
 		global $wp_version, $wp_local_package;
 
 		if ( ! function_exists( 'get_core_checksums' ) ) {
@@ -88,9 +128,18 @@ class CoreChecksums {
 			$checksums = get_core_checksums( $wp_version, 'en_US' );
 		}
 		if ( ! is_array( $checksums ) || empty( $checksums ) ) {
-			return array( 'checked' => 0, 'modified' => array(), 'missing' => array(), 'unknown' => array(), 'error' => __( 'Could not fetch core checksums.', 'loyal-security' ) );
+			return null;
 		}
+		return $checksums;
+	}
 
+	/**
+	 * Compare a part of the manifest with the files on disk.
+	 *
+	 * @param array<string,string> $checksums Relative path => md5 (the whole manifest, or a slice of it).
+	 * @return array{checked:int,modified:string[],missing:string[]}
+	 */
+	public function verify_chunk( array $checksums ): array {
 		$modified = array();
 		$missing  = array();
 		$checked  = 0;
@@ -118,9 +167,30 @@ class CoreChecksums {
 			'checked'  => $checked,
 			'modified' => $modified,
 			'missing'  => $missing,
-			'unknown'  => $this->find_unknown( $checksums ),
-			'error'    => '',
 		);
+	}
+
+	/**
+	 * Unexpected executable files in one core location.
+	 *
+	 * @param string               $area      One of {@see UNKNOWN_AREAS}: the WordPress root (top-level files only), wp-admin or wp-includes.
+	 * @param array<string,string> $checksums Manifest keyed by relative path.
+	 * @return string[] Relative paths of unexpected files.
+	 */
+	public function unknown_in( string $area, array $checksums ): array {
+		$known   = $this->known_set( $checksums );
+		$abspath = untrailingslashit( wp_normalize_path( \LoyalSecurity\Support\Paths::root() ) );
+
+		if ( 'root' === $area ) {
+			return $this->unknown_in_root( $known, $abspath );
+		}
+		if ( 'admin' === $area ) {
+			return $this->unknown_in_tree( wp_normalize_path( \LoyalSecurity\Support\Paths::admin() ), $known, $abspath );
+		}
+		if ( 'includes' === $area ) {
+			return $this->unknown_in_tree( wp_normalize_path( \LoyalSecurity\Support\Paths::includes() ), $known, $abspath );
+		}
+		return array();
 	}
 
 	/**
@@ -132,7 +202,25 @@ class CoreChecksums {
 	 * @return string[] Relative paths of unexpected files.
 	 */
 	private function find_unknown( array $checksums ): array {
-		// Set of every legitimate relative path, normalised to forward slashes.
+		$known   = $this->known_set( $checksums );
+		$abspath = untrailingslashit( wp_normalize_path( \LoyalSecurity\Support\Paths::root() ) );
+
+		// Top-level WP root files only (do not recurse into wp-content/themes/plugins), then the
+		// core directories — recursed fully; the manifest lists every legitimate file here.
+		return array_merge(
+			$this->unknown_in_root( $known, $abspath ),
+			$this->unknown_in_tree( wp_normalize_path( \LoyalSecurity\Support\Paths::admin() ), $known, $abspath ),
+			$this->unknown_in_tree( wp_normalize_path( \LoyalSecurity\Support\Paths::includes() ), $known, $abspath )
+		);
+	}
+
+	/**
+	 * Set of every legitimate relative path, normalised to forward slashes.
+	 *
+	 * @param array<string,string> $checksums Manifest keyed by relative path.
+	 * @return array<string,bool>
+	 */
+	private function known_set( array $checksums ): array {
 		$known = array();
 		foreach ( $checksums as $file => $md5 ) {
 			$known[ $file ] = true;
@@ -143,43 +231,55 @@ class CoreChecksums {
 		foreach ( $this->plugin_root_files() as $file ) {
 			$known[ $file ] = true;
 		}
+		return $known;
+	}
 
+	/**
+	 * @param array<string,bool> $known   Legitimate relative paths.
+	 * @param string             $abspath WordPress root, normalised, no trailing slash.
+	 * @return string[]
+	 */
+	private function unknown_in_root( array $known, string $abspath ): array {
 		$unknown = array();
-		$abspath = untrailingslashit( wp_normalize_path( \LoyalSecurity\Support\Paths::root() ) );
-
-		// Top-level WP root files only (do not recurse into wp-content/themes/plugins).
-		$pattern = $abspath . '/*.{' . implode( ',', self::SCAN_EXTENSIONS ) . '}';
-		foreach ( (array) glob( $pattern, GLOB_BRACE ) as $path ) {
+		$found = array();
+		foreach ( self::SCAN_EXTENSIONS as $ext ) {
+			foreach ( \LoyalSecurity\Support\Filesystem::children( $abspath, '', '.' . $ext ) as $path ) {
+				$found[ $path ] = true;
+			}
+		}
+		foreach ( array_keys( $found ) as $path ) {
 			$rel = ltrim( str_replace( $abspath, '', wp_normalize_path( $path ) ), '/' );
 			if ( '' !== $rel && ! isset( $known[ $rel ] ) ) {
 				$unknown[] = $rel;
 			}
 		}
+		return $unknown;
+	}
 
-		// Core directories — recurse fully; the manifest lists every legitimate file here.
-		$core_dirs = array(
-			wp_normalize_path( \LoyalSecurity\Support\Paths::admin() ),
-			wp_normalize_path( \LoyalSecurity\Support\Paths::includes() ),
+	/**
+	 * @param string             $root    Directory to walk, normalised.
+	 * @param array<string,bool> $known   Legitimate relative paths.
+	 * @param string             $abspath WordPress root, normalised, no trailing slash.
+	 * @return string[]
+	 */
+	private function unknown_in_tree( string $root, array $known, string $abspath ): array {
+		$unknown = array();
+		if ( ! is_dir( $root ) ) {
+			return $unknown;
+		}
+		$iter = new \RecursiveIteratorIterator(
+			new \RecursiveDirectoryIterator( $root, \FilesystemIterator::SKIP_DOTS ),
+			\RecursiveIteratorIterator::LEAVES_ONLY
 		);
-		foreach ( $core_dirs as $root ) {
-			if ( ! is_dir( $root ) ) {
+		foreach ( $iter as $file ) {
+			if ( ! $file->isFile() || ! in_array( strtolower( $file->getExtension() ), self::SCAN_EXTENSIONS, true ) ) {
 				continue;
 			}
-			$iter = new \RecursiveIteratorIterator(
-				new \RecursiveDirectoryIterator( $root, \FilesystemIterator::SKIP_DOTS ),
-				\RecursiveIteratorIterator::LEAVES_ONLY
-			);
-			foreach ( $iter as $file ) {
-				if ( ! $file->isFile() || ! in_array( strtolower( $file->getExtension() ), self::SCAN_EXTENSIONS, true ) ) {
-					continue;
-				}
-				$rel = ltrim( str_replace( $abspath, '', wp_normalize_path( $file->getPathname() ) ), '/' );
-				if ( '' !== $rel && ! isset( $known[ $rel ] ) ) {
-					$unknown[] = $rel;
-				}
+			$rel = ltrim( str_replace( $abspath, '', wp_normalize_path( $file->getPathname() ) ), '/' );
+			if ( '' !== $rel && ! isset( $known[ $rel ] ) ) {
+				$unknown[] = $rel;
 			}
 		}
-
 		return $unknown;
 	}
 }

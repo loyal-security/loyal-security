@@ -8,29 +8,18 @@ import { eventTypeMeta } from '../events.js';
 import { useStore } from '../store.js';
 import { ConsentModal } from './ConsentModal.js';
 import { ProGate, useIsPro } from './ProGate.js';
-import { __, _n, _x, sprintf, interpolate } from '../i18n.js';
-
-/** Who created a ban (BanStore `source`). Unknown sources are shown as stored. */
-const BAN_SOURCE_LABELS = {
-	manual: __( 'Manual', 'loyal-security' ),
-	bruteforce: __( 'Brute-force protection', 'loyal-security' ),
-	ddos: __( 'DDoS protection', 'loyal-security' ),
-	imported: __( 'Imported', 'loyal-security' ),
-	// Sources the Pro plugin adds.
-	ip_reputation: __( 'IP reputation feed', 'loyal-security' ),
-	cloudflare: __( 'Cloudflare', 'loyal-security' ),
-	under_attack: __( 'Under Attack Mode', 'loyal-security' ),
-	ai_sentinel: __( 'Sentinel AI', 'loyal-security' ),
-};
+import { BotRulesPanel } from './BotRulesPanel.js';
+import { BansPanel } from './BansPanel.js';
+import { DdosPanel } from './DdosPanel.js';
+import { __, _n, sprintf, interpolate } from '../i18n.js';
 
 export function FirewallPanel() {
 	const store = useStore();
 	const viewMode = store ? store.state.viewMode : 'advanced';
 	const [ stats, setStats ] = useState( null );
 	const [ statsError, setStatsError ] = useState( null );
-	const [ bans, setBans ] = useState( null );
-	const [ bansError, setBansError ] = useState( null );
-	const [ bansOffset, setBansOffset ] = useState( 0 );
+	// The Active bans card (BansPanel) loads its own pages; this key makes it load again after a ban is added.
+	const [ bansReload, setBansReload ] = useState( 0 );
 	const [ form, setForm ] = useState( { ip: '', reason: '', type: 'temporary', ttl: 3600 } );
 	const [ busy, setBusy ] = useState( false );
 	const [ settings, setSettings ] = useState( null );
@@ -42,9 +31,6 @@ export function FirewallPanel() {
 	const [ consentPromptFor, setConsentPromptFor ] = useState( null );
 	const [ botRules, setBotRules ] = useState( null );
 	const [ botRulesError, setBotRulesError ] = useState( null );
-	const [ botForm, setBotForm ] = useState( { signature: '', type: 'verified', trustedSuffix: '', note: '' } );
-	const [ botBusy, setBotBusy ] = useState( false );
-	const [ botToggling, setBotToggling ] = useState( '' );
 	const isPro = useIsPro();
 	const [ botModalOpen, setBotModalOpen ] = useState( false );
 	const [ importSources, setImportSources ] = useState( null );
@@ -71,14 +57,9 @@ export function FirewallPanel() {
 	// it doubles as the consent prompt.
 	const consentGiven = !! ( window.LoyalSecurity && window.LoyalSecurity.telemetry && window.LoyalSecurity.telemetry.consent_given );
 
-	const BANS_PER_PAGE = 50;
 	const loadStats = () => api.get( '/firewall/stats' ).then( ( d ) => { setStats( d ); setStatsError( null ); } )
 		.catch( ( e ) => setStatsError( e.message || __( 'Failed to load firewall stats.', 'loyal-security' ) ) );
-	// Paginated: without passing offset/per_page the server capped at 50, so bans beyond the
-	// first page were invisible AND unremovable while the badge still reported the true total.
-	const loadBans = ( offset = bansOffset ) => api.get( '/firewall/bans', { per_page: BANS_PER_PAGE, offset } )
-		.then( ( d ) => { setBans( d ); setBansOffset( offset ); setBansError( null ); } )
-		.catch( ( e ) => setBansError( e.message || __( 'Failed to load active bans.', 'loyal-security' ) ) );
+	const loadBans = () => setBansReload( ( n ) => n + 1 );
 	// On failure, set the list to [] (not left null) so renderPatchList shows the empty state
 	// under the error banner instead of an eternal spinner.
 	const loadSuggestions = () => api.get( '/firewall/patch-suggestions' ).then( ( d ) => { setSuggestions( d.items || [] ); setPatchError( null ); } ).catch( ( e ) => { setSuggestions( [] ); setPatchError( e.message || __( 'Failed to load virtual patches.', 'loyal-security' ) ); } );
@@ -88,14 +69,19 @@ export function FirewallPanel() {
 
 
 	useEffect( () => {
-		loadStats();
-		loadBans();
-		loadSuggestions();
-		loadVirtualPatches();
-		loadBotRules();
-		loadDdosAdvice();
-		api.get( '/settings' ).then( ( d ) => d.firewall && setSettings( d.firewall ) ).catch( () => {} );
-		api.get( '/firewall/import/detect' ).then( ( d ) => setImportSources( d.sources || {} ) ).catch( () => setImportSources( {} ) );
+		// The reads are paced (api.js), so what the card needs first goes first; the competitor-plugin
+		// check only decides whether an optional import banner shows, so it waits for the rest.
+		const first = [
+			loadStats(),
+			loadBotRules(),
+			loadDdosAdvice(),
+			api.get( '/settings' ).then( ( d ) => d.firewall && setSettings( d.firewall ) ).catch( () => {} ),
+			loadSuggestions(),
+			loadVirtualPatches(),
+		];
+		Promise.allSettled( first ).then( () => {
+			api.get( '/firewall/import/detect' ).then( ( d ) => setImportSources( d.sources || {} ) ).catch( () => setImportSources( {} ) );
+		} );
 	}, [] );
 
 	const runCompetitorImport = async () => {
@@ -110,55 +96,6 @@ export function FirewallPanel() {
 			store.toast( e.message, 'error' );
 		} finally {
 			setImportBusy( false );
-		}
-	};
-
-	const addBotRule = async () => {
-		const signature = botForm.signature.trim();
-		if ( ! signature ) {
-			store.toast( __( 'Enter a user-agent signature to match.', 'loyal-security' ), 'warning' );
-			return;
-		}
-		setBotBusy( true );
-		try {
-			await api.post( '/firewall/bot-rules', {
-				signature,
-				type: botForm.type,
-				trusted_suffix: botForm.trustedSuffix.trim(),
-				note: botForm.note.trim(),
-			} );
-			store.toast( __( 'Bot rule added.', 'loyal-security' ), 'success' );
-			setBotForm( { signature: '', type: 'verified', trustedSuffix: '', note: '' } );
-			loadBotRules();
-		} catch ( e ) {
-			store.toast( e.message, 'error' );
-		} finally {
-			setBotBusy( false );
-		}
-	};
-
-	const toggleBotRule = async ( rule, enabled ) => {
-		setBotToggling( rule.id );
-		const prev = botRules;
-		setBotRules( botRules.map( ( r ) => ( r.id === rule.id ? { ...r, enabled } : r ) ) );
-		try {
-			await api.post( '/firewall/bot-rules/toggle', { id: rule.id, enabled } );
-		} catch ( e ) {
-			setBotRules( prev );
-			store.toast( e.message, 'error' );
-		} finally {
-			setBotToggling( '' );
-		}
-	};
-
-	const removeBotRule = async ( rule ) => {
-		if ( ! await confirmAction( sprintf( /* translators: %s: bot signature (user-agent text). */ __( 'Remove the bot rule for "%s"?', 'loyal-security' ), rule.signature ) ) ) return;
-		try {
-			await api.post( '/firewall/bot-rules/delete', { id: rule.id } );
-			store.toast( __( 'Bot rule removed.', 'loyal-security' ), 'success' );
-			loadBotRules();
-		} catch ( e ) {
-			store.toast( e.message, 'error' );
 		}
 	};
 
@@ -246,40 +183,20 @@ export function FirewallPanel() {
 		}
 	};
 
-	// Commit one DDoS burst-shield field, then refresh the recommendation/warnings so the hint
-	// below the fields reflects the value just saved.
-	const commitDdos = async ( key, value ) => {
-		await toggleSetting( key, value );
-		loadDdosAdvice();
-	};
-
-	// Apply the server-derived recommendation to every burst-shield field in a single save.
-	const applyRecommendedDdos = async () => {
-		const rec = ddosAdvice && ddosAdvice.recommended;
-		if ( ! rec ) {
-			return;
-		}
+	// Save part of the firewall settings (merged into the saved ones) for the DDoS card and its popup (DdosPanel).
+	// Resolves true when saved; on failure the old values come back and the error is shown.
+	const saveFirewallSettings = async ( patch ) => {
 		const prev = settings;
-		const next = {
-			...settings,
-			ddos_enabled: true,
-			ddos_burst: rec.burst,
-			ddos_window: rec.window,
-			ddos_ban: rec.ban,
-			ddos_escalation_enabled: rec.escalation_enabled,
-			ddos_escalation_multiplier: rec.escalation_multiplier,
-			ddos_escalation_cap: rec.escalation_cap,
-			ddos_escalation_window: rec.escalation_window,
-		};
+		const next = { ...settings, ...patch };
 		setSettings( next );
 		try {
 			const saved = await api.post( '/settings/firewall', next );
 			setSettings( saved );
-			store.toast( __( 'Applied the recommended burst-shield settings for your server.', 'loyal-security' ), 'success' );
-			loadDdosAdvice();
+			return true;
 		} catch ( e ) {
 			setSettings( prev );
 			store.toast( e.message, 'error' );
+			return false;
 		}
 	};
 
@@ -298,16 +215,6 @@ export function FirewallPanel() {
 			store.toast( e.message, 'error' );
 		} finally {
 			setBusy( false );
-		}
-	};
-
-	const removeBan = async ( ip ) => {
-		try {
-			await api.post( '/firewall/bans/delete', { ip } );
-			store.toast( __( 'Ban removed.', 'loyal-security' ), 'success' );
-			loadBans();
-		} catch ( e ) {
-			store.toast( e.message, 'error' );
 		}
 	};
 
@@ -347,7 +254,10 @@ export function FirewallPanel() {
 						h( 'td', null, name ),
 						h( 'td', null, r.error ? h( Badge, { tone: 'danger' }, __( 'Error', 'loyal-security' ) ) : r.found ),
 						h( 'td', null, r.imported || 0 ),
-						h( 'td', null, r.whitelisted || 0 )
+						h( 'td', null,
+							r.whitelisted || 0,
+							r.skipped > 0 && h( 'span', { className: 'ts-hint', title: r.skipped_note || undefined }, ' ' + sprintf( /* translators: %s: number of allowed entries that were not imported. */ __( '(%s skipped)', 'loyal-security' ), r.skipped ) )
+						)
 					);
 				} ) )
 			)
@@ -476,7 +386,7 @@ export function FirewallPanel() {
 					null,
 					settingRow(
 						__( 'Audit mode (log-only)', 'loyal-security' ),
-						__( 'Detects and logs attacks but never blocks them. Use this for a few days to confirm no false positives before enabling full protection.', 'loyal-security' ),
+						__( 'The firewall’s request inspection, rate limits and DDoS burst shield record what they detect instead of blocking. This includes the bot signatures you block yourself, in Standard and Optimized Mode alike. Addresses already on the ban list stay blocked. With Pro, Sentinel queues what it would block for your approval, and a country blocked after repeated failed sign-ins is only recorded. A bot rule or ban you have pushed to Cloudflare is enforced by Cloudflare and still blocks. Sign-in lockouts and honeypot bans still apply. Use this for a few days to confirm no false positives before enabling full protection.', 'loyal-security' ),
 						!! settings.detection_only,
 						( v ) => toggleSetting( 'detection_only', v )
 					),
@@ -564,134 +474,8 @@ export function FirewallPanel() {
 		)
 		),
 
-		h(
-			Card,
-			{ title: __( '🚦 DDoS / Burst Protection', 'loyal-security' ) },
-			settings === null
-				? h( Spinner, null )
-				: h(
-					Fragment,
-					null,
-					h( 'p', { className: 'ts-hint', style: { marginTop: 0 } },
-						__( 'Bans an IP that floods the site with far more requests in a few seconds than any real visitor makes. In Optimized Mode this is enforced before WordPress loads, so a banned flood is rejected on the cheap fast-path. Static files (images, CSS, JS) are served by the web server and never count toward the limit.', 'loyal-security' ) ),
-					settingRow(
-						__( 'Burst shield', 'loyal-security' ),
-						__( 'Turn the burst/DDoS ban on or off. This is separate from the steady-state rate limit.', 'loyal-security' ),
-						settings.ddos_enabled !== false,
-						( v ) => commitDdos( 'ddos_enabled', v )
-					),
-					settings.ddos_enabled !== false && h(
-						Fragment,
-						null,
-						h( NumberRow, {
-							id: 'firewall.ddos_burst',
-							label: __( 'Requests before ban', 'loyal-security' ),
-							hint: __( 'Requests from one IP within the window below that trip a ban. Set it above what a real visitor does, but low enough that a flood is caught before it piles up.', 'loyal-security' ),
-							value: settings.ddos_burst ?? 60,
-							onCommit: ( v ) => commitDdos( 'ddos_burst', v ),
-						} ),
-						h( NumberRow, {
-							id: 'firewall.ddos_window',
-							label: __( 'Burst window', 'loyal-security' ),
-							hint: __( 'The short window those requests are counted over. Around 10 seconds catches a flood while it is still building.', 'loyal-security' ),
-							value: settings.ddos_window ?? 10,
-							suffix: __( 'seconds', 'loyal-security' ),
-							onCommit: ( v ) => commitDdos( 'ddos_window', v ),
-						} ),
-						h( NumberRow, {
-							id: 'firewall.ddos_ban',
-							label: __( 'Base ban length', 'loyal-security' ),
-							hint: __( 'How long a first-time flood ban lasts. Repeat offenders get progressively longer bans below.', 'loyal-security' ),
-							value: settings.ddos_ban ?? 900,
-							suffix: __( 'seconds', 'loyal-security' ),
-							onCommit: ( v ) => commitDdos( 'ddos_ban', v ),
-						} ),
-						ddosAdvice && ddosAdvice.recommended && h(
-							'div',
-							{ className: 'ts-notice ts-notice--info', style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', flexWrap: 'wrap' } },
-							h( 'div', null,
-								h( 'strong', null, __( 'Recommended for your server', 'loyal-security' ) ),
-								h( 'p', { className: 'ts-hint', style: { margin: '4px 0 0' } }, sprintf(
-									/* translators: 1: request count, 2: window seconds, 3: ban seconds, 4: basis sentence. */
-									__( 'Burst %1$d requests / %2$d s, ban %3$d s. %4$s', 'loyal-security' ),
-									ddosAdvice.recommended.burst,
-									ddosAdvice.recommended.window,
-									ddosAdvice.recommended.ban,
-									ddosAdvice.recommended.basis
-								) )
-							),
-							h( Button, { variant: 'secondary', onClick: applyRecommendedDdos }, __( 'Apply recommended', 'loyal-security' ) )
-						),
-						( ddosAdvice && ddosAdvice.warnings || [] ).map( ( w, i ) => h(
-							'p',
-							{ key: 'ddosw' + i, className: 'ts-notice ts-notice--warning', style: { marginBottom: 0 } },
-							'⚠️ ' + w
-						) ),
-						settingRow(
-							__( 'Escalating bans for repeat offenders', 'loyal-security' ),
-							__( 'Each time the same IP floods again within the memory window, its ban multiplies instead of staying flat.', 'loyal-security' ),
-							settings.ddos_escalation_enabled !== false,
-							( v ) => commitDdos( 'ddos_escalation_enabled', v )
-						),
-						settings.ddos_escalation_enabled !== false && h(
-							Fragment,
-							null,
-							h( NumberRow, {
-								id: 'firewall.ddos_escalation_multiplier',
-								label: __( 'Escalation multiplier', 'loyal-security' ),
-								hint: __( 'Each repeat ban is this many times longer than the last, up to the cap below.', 'loyal-security' ),
-								value: settings.ddos_escalation_multiplier ?? 2,
-								suffix: '×',
-								onCommit: ( v ) => commitDdos( 'ddos_escalation_multiplier', v ),
-							} ),
-							h( NumberRow, {
-								id: 'firewall.ddos_escalation_cap',
-								label: __( 'Maximum ban', 'loyal-security' ),
-								hint: __( 'Escalation never pushes a temporary ban past this length.', 'loyal-security' ),
-								value: settings.ddos_escalation_cap ?? 86400,
-								suffix: __( 'seconds', 'loyal-security' ),
-								onCommit: ( v ) => commitDdos( 'ddos_escalation_cap', v ),
-							} ),
-							h( NumberRow, {
-								id: 'firewall.ddos_escalation_window',
-								label: __( 'Escalation memory', 'loyal-security' ),
-								hint: __( 'How far back past floods still count as repeat offenses before they age out.', 'loyal-security' ),
-								value: settings.ddos_escalation_window ?? 604800,
-								suffix: __( 'seconds', 'loyal-security' ),
-								onCommit: ( v ) => commitDdos( 'ddos_escalation_window', v ),
-							} )
-						)
-					),
-					settingRow(
-						__( 'Also refuse banned addresses at the web server', 'loyal-security' ),
-						__( 'Writes every active ban into your site\'s .htaccess (Apache/LiteSpeed), so a banned address is turned away before WordPress or the firewall even runs and costs no PHP worker. Applies to all bans, not only floods. Each change is self-tested and undone automatically if the site stops answering.', 'loyal-security' ),
-						settings.webserver_ban === true,
-						( v ) => commitDdos( 'webserver_ban', v )
-					),
-					( () => {
-						const ws = ddosAdvice && ddosAdvice.webserver;
-						if ( ! ws || settings.webserver_ban !== true ) {
-							return null;
-						}
-						if ( ws.behind_proxy ) {
-							return h( 'p', { className: 'ts-notice ts-notice--warning', style: { marginBottom: 0 } },
-								'⚠️ ' + __( 'This site is reached through a proxy or CDN, so the web server sees the CDN\'s address instead of the visitor\'s and cannot match banned visitors here. Block them at the CDN instead (Loyal Security Pro pushes bans to Cloudflare automatically).', 'loyal-security' ) );
-						}
-						if ( 'nginx' === ws.mode ) {
-							return h( 'p', { className: 'ts-notice ts-notice--info', style: { marginBottom: 0 } }, sprintf(
-								/* translators: %s: nginx include directive with the snippet path. */
-								__( 'Nginx can\'t be reconfigured from WordPress. Add %s inside your server { } block and reload nginx once; the file is kept up to date automatically as bans change.', 'loyal-security' ),
-								'include ' + ws.snippet + ';'
-							) );
-						}
-						return h( 'p', { className: 'ts-notice ts-notice--success', style: { marginBottom: 0 } }, sprintf(
-							/* translators: %d: number of banned addresses written to .htaccess. */
-							_n( '%d banned address is refused by the web server before WordPress loads.', '%d banned addresses are refused by the web server before WordPress loads.', ws.count, 'loyal-security' ),
-							ws.count
-						) );
-					} )()
-				)
-		),
+		// A simple card (switch, one status line, Apply recommended) with the rest in a popup (DdosPanel, KAN-150).
+		h( DdosPanel, { settings, advice: ddosAdvice, saveSettings: saveFirewallSettings, reloadAdvice: loadDdosAdvice } ),
 
 		h(
 			Card,
@@ -724,7 +508,7 @@ export function FirewallPanel() {
 			onClose: () => setBotModalOpen( false ),
 			title: __( 'Bot Management', 'loyal-security' ),
 			icon: '🤖',
-			size: 'lg',
+			size: 'xl',
 		},
 		h( ProGate, {
 			feature: 'firewall.cloudflare',
@@ -743,7 +527,7 @@ export function FirewallPanel() {
 					Fragment,
 					null,
 					h( 'p', { className: 'ts-hint', style: { marginTop: 0 } },
-						__( 'A request claiming to be Googlebot, Bingbot, or another known crawler is checked with forward-confirmed reverse DNS — never live, in the request path; verification runs in the background and a claim is treated as an ordinary visitor until confirmed. A verified bot gets the more generous rate tier below instead of the everyday visitor limit.', 'loyal-security' )
+						__( 'A request claiming to be Googlebot, a Meta crawler, or another known crawler is verified when its address is inside the IP ranges that operator publishes (instant, no DNS lookup) or when its reverse DNS, forward-confirmed, belongs to the operator. DNS checks never run live in the request path: they run in the background, and a claim stays an ordinary visitor until confirmed. The User-Agent alone is never trusted. A verified bot gets the more generous rate tier below instead of the everyday visitor limit. AI crawlers (GPTBot, ClaudeBot, PerplexityBot, CCBot, Amazonbot and similar) are verified in the same way but keep the everyday limit, unless you give one its own rate in the list below.', 'loyal-security' )
 					),
 					settingRow(
 						__( 'Enable verified-bot rate tier', 'loyal-security' ),
@@ -808,77 +592,8 @@ export function FirewallPanel() {
 				)
 		),
 
-		h(
-			Card,
-			{ title: __( '📋 Bot Rules', 'loyal-security' ), actions: botRules ? h( Badge, { tone: 'neutral' }, botRules.length ) : null },
-			h( 'p', { className: 'ts-hint', style: { marginTop: 0 } },
-				__( 'Every trusted crawler and every bot you have blocked or added by hand, in one list. Built-in entries can be disabled but not removed; anything you add here can be fully removed.', 'loyal-security' )
-			),
-			h( 'div', { className: 'ts-banform' },
-				field( __( 'Signature (UA substring)', 'loyal-security' ), h( 'input', {
-					id: 'ts-bot-signature', name: 'bot_signature', type: 'text',
-					value: botForm.signature, placeholder: __( 'e.g. mycustombot', 'loyal-security' ),
-					onChange: ( e ) => setBotForm( { ...botForm, signature: e.target.value } ),
-				} ), 'ts-bot-signature' ),
-				field( __( 'Type', 'loyal-security' ), h( 'select', {
-					id: 'ts-bot-type', name: 'bot_type', value: botForm.type,
-					onChange: ( e ) => setBotForm( { ...botForm, type: e.target.value } ),
-				},
-					h( 'option', { value: 'verified' }, __( 'Verified / trusted', 'loyal-security' ) ),
-					h( 'option', { value: 'blocked' }, __( 'Blocked', 'loyal-security' ) )
-				), 'ts-bot-type' ),
-				'verified' === botForm.type && field(
-					__( 'Trusted DNS suffix (optional)', 'loyal-security' ),
-					h( 'input', {
-						id: 'ts-bot-suffix', name: 'bot_trusted_suffix', type: 'text',
-						value: botForm.trustedSuffix, placeholder: __( 'e.g. googlebot.com', 'loyal-security' ),
-						onChange: ( e ) => setBotForm( { ...botForm, trustedSuffix: e.target.value } ),
-					} ),
-					'ts-bot-suffix'
-				),
-				'verified' === botForm.type && h( 'p', { className: 'ts-hint', style: { marginTop: '-8px' } },
-					__( 'Without a suffix this bot is still always trusted (never blocked), it just never earns the verified-bot rate tier above, since nothing confirms the claim. With one, a matching IP is forward-confirmed by reverse DNS the same way Googlebot/Bingbot are.', 'loyal-security' )
-				),
-				field( __( 'Note (optional)', 'loyal-security' ), h( 'input', {
-					id: 'ts-bot-note', name: 'bot_note', type: 'text',
-					value: botForm.note, placeholder: __( 'Why you added this', 'loyal-security' ),
-					onChange: ( e ) => setBotForm( { ...botForm, note: e.target.value } ),
-				} ), 'ts-bot-note' ),
-				h( Button, { variant: 'primary', disabled: botBusy, onClick: addBotRule }, botBusy ? __( 'Adding…', 'loyal-security' ) : __( 'Add bot rule', 'loyal-security' ) )
-			)
-		),
-
-		h(
-			Card,
-			{ title: __( 'All Bot Rules', 'loyal-security' ) },
-			! botRules
-				? ( botRulesError ? h( LoadError, { message: botRulesError, onRetry: loadBotRules } ) : h( Spinner, null ) )
-				: ( botRules.length
-					? h( 'div', { className: 'ts-table-wrap' }, h( 'table', { className: 'ts-table' },
-							h( 'thead', null, h( 'tr', null,
-								h( 'th', null, __( 'Signature', 'loyal-security' ) ), h( 'th', null, __( 'Type', 'loyal-security' ) ), h( 'th', null, __( 'Origin', 'loyal-security' ) ),
-								h( 'th', null, __( 'Trusted suffix', 'loyal-security' ) ), h( 'th', null, __( 'Rate limit', 'loyal-security' ) ), h( 'th', null, __( 'Note', 'loyal-security' ) ),
-								h( 'th', null, __( 'Enabled', 'loyal-security' ) ), h( 'th', null, '' )
-							) ),
-							h( 'tbody', null, botRules.map( ( r ) =>
-								h( 'tr', { key: r.id },
-									h( 'td', null, h( 'code', null, r.signature ) ),
-									h( 'td', null, h( Badge, { tone: 'verified' === r.type ? 'success' : 'danger' }, 'verified' === r.type ? __( 'Verified', 'loyal-security' ) : __( 'Blocked', 'loyal-security' ) ) ),
-									h( 'td', null, h( Badge, { tone: 'builtin' === r.origin ? 'neutral' : 'info' }, 'builtin' === r.origin ? __( 'Built-in', 'loyal-security' ) : __( 'Custom', 'loyal-security' ) ) ),
-									h( 'td', { className: 'ts-muted' }, r.trusted_suffix || '—' ),
-									h( 'td', null, 'verified' === r.type ? h( BotRateCell, { rule: r, onSaved: loadBotRules } ) : '—' ),
-									h( 'td', { className: 'ts-muted' }, r.note || '—' ),
-									h( 'td', null, h( Toggle, {
-										checked: !! r.enabled,
-										disabled: botToggling === r.id,
-										onChange: ( v ) => toggleBotRule( r, v ),
-									} ) ),
-									h( 'td', null, 'custom' === r.origin && h( Button, { variant: 'ghost', onClick: () => removeBotRule( r ) }, __( 'Remove', 'loyal-security' ) ) )
-								)
-							) )
-					  ) )
-					: h( EmptyState, { icon: '🤖', title: __( 'No bot rules', 'loyal-security' ), hint: __( 'Add one above.', 'loyal-security' ) } ) )
-		),
+		// The add-a-rule form and the list of every rule (KAN-151/152/153) live in their own component.
+		h( BotRulesPanel, { rules: botRules, setRules: setBotRules, error: botRulesError, reload: loadBotRules } ),
 
 		h( ProGate, {
 			feature: 'sentinel.ai',
@@ -1065,35 +780,8 @@ export function FirewallPanel() {
 			)
 		),
 
-		h(
-			Card,
-			{ title: __( 'Active bans', 'loyal-security' ), actions: bans ? h( Badge, { tone: 'neutral' }, bans.total ) : null },
-			! bans ? ( bansError ? h( LoadError, { message: bansError, onRetry: loadBans } ) : h( Spinner, null ) )
-				: ( bans.items && bans.items.length
-					? h( 'table', { className: 'ts-table' },
-							h( 'thead', null, h( 'tr', null,
-								h( 'th', null, __( 'IP / CIDR', 'loyal-security' ) ), h( 'th', null, __( 'Reason', 'loyal-security' ) ), h( 'th', null, __( 'Type', 'loyal-security' ) ),
-								h( 'th', null, __( 'Source', 'loyal-security' ) ), h( 'th', null, __( 'Expires', 'loyal-security' ) ), h( 'th', null, '' )
-							) ),
-							h( 'tbody', null, bans.items.map( ( b ) =>
-								h( 'tr', { key: b.id },
-									h( 'td', null, b.cidr || b.ip ),
-									h( 'td', null, b.reason ),
-									h( 'td', null, h( Badge, { tone: b.type === 'permanent' ? 'danger' : 'warning' }, b.type === 'permanent' ? __( 'Permanent', 'loyal-security' ) : __( 'Temporary', 'loyal-security' ) ) ),
-									h( 'td', null, BAN_SOURCE_LABELS[ b.source ] || b.source ),
-									h( 'td', null, b.expires_at || '—' ),
-									h( 'td', null, h( Button, { variant: 'ghost', onClick: () => removeBan( b.ip ) }, __( 'Remove', 'loyal-security' ) ) )
-								) ) )
-					  )
-					: h( EmptyState, { icon: '✅', title: __( 'No active bans', 'loyal-security' ), hint: __( 'No IPs are currently blocked.', 'loyal-security' ) } ) ),
-				bans && bans.total > BANS_PER_PAGE && h( 'div', { className: 'ts-pager', style: { display: 'flex', gap: '10px', alignItems: 'center', marginTop: '10px' } },
-					h( Button, { variant: 'ghost', disabled: bansOffset <= 0, onClick: () => loadBans( Math.max( 0, bansOffset - BANS_PER_PAGE ) ) }, __( '← Prev', 'loyal-security' ) ),
-					h( 'span', { className: 'ts-muted' },
-						sprintf( /* translators: 1: first item shown, 2: last item shown, 3: total number of items. */ __( '%1$s–%2$s of %3$s', 'loyal-security' ), bansOffset + 1, Math.min( bansOffset + BANS_PER_PAGE, bans.total ), bans.total )
-					),
-					h( Button, { variant: 'ghost', disabled: bansOffset + BANS_PER_PAGE >= bans.total, onClick: () => loadBans( bansOffset + BANS_PER_PAGE ) }, __( 'Next →', 'loyal-security' ) )
-				)
-		)
+		// The bans this site made itself, with the feed's bans behind a button (BansPanel, KAN-155/156).
+		h( BansPanel, { reloadKey: bansReload } )
 	);
 
 	function addBanQuick( ip ) {
@@ -1305,78 +993,6 @@ function settingRow( label, hint, checked, onChange ) {
 			h( 'span', { className: 'ts-hint' }, hint )
 		),
 		h( 'div', { className: 'ts-row__control' }, h( Toggle, { checked, onChange } ) )
-	);
-}
-
-/**
- * Compact, inline requests/window editor for one bot rule's row in the Bot Rules table — saves
- * on blur, same as NumberRow, but two fields side by side since table cells are tight on space.
- * Shows a reset-to-default (↺) button only when this signature currently has a real override
- * (rule.rate_limit_custom), so the common case (everyone shares the default tier) stays clean.
- */
-function BotRateCell( { rule, onSaved } ) {
-	const store = useStore();
-	const [ requests, setRequests ] = useState( String( rule.rate_limit_requests ) );
-	const [ windowSec, setWindowSec ] = useState( String( rule.rate_limit_window ) );
-	const [ busy, setBusy ] = useState( false );
-
-	useEffect( () => {
-		setRequests( String( rule.rate_limit_requests ) );
-		setWindowSec( String( rule.rate_limit_window ) );
-	}, [ rule.rate_limit_requests, rule.rate_limit_window ] );
-
-	const save = async () => {
-		const req = Math.max( 1, parseInt( requests, 10 ) || 0 );
-		const win = Math.max( 1, parseInt( windowSec, 10 ) || 0 );
-		setRequests( String( req ) );
-		setWindowSec( String( win ) );
-		if ( req === rule.rate_limit_requests && win === rule.rate_limit_window ) {
-			return; // No actual change — skip the round trip.
-		}
-		setBusy( true );
-		try {
-			await api.post( '/firewall/bot-rules/rate-limit', { signature: rule.signature, requests: req, window: win } );
-			store.toast( sprintf( /* translators: %s: bot signature (user-agent text). */ __( 'Rate limit updated for %s.', 'loyal-security' ), rule.signature ), 'success' );
-			onSaved();
-		} catch ( e ) {
-			store.toast( e.message, 'error' );
-		} finally {
-			setBusy( false );
-		}
-	};
-
-	const resetToDefault = async () => {
-		setBusy( true );
-		try {
-			await api.post( '/firewall/bot-rules/rate-limit', { signature: rule.signature, clear: true } );
-			store.toast( sprintf( /* translators: %s: bot signature (user-agent text). */ __( 'Rate limit for %s reset to the shared default.', 'loyal-security' ), rule.signature ), 'success' );
-			onSaved();
-		} catch ( e ) {
-			store.toast( e.message, 'error' );
-		} finally {
-			setBusy( false );
-		}
-	};
-
-	return h( 'div', { style: { display: 'flex', gap: '4px', alignItems: 'center' } },
-		h( 'input', {
-			id: 'ts-bot-rate-req-' + rule.id, name: 'bot_rate_requests_' + rule.id,
-			type: 'number', min: '1', value: requests, disabled: busy,
-			onChange: ( e ) => setRequests( e.target.value ), onBlur: save,
-			style: { width: '60px' },
-		} ),
-		h( 'span', { className: 'ts-muted', style: { fontSize: '11px' } }, '/' ),
-		h( 'input', {
-			id: 'ts-bot-rate-win-' + rule.id, name: 'bot_rate_window_' + rule.id,
-			type: 'number', min: '1', value: windowSec, disabled: busy,
-			onChange: ( e ) => setWindowSec( e.target.value ), onBlur: save,
-			style: { width: '50px' },
-		} ),
-		h( 'span', { className: 'ts-muted', style: { fontSize: '11px' } }, _x( 's', 'abbreviation for seconds', 'loyal-security' ) ),
-		rule.rate_limit_custom && h( Button, {
-			variant: 'ghost', disabled: busy, onClick: resetToDefault,
-			title: __( 'Reset to the shared default tier', 'loyal-security' ),
-		}, '↺' )
 	);
 }
 

@@ -88,7 +88,10 @@ const EVENT_META = {
 	'scan.started':      { icon: '🔬', label: __( 'Malware scan started', 'loyal-security' ) },
 	'scan.completed':    { icon: '🔬', label: __( 'Malware scan finished', 'loyal-security' ) },
 	'scan.finding':      { icon: '🦠', label: __( 'Malware detected', 'loyal-security' ) },
+	'scan.incomplete':   { icon: '⏸', label: __( 'Malware scan did not finish', 'loyal-security' ) },
 	'integrity.changed': { icon: '📝', label: __( 'Core/plugin file changed', 'loyal-security' ) },
+	'integrity.incomplete': { icon: '⏸', label: __( 'File integrity check did not finish', 'loyal-security' ) },
+	'integrity.resolved': { icon: '✅', label: __( 'Integrity finding closed (file is back to normal)', 'loyal-security' ) },
 
 	// Incident response.
 	'incident.quarantine.add':     { icon: '🧪', label: __( 'File quarantined', 'loyal-security' ) },
@@ -197,6 +200,8 @@ const EVENT_META = {
 	'sentinel.action.reversed': { icon: '↩️', label: __( 'Sentinel action reversed', 'loyal-security' ) },
 	'sentinel.false_positive': { icon: '🧠', label: __( 'Marked as a false positive', 'loyal-security' ) },
 	'sentinel.rate_limited': { icon: '🧠', label: __( 'Sentinel paused (rate limit)', 'loyal-security' ) },
+	'sentinel.cleanup': { icon: '🧹', label: __( 'Sentinel cases cleaned up', 'loyal-security' ) },
+	'sentinel.analysis_failed': { icon: '🧠', label: __( 'Sentinel could not analyze a case', 'loyal-security' ) },
 
 	// Telemetry.
 	'telemetry.consent.changed': { icon: 'ℹ️', label: __( 'Data-sharing choice changed', 'loyal-security' ) },
@@ -467,6 +472,21 @@ function shortPath( path ) {
 }
 
 /**
+ * The request URL of an event row as text: a WP-Cron request reads "Background task (WP-Cron) — /wp-cron.php"
+ * (the server sends the label; the URL itself never carries the internal cron token).
+ *
+ * @param {object} ev Event row.
+ * @return {string}
+ */
+export function requestUrlText( ev ) {
+	const uri = ev && ev.request_uri ? String( ev.request_uri ) : '';
+	if ( ev && ev.request_label ) {
+		return uri ? ev.request_label + ' — ' + uri : String( ev.request_label );
+	}
+	return uri;
+}
+
+/**
  * Build a structured, human-readable detail list for an event's incident report.
  * Returns an array of { label, value } rows ready to render. Skips empty values.
  *
@@ -483,7 +503,7 @@ export function incidentDetails( ev ) {
 	push( __( 'Source IP', 'loyal-security' ), ev.ip );
 	push( __( 'When', 'loyal-security' ), ev.created_at );
 	push( __( 'Method', 'loyal-security' ), ev.method );
-	push( __( 'Target URL', 'loyal-security' ), ev.request_uri );
+	push( __( 'Target URL', 'loyal-security' ), requestUrlText( ev ) );
 
 	if ( ctx.category ) {
 		const cat = ATTACK_CATEGORIES[ ctx.category ];

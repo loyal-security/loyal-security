@@ -24,7 +24,13 @@ use LoyalSecurity\Modules\Hardening\ConfigHardener;
  */
 class Deactivator {
 
-	public static function deactivate(): void {
+	/**
+	 * @param bool $network_wide Whether the plugin is being deactivated for the whole network. WordPress
+	 *                           runs this on whichever site the request is for, so a network-wide
+	 *                           deactivation started from a subsite must still switch Optimized Mode off
+	 *                           from the main site, which owns it (KAN-82).
+	 */
+	public static function deactivate( bool $network_wide = false ): void {
 		Cron::unschedule_all();
 
 		// Graceful degradation: never leave the site locked in Under Attack Mode if the
@@ -38,9 +44,38 @@ class Deactivator {
 
 		// Revert all server-level changes so the site stays functional after deactivation.
 		// Each step is wrapped individually — one failure must not prevent the others.
+		$switched = false;
 		try {
-			( new PrependInstaller( new ServerProbe() ) )->rollback();
+			if ( $network_wide && PrependInstaller::is_network_subsite() && function_exists( 'switch_to_blog' ) ) {
+				$switched = switch_to_blog( PrependInstaller::main_site_id() );
+			}
+			$installer = new PrependInstaller( new ServerProbe() );
+			$rolled    = $installer->rollback();
+			if ( empty( $rolled['ok'] ) && 'rollback_failed' === ( $rolled['code'] ?? '' ) ) {
+				// The plugin is going away while its pre-WordPress firewall setting stays in force, and nothing
+				// can show a notice once it is deactivated. Keep the facts where the plugin finds them again on
+				// reactivation (the same notice as a failed switch-off, which names the file) and, with
+				// WP_DEBUG_LOG on, in the PHP log.
+				$files = array_values( array_map( 'strval', (array) ( $rolled['files'] ?? array() ) ) );
+				update_option(
+					PrependInstaller::STATUS_OPTION,
+					array(
+						'state'    => 'rollback_failed',
+						'strategy' => '',
+						'reason'   => 'The plugin was deactivated while the setting that runs its firewall before WordPress could not be removed.',
+						'files'    => $files,
+						'attempts' => 1,
+						'at'       => gmdate( 'Y-m-d H:i:s' ),
+					),
+					false
+				);
+				\LoyalSecurity\Support\Debug::log( 'deactivated, but the auto_prepend_file setting is still in ' . implode( ', ', $files ) . '; remove it by hand' );
+			}
 		} catch ( \Throwable $e ) { // phpcs:ignore Generic.CodeAnalysis.EmptyStatement
+		} finally {
+			if ( $switched ) {
+				restore_current_blog();
+			}
 		}
 
 		try {

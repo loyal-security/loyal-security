@@ -31,7 +31,7 @@ import { UpgradePanel } from './UpgradePanel.js';
 import { TelemetryPanel } from './TelemetryPanel.js';
 import { ConsentModal } from './ConsentModal.js';
 import { fetchTier, ProPanel } from './ProGate.js';
-import { api } from '../api.js';
+import { api, everyWhileVisible } from '../api.js';
 import { __, interpolate } from '../i18n.js';
 
 /**
@@ -148,10 +148,7 @@ export function App() {
 
 	// Refresh the Pro-plugin status now and then (it only changes the wording of Pro teasers).
 	useEffect( () => {
-		const id = setInterval( () => {
-			fetchTier();
-		}, 5 * 60 * 1000 );
-		return () => clearInterval( id );
+		return everyWhileVisible( fetchTier, 5 * 60 * 1000 );
 	}, [] );
 
 	// Keep the sidebar score chip fresh.

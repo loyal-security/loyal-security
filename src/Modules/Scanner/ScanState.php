@@ -36,17 +36,195 @@ class ScanState {
 		);
 	}
 
-	public function progress( string $scan_id, int $scanned, int $findings ): void {
+	/**
+	 * Record progress. When a cursor is given it is written in the same UPDATE as the counters,
+	 * so the stored byte offset can never get ahead of (or behind) `scanned_files`.
+	 *
+	 * @param array<string, mixed>|null $cursor Resume cursor ({@see self::parse_cursor()}), or null to leave it as it is.
+	 */
+	public function progress( string $scan_id, int $scanned, int $findings, ?array $cursor = null ): void {
+		global $wpdb;
+		$data = array(
+			'scanned_files' => $scanned,
+			'findings'      => $findings,
+			'updated_at'    => gmdate( 'Y-m-d H:i:s' ),
+		);
+		if ( null !== $cursor ) {
+			$data['cursor'] = (string) wp_json_encode( $cursor );
+		}
+		$wpdb->update( // phpcs:ignore WordPress.DB
+			$this->table(),
+			$data,
+			array( 'scan_id' => $scan_id )
+		);
+	}
+
+	/**
+	 * Decode the `cursor` column. Always returns an array; a missing, empty or damaged value is
+	 * an empty one, and every key that is present has been cast to a non-negative integer.
+	 *
+	 * Keys: `off` (byte offset in the scan's file list of the line numbered `n`), `n` (the
+	 * `scanned_files` value `off` belongs to) and `logged` (audit rows written for this scan);
+	 * and `db` once the file phase is over: where the database phase is, an array of `source`
+	 * (a source id of {@see DatabaseScanner::SOURCES}) and the position keys the
+	 * database scanner keeps (`last` as a decimal string, `matched`, `w`) with, for posts, `phase`.
+	 *
+	 * @param mixed $raw Column value (JSON text).
+	 * @return array<string, mixed>
+	 */
+	public static function parse_cursor( $raw ): array {
+		$data = is_string( $raw ) && '' !== $raw ? json_decode( $raw, true ) : null;
+		if ( ! is_array( $data ) ) {
+			return array();
+		}
+		$out = array();
+		foreach ( array( 'off', 'n', 'logged' ) as $key ) {
+			if ( isset( $data[ $key ] ) && is_numeric( $data[ $key ] ) ) {
+				$out[ $key ] = max( 0, (int) $data[ $key ] );
+			}
+		}
+		if ( isset( $data['db'] ) && is_array( $data['db'] ) && isset( $data['db']['source'] ) && is_string( $data['db']['source'] ) && DatabaseScanner::source_index( $data['db']['source'] ) >= 0 ) {
+			$db = array( 'source' => $data['db']['source'] );
+			foreach ( array( 'matched', 'w' ) as $key ) {
+				if ( isset( $data['db'][ $key ] ) && is_numeric( $data['db'][ $key ] ) ) {
+					$db[ $key ] = max( 0, (int) $data['db'][ $key ] );
+				}
+			}
+			// The last id passed can be zero, negative or larger than an integer: it stays a decimal string.
+			if ( isset( $data['db']['last'] ) && ( is_string( $data['db']['last'] ) || is_int( $data['db']['last'] ) ) && 1 === preg_match( '/^-?[0-9]{1,20}$/', (string) $data['db']['last'] ) ) {
+				$db['last'] = (string) $data['db']['last'];
+			}
+			if ( isset( $data['db']['phase'] ) && 'wpcode' === $data['db']['phase'] ) {
+				$db['phase'] = 'wpcode';
+			}
+			$out['db'] = $db;
+		}
+		return $out;
+	}
+
+	/**
+	 * Which part of a scan a progress row is in: `database` while the content of the database
+	 * is being read (the last part of a running scan), `files` otherwise.
+	 *
+	 * @param array<string, mixed> $row A scan_state row.
+	 */
+	public static function phase_of( array $row ): string {
+		$cursor = self::parse_cursor( $row['cursor'] ?? '' );
+		return 'running' === ( $row['status'] ?? '' ) && isset( $cursor['db'] ) ? 'database' : 'files';
+	}
+
+	/**
+	 * A value that changes whenever a scan has moved on: files scanned, and in the database
+	 * phase the source and the position in it. A driver that gets the same token twice running
+	 * made no progress (another driver holds the scan).
+	 *
+	 * @param array<string, mixed> $row A scan_state row.
+	 */
+	public static function progress_token( array $row ): string {
+		$cursor = self::parse_cursor( $row['cursor'] ?? '' );
+		$token  = (string) (int) ( $row['scanned_files'] ?? 0 );
+		if ( isset( $cursor['db'] ) ) {
+			$db     = $cursor['db'];
+			$token .= ':' . DatabaseScanner::source_index( $db['source'] ) . ':' . ( $db['phase'] ?? '' ) . ':' . ( $db['last'] ?? '' ) . ':' . (int) ( $db['matched'] ?? 0 );
+		}
+		return $token . ':' . (string) ( $row['status'] ?? '' );
+	}
+
+	/**
+	 * The row with the `phase` and `progress_token` a dashboard needs added.
+	 *
+	 * @param array<string, mixed> $row A scan_state row.
+	 * @return array<string, mixed>
+	 */
+	public static function with_phase( array $row ): array {
+		$row['phase']          = self::phase_of( $row );
+		$row['progress_token'] = self::progress_token( $row );
+		return $row;
+	}
+
+	/**
+	 * The stored cursor of a scan (empty array when there is none).
+	 *
+	 * @return array<string, mixed>
+	 */
+	public function get_cursor( string $scan_id ): array {
+		$row = $this->get( $scan_id );
+		return $row ? self::parse_cursor( $row['cursor'] ?? '' ) : array();
+	}
+
+	/**
+	 * Store a cursor on its own (progress() writes it together with the counters).
+	 *
+	 * @param array<string, mixed> $cursor Cursor.
+	 */
+	public function set_cursor( string $scan_id, array $cursor ): void {
 		global $wpdb;
 		$wpdb->update( // phpcs:ignore WordPress.DB
 			$this->table(),
-			array(
-				'scanned_files' => $scanned,
-				'findings'      => $findings,
-				'updated_at'    => gmdate( 'Y-m-d H:i:s' ),
-			),
+			array( 'cursor' => (string) wp_json_encode( $cursor ) ),
 			array( 'scan_id' => $scan_id )
 		);
+	}
+
+	/**
+	 * Move a scan on, but only if nobody else has since: the counters and the cursor are written
+	 * in one statement that applies when the stored cursor is still the one this caller read and
+	 * the scan is still running. A caller that lost the scan to another driver (for example after
+	 * a stolen lock) therefore changes nothing.
+	 *
+	 * @param string               $scan_id  Scan id.
+	 * @param int                  $scanned  Files scanned.
+	 * @param int                  $findings Findings so far.
+	 * @param array<string, mixed> $cursor   New cursor.
+	 * @param string               $expected The cursor column as the caller read it ('' for none).
+	 * @return string|null The stored cursor text, or null when the scan had moved on.
+	 */
+	public function advance( string $scan_id, int $scanned, int $findings, array $cursor, string $expected ): ?string {
+		global $wpdb;
+		$encoded = (string) wp_json_encode( $cursor );
+		$changed = $wpdb->query( // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- compare-and-set on the scan's own row.
+			$wpdb->prepare(
+				"UPDATE %i SET scanned_files = %d, findings = %d, `cursor` = %s, updated_at = %s WHERE scan_id = %s AND status = 'running' AND IFNULL(`cursor`, '') = %s",
+				$this->table(),
+				$scanned,
+				$findings,
+				$encoded,
+				gmdate( 'Y-m-d H:i:s' ),
+				$scan_id,
+				$expected
+			)
+		);
+		return 1 === (int) $changed ? $encoded : null;
+	}
+
+	/**
+	 * Finish a scan the way {@see advance()} moves it: only if it is still running with the
+	 * cursor the caller read. The history entry is written only by the caller that finished it.
+	 *
+	 * @param array<string, mixed> $cursor Final cursor.
+	 * @return bool True when this call completed the scan.
+	 */
+	public function complete( string $scan_id, int $scanned, int $findings, array $cursor, string $expected ): bool {
+		global $wpdb;
+		$now     = gmdate( 'Y-m-d H:i:s' );
+		$changed = $wpdb->query( // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- compare-and-set on the scan's own row.
+			$wpdb->prepare(
+				"UPDATE %i SET scanned_files = %d, findings = %d, `cursor` = %s, status = 'completed', finished_at = %s, updated_at = %s WHERE scan_id = %s AND status = 'running' AND IFNULL(`cursor`, '') = %s",
+				$this->table(),
+				$scanned,
+				$findings,
+				(string) wp_json_encode( $cursor ),
+				$now,
+				$now,
+				$scan_id,
+				$expected
+			)
+		);
+		if ( 1 !== (int) $changed ) {
+			return false;
+		}
+		$this->record_history( $scan_id );
+		return true;
 	}
 
 	public function finish( string $scan_id, string $status = 'completed' ): void {

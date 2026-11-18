@@ -111,6 +111,54 @@ class TrafficCapture {
 	/* Capture                                                              */
 	/* ------------------------------------------------------------------ */
 
+	/**
+	 * Whether a request URI is a call to this plugin's own REST namespace: the namespace under the
+	 * REST prefix in the PATH (as sent, or percent-decoded once as WordPress does), or `rest_route`
+	 * naming it. The query string is not searched, so `/shop/?x=/wp-json/loyal-security/` is an
+	 * ordinary request and stays in the log.
+	 *
+	 * @param string $uri         Request URI (path and query string).
+	 * @param string $rest_prefix REST prefix without slashes, e.g. "wp-json".
+	 * @param string $rest_namespace Own namespace, e.g. "loyal-security/v1".
+	 */
+	public static function is_own_rest_call( string $uri, string $rest_prefix, string $rest_namespace ): bool {
+		$mark = strpos( $uri, '?' );
+		$path = false === $mark ? $uri : substr( $uri, 0, $mark );
+		$qs   = false === $mark ? '' : substr( $uri, $mark + 1 );
+		$tail = '/' . $rest_prefix . '/' . $rest_namespace . '/';
+		foreach ( array( $path, rawurldecode( $path ) ) as $candidate ) {
+			if ( str_contains( $candidate, $tail ) ) {
+				return true;
+			}
+		}
+		$args = array();
+		wp_parse_str( substr( $qs, 0, strcspn( $qs, '#' ) ), $args );
+		return isset( $args['rest_route'] ) && is_string( $args['rest_route'] ) && str_starts_with( $args['rest_route'], '/' . $rest_namespace );
+	}
+
+	/**
+	 * Whether a request stays out of the traffic log: this plugin's own REST polling, and (when
+	 * asked) static files by extension.
+	 *
+	 * @param string $raw_uri     The request URI exactly as sent ({@see RequestVars::raw_uri()}).
+	 * @param bool   $skip_static Skip static assets.
+	 */
+	public static function should_skip( string $raw_uri, bool $skip_static ): bool {
+		$raw_uri = '' === $raw_uri ? '/' : $raw_uri;
+		if ( self::is_own_rest_call( $raw_uri, trim( rest_get_url_prefix(), '/' ), LOYALSEC_REST_NAMESPACE ) ) {
+			return true;
+		}
+		if ( $skip_static ) {
+			$path = strtolower( substr( $raw_uri, 0, strcspn( $raw_uri, '?#' ) ) );
+			foreach ( self::SKIP_EXTENSIONS as $ext ) {
+				if ( str_ends_with( $path, $ext ) ) {
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
 	/** @internal Called on PHP shutdown via the registered closure above. */
 	public function capture( bool $skip_static = true ): void {
 		// Never capture CLI or cron — no meaningful HTTP context.
@@ -121,24 +169,16 @@ class TrafficCapture {
 			return;
 		}
 
-		// Same reading as the audit log: sanitize_text_field() strips percent-encoded bytes, which
-		// turned an attack like ?x=%24%7Bjndi... into an unrecognisable "?x=jndi...".
+		// What is STORED is the sanitised reading, like the audit log: sanitize_text_field() strips
+		// percent-encoded bytes, which turned an attack like ?x=%24%7Bjndi... into an unrecognisable
+		// "?x=jndi...". What is DECIDED (our own polling, static file) reads the URI as sent:
+		// esc_url_raw() deletes %0a, `{` and friends, so `?rest_route%0a=/loyal-security/v1` looked
+		// like our own call and an ordinary page request never reached the log.
 		$uri = \LoyalSecurity\Support\RequestVars::uri();
 		$uri = '' === $uri ? '/' : $uri;
 
-		// Skip our own REST polling so the buffer doesn't fill with internal calls.
-		if ( str_contains( $uri, '/' . trim( rest_get_url_prefix(), '/' ) . '/' . LOYALSEC_REST_NAMESPACE . '/' ) || str_contains( $uri, 'rest_route=/' . LOYALSEC_REST_NAMESPACE ) ) {
+		if ( self::should_skip( \LoyalSecurity\Support\RequestVars::raw_uri(), $skip_static ) ) {
 			return;
-		}
-
-		// Optionally skip static assets.
-		if ( $skip_static ) {
-			$path = strtolower( strtok( $uri, '?' ) ?: $uri );
-			foreach ( self::SKIP_EXTENSIONS as $ext ) {
-				if ( str_ends_with( $path, $ext ) ) {
-					return;
-				}
-			}
 		}
 
 		$method  = isset( $_SERVER['REQUEST_METHOD'] ) ? strtoupper( sanitize_text_field( wp_unslash( (string) $_SERVER['REQUEST_METHOD'] ) ) ) : 'GET';

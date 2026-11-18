@@ -210,7 +210,7 @@ class BypassReporter {
 				'waf'     => $this->ruleset_version( 'waf-signatures.php' ),
 				'malware' => $this->ruleset_version( 'malware-signatures.php' ),
 			),
-			'waf_mode'       => (string) get_option( 'loyalsec_waf_mode', 'standard' ),
+			'waf_mode'       => \LoyalSecurity\Setup\PrependInstaller::effective_mode(), // A network subsite reports the shared firewall's mode, not its own stored value.
 			'env'            => array(
 				'php' => $this->coarse_version( PHP_VERSION ),
 				'wp'  => $this->coarse_version( (string) get_bloginfo( 'version' ) ),

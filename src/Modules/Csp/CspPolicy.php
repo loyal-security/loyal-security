@@ -36,6 +36,115 @@ class CspPolicy {
 	}
 
 	/**
+	 * Whether one CSP source expression lets a host through, using the CSP host matching rule:
+	 * `*.example.com` matches any subdomain of example.com but NOT example.com itself, a plain
+	 * `example.com` matches only that host, and a bare `*` matches every host. The scheme is ignored; a
+	 * source with a path or a non-default port is narrower than the host and counts as not covering it.
+	 * Keywords and schemes ('self', data:) never match a host.
+	 *
+	 * @param string $source CSP source expression.
+	 * @param string $host   Lower-case host.
+	 */
+	private static function source_matches( string $source, string $host ): bool {
+		$source = strtolower( trim( $source ) );
+		if ( '*' === $source ) {
+			return true;
+		}
+		$source = (string) preg_replace( '~^[a-z][a-z0-9+.-]*://~', '', $source );
+		// A path (other than "/") or a port other than the default ones is narrower than "this host",
+		// so it does not cover every request to the host.
+		if ( 1 === preg_match( '~^[^/]*/.+~', $source ) || 1 === preg_match( '~:(?!80$|443$|\*$)[0-9]+(?:/|$)~', $source ) ) {
+			return false;
+		}
+		$source = (string) preg_replace( '~[:/].*$~', '', $source );
+		if ( '' === $source ) {
+			return false;
+		}
+		if ( str_starts_with( $source, '*.' ) ) {
+			return str_ends_with( $host, substr( $source, 1 ) );
+		}
+		return $source === $host;
+	}
+
+	/**
+	 * Whether a preset's own source list for a directive already lets a host through. A preset can be
+	 * enabled and still not cover the exact host a browser reported (KAN-183).
+	 *
+	 * @param string $slug      Preset slug.
+	 * @param string $directive Normalised directive name (e.g. connect-src).
+	 * @param string $host      Host from the blocked URI.
+	 */
+	public static function preset_covers( string $slug, string $directive, string $host ): bool {
+		$sources = self::presets()[ $slug ]['directives'][ $directive ] ?? null;
+		if ( ! is_array( $sources ) || '' === $host ) {
+			return false;
+		}
+		$host = strtolower( $host );
+		foreach ( $sources as $source ) {
+			if ( self::source_matches( (string) $source, $host ) ) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/**
+	 * Whether the active policy (the always-on presets, the presets the owner selected, and the custom
+	 * sources) lets a host through in a directive.
+	 *
+	 * @param string[]                    $selected_presets  Preset slugs the owner enabled.
+	 * @param array<string, string[]>     $custom_directives Custom sources by directive.
+	 * @param string                      $directive         Normalised directive name.
+	 * @param string                      $host              Host.
+	 */
+	public static function policy_covers_host( array $selected_presets, array $custom_directives, string $directive, string $host ): bool {
+		$host = strtolower( $host );
+		if ( '' === $host ) {
+			return false;
+		}
+		foreach ( self::presets() as $slug => $preset ) {
+			if ( ( ! empty( $preset['always'] ) || in_array( $slug, $selected_presets, true ) ) && self::preset_covers( (string) $slug, $directive, $host ) ) {
+				return true;
+			}
+		}
+		foreach ( (array) ( $custom_directives[ $directive ] ?? array() ) as $source ) {
+			if ( is_string( $source ) && self::source_matches( $source, $host ) ) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/**
+	 * Whether a host is one of Google's own country sites (www.google.co.uk, google.com.au ...), taken from
+	 * the list Google publishes at https://www.google.com/supported_domains. Used to recognise them as
+	 * part of the Google Analytics service (its audience request goes to the visitor's country site, which
+	 * no wildcard can express). The list itself is only used to recognise hosts; the few that get added
+	 * (see CspController::MAX_AUTO_GOOGLE_HOSTS) become ordinary custom sources.
+	 *
+	 * @param string $host Host.
+	 */
+	public static function is_google_country_host( string $host ): bool {
+		static $domains = null;
+		if ( null === $domains ) {
+			$json    = file_get_contents( LOYALSEC_PATH . 'assets/data/google-domains.json' );
+			$decoded = is_string( $json ) ? json_decode( $json, true ) : null;
+			$domains = is_array( $decoded ) && is_array( $decoded['domains'] ?? null ) ? array_flip( $decoded['domains'] ) : array();
+		}
+		$host = strtolower( $host );
+		if ( str_starts_with( $host, 'www.' ) ) {
+			$host = substr( $host, 4 );
+		}
+		return isset( $domains[ $host ] );
+	}
+
+	/** Fetch directives that fall back to default-src when the policy does not define them. */
+	private const FETCH_DIRECTIVES = array(
+		'child-src', 'connect-src', 'font-src', 'frame-src', 'img-src', 'manifest-src', 'media-src',
+		'prefetch-src', 'worker-src',
+	);
+
+	/**
 	 * Minimum base directives applied to every policy (before presets or customisations).
 	 * Deliberately conservative — presets open what's needed; users can add custom sources.
 	 */
@@ -100,12 +209,41 @@ class CspPolicy {
 			}
 		}
 
+		// The -elem/-attr variants inherit script-src / style-src, not default-src, and a policy that defines
+		// only script-src-elem would drop 'unsafe-inline' and the nonce for every inline script. A stored
+		// source for one of them (older versions and some reports use these names) is folded into the parent.
+		$fold   = array(
+			'script-src-elem' => 'script-src',
+			'script-src-attr' => 'script-src',
+			'style-src-elem'  => 'style-src',
+			'style-src-attr'  => 'style-src',
+		);
+		$custom = array();
 		foreach ( (array) ( $settings['custom_directives'] ?? array() ) as $directive => $values ) {
+			if ( is_array( $values ) && self::is_valid_directive( (string) $directive ) ) {
+				$target            = $fold[ $directive ] ?? (string) $directive;
+				$custom[ $target ] = array_merge( $custom[ $target ] ?? array(), $values );
+			}
+		}
+		// A custom default-src goes first: the directives seeded from it below must see it.
+		if ( isset( $custom['default-src'] ) ) {
+			$custom = array( 'default-src' => $custom['default-src'] ) + $custom;
+		}
+
+		foreach ( $custom as $directive => $values ) {
 			// A stored value that is not one valid source (e.g. "a; script-src *") never reaches
 			// the header, whichever path stored it.
-			if ( is_array( $values ) && self::is_valid_directive( (string) $directive ) ) {
-				$directives[ $directive ] = self::merge_values( $directives[ $directive ] ?? array(), array_values( array_filter( $values, array( self::class, 'is_valid_source' ) ) ) );
+			$valid = array_values( array_filter( $values, array( self::class, 'is_valid_source' ) ) );
+			if ( ! $valid ) {
+				continue; // Nothing valid to add: never create (or empty) a directive from an empty list.
 			}
+			// A fetch directive the policy does not define yet (media-src, manifest-src ...) inherits default-src
+			// in the browser. Writing only the added host would replace that inheritance and block the site's own
+			// files, so such a directive starts from default-src's sources (KAN-183).
+			if ( ! isset( $directives[ $directive ] ) && in_array( $directive, self::FETCH_DIRECTIVES, true ) && ! empty( $directives['default-src'] ) ) {
+				$directives[ $directive ] = $directives['default-src'];
+			}
+			$directives[ $directive ] = self::merge_values( $directives[ $directive ] ?? array(), $valid );
 		}
 
 		// script-src only. A nonce/hash source in a directive makes CSP-compliant browsers
