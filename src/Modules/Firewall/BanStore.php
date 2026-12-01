@@ -369,22 +369,78 @@ class BanStore {
 
 	/**
 	 * Remove a ban by IP, in any spelling of the address.
+	 *
+	 * @param string $ip       Address (or range).
+	 * @param bool   $by_owner False for a lift the plugin makes by itself (an administrator's own address): it is not
+	 *                         evidence about the limit that made the ban, so it is not written to the lifted-ban log.
 	 */
-	public function remove( string $ip ): bool {
+	public function remove( string $ip, bool $by_owner = true ): bool {
 		global $wpdb;
 		$ip      = Ip::canonical_cidr( $ip );
+		$sources = (array) $wpdb->get_col( $wpdb->prepare( 'SELECT source FROM %i WHERE ip = %s', $this->table(), $ip ) ); // phpcs:ignore WordPress.DB
 		$deleted = $wpdb->delete( $this->table(), array( 'ip' => $ip ) ); // phpcs:ignore WordPress.DB
 		$this->sync_to_file();
 		if ( $deleted ) {
+			$source = (string) ( $sources[0] ?? '' );
+			if ( $by_owner ) {
+				self::note_lift( $ip, $source );
+			}
 			/**
 			 * Fires after a ban is removed. Used by integrations that mirror the ban list elsewhere
 			 * (the web-server ban block, Cloudflare sync).
 			 *
-			 * @param string $ip Unbanned address.
+			 * @param string $ip     Unbanned address.
+			 * @param string $source What had made the ban (`ddos`, `manual`, `sentinel` and so on); '' when unknown.
 			 */
-			do_action( 'loyalsec_ban_removed', $ip );
+			do_action( 'loyalsec_ban_removed', $ip, $source );
 		}
 		return (bool) $deleted;
+	}
+
+	/** Option: the bans the owner lifted lately (time, source, a short hash of the address), newest last. */
+	public const LIFTED_OPTION = 'loyalsec_ban_lifted';
+
+	/** Days the lifted-ban log is kept, and the most entries it holds. */
+	private const LIFTED_DAYS = 60;
+	private const LIFTED_MAX  = 300;
+
+	/**
+	 * Remember that a ban was lifted by hand, and what had made it. A burst-shield ban that the owner lifts again and
+	 * again is evidence the burst limit is too tight for the site's real visitors (Sentinel's limit suggestions read
+	 * it); a ban that merely expired is not recorded here. The address is kept only as a short hash.
+	 *
+	 * @param string $ip     Lifted address.
+	 * @param string $source Source of the ban ('' when unknown).
+	 */
+	private static function note_lift( string $ip, string $source ): void {
+		$now  = time();
+		$list = get_option( self::LIFTED_OPTION, array() );
+		$list = is_array( $list ) ? $list : array();
+		$list = array_values( array_filter( $list, static fn( $e ) => is_array( $e ) && $now - (int) ( $e[0] ?? 0 ) < self::LIFTED_DAYS * DAY_IN_SECONDS ) );
+		// Keyed with the site's own salt: ten characters of a bare hash of an IPv4 address could be searched for.
+		$salt   = function_exists( 'wp_salt' ) ? wp_salt( 'auth' ) : 'loyalsec';
+		$list[] = array( $now, substr( $source, 0, 24 ), substr( hash_hmac( 'sha256', 'lift|' . $ip, $salt ), 0, 10 ) );
+		if ( count( $list ) > self::LIFTED_MAX ) {
+			$list = array_slice( $list, -self::LIFTED_MAX );
+		}
+		update_option( self::LIFTED_OPTION, $list, false );
+	}
+
+	/**
+	 * How many different addresses the owner lifted a ban from since a time, for one source.
+	 *
+	 * @param string $source   Ban source (`ddos`).
+	 * @param int    $since_ts UNIX time.
+	 */
+	public static function lifted_addresses_since( string $source, int $since_ts ): int {
+		$list = get_option( self::LIFTED_OPTION, array() );
+		$seen = array();
+		foreach ( is_array( $list ) ? $list : array() as $e ) {
+			if ( is_array( $e ) && (int) ( $e[0] ?? 0 ) >= $since_ts && (string) ( $e[1] ?? '' ) === $source ) {
+				$seen[ (string) ( $e[2] ?? '' ) ] = true;
+			}
+		}
+		return count( $seen );
 	}
 
 	/**
@@ -397,11 +453,14 @@ class BanStore {
 	public function lift_address( string $ip ): array {
 		global $wpdb;
 		$ip      = Ip::canonical( $ip );
+		$sources = (array) $wpdb->get_col( $wpdb->prepare( "SELECT source FROM %i WHERE ip = %s AND ( cidr IS NULL OR cidr = '' )", $this->table(), $ip ) ); // phpcs:ignore WordPress.DB
 		$deleted = (int) $wpdb->query( $wpdb->prepare( "DELETE FROM %i WHERE ip = %s AND ( cidr IS NULL OR cidr = '' )", $this->table(), $ip ) ); // phpcs:ignore WordPress.DB
 		$this->sync_to_file();
 		if ( $deleted ) {
+			$source = (string) ( $sources[0] ?? '' );
+			self::note_lift( $ip, $source );
 			/** This action is documented in src/Modules/Firewall/BanStore.php */
-			do_action( 'loyalsec_ban_removed', $ip );
+			do_action( 'loyalsec_ban_removed', $ip, $source );
 		}
 		return array(
 			'removed'    => $deleted > 0,

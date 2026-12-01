@@ -22,6 +22,9 @@ class CspViolationStore {
 	/** Column max lengths — mirror the schema in Installer::install(). */
 	private const MAX_LEN = 500;
 
+	/** Largest value of the unsigned 32-bit `hits` column: counts stop here instead of overflowing. */
+	public const MAX_HITS = 4294967295;
+
 	private function table(): string {
 		global $wpdb;
 		return $wpdb->prefix . 'loyalsec_csp_violations';
@@ -42,20 +45,23 @@ class CspViolationStore {
 		$referrer    = substr( $referrer, 0, self::MAX_LEN );
 		$now         = current_time( 'mysql', true );
 		$table       = $this->table();
-		$hits        = max( 1, $hits );
+		// One write stands for a handful of reports, but the column is an unsigned 32-bit integer and a count scaled up
+		// by the sampling rate could pass it: strict SQL mode would then stop the row updating at all (KAN-126).
+		$hits_text   = (string) min( max( 1, $hits ), self::MAX_HITS ); // As text: the limit is not an int on 32-bit PHP.
 
 		$wpdb->query( // phpcs:ignore PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- table name built from $wpdb->prefix, not user input.
 			$wpdb->prepare(
 				"INSERT INTO %i (directive, blocked_uri, doc_uri, referrer, hits, first_seen, last_seen)"
-				. ' VALUES (%s, %s, %s, %s, %d, %s, %s)'
-				. ' ON DUPLICATE KEY UPDATE hits = hits + VALUES(hits), doc_uri = VALUES(doc_uri), referrer = VALUES(referrer), last_seen = VALUES(last_seen)', $table,
+				. ' VALUES (%s, %s, %s, %s, %s, %s, %s)'
+				. ' ON DUPLICATE KEY UPDATE hits = LEAST( CAST( hits AS UNSIGNED ) + VALUES(hits), CAST( %s AS UNSIGNED ) ), doc_uri = VALUES(doc_uri), referrer = VALUES(referrer), last_seen = VALUES(last_seen)', $table,
 				$directive,
 				$blocked_uri,
 				$doc_uri,
 				$referrer,
-				$hits,
+				$hits_text,
 				$now,
-				$now
+				$now,
+				(string) self::MAX_HITS
 			)
 		);
 	}

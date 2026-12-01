@@ -300,6 +300,7 @@ class PluginChecksums {
 				continue; // Missing optional file — skip.
 			}
 			$this->checked[] = $slug . '/' . $rel;
+			IntegrityJob::tick(); // Keeps a long job's lock fresh (KAN-119).
 			$expected_sha = isset( $hashes['sha256'] ) ? (array) $hashes['sha256'] : array();
 			$expected_md5 = isset( $hashes['md5'] ) ? (array) $hashes['md5'] : array();
 

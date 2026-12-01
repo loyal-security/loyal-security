@@ -55,6 +55,8 @@ class EventThrottle {
 	public const LIMITS = array(
 		'waf.ratelimit'                     => 10,
 		'waf.query_cardinality'             => 10,
+		'waf.filter_cap'                    => 10,
+		'waf.campaign_limit'                => 10,
 		'waf.ddos'                          => 10,
 		'waf.ban.added:active_ban'          => 10,
 		'waf.bot.block'                     => 20,

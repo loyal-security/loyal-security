@@ -286,6 +286,7 @@ class BotVerifier {
 				// A failed lookup raises an E_WARNING ("DNS Query failed"). It means "not confirmed",
 				// not a fault of ours, so it is handled for this one call only (restored in the finally)
 				// and the return value decides: false or an empty array is simply unverified.
+				// phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_set_error_handler -- not a logging handler: it only swallows the E_WARNING of one failed DNS lookup and is restored in the finally below.
 				set_error_handler( static fn(): bool => true );
 				try {
 					$records = dns_get_record( $host, DNS_AAAA );

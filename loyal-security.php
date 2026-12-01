@@ -3,7 +3,7 @@
  * Plugin Name:       Loyal Security - Firewall & Malware Scanner
  * Plugin URI:        https://loyalsecuritywp.com
  * Description:       All-in-one WordPress security: dual-mode firewall (WAF), hardening, malware scanner and file integrity monitoring, incident response, two-factor login, backups and audit log.
- * Version:           1.6.0
+ * Version:           1.6.1
  * Requires at least: 6.6
  * Requires PHP:      8.0
  * Author:            Loyal Security
@@ -20,7 +20,7 @@ defined( 'ABSPATH' ) || exit;
 /* -------------------------------------------------------------------------
  * Constants
  * ---------------------------------------------------------------------- */
-define( 'LOYALSEC_VERSION', '1.6.0' );
+define( 'LOYALSEC_VERSION', '1.6.1' );
 define( 'LOYALSEC_DB_VERSION', '1.4.1' );
 define( 'LOYALSEC_MIN_PHP', '8.0' );
 define( 'LOYALSEC_FILE', __FILE__ );

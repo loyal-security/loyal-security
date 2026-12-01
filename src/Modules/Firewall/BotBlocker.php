@@ -282,7 +282,7 @@ class BotBlocker {
 			return array( (int) $o['requests'], (int) $o['window'], true );
 		}
 		if ( BotSignatures::TIER_NORMAL === BotSignatures::tier_for( $signature ) ) {
-			return array( (int) $settings->get( 'firewall', 'rate_limit_requests', 240 ), (int) $settings->get( 'firewall', 'rate_limit_window', 60 ), false );
+			return array( FirewallLimits::get( $settings, 'rate_limit_requests' ), FirewallLimits::get( $settings, 'rate_limit_window' ), false );
 		}
 		return array( (int) $settings->get( 'firewall', 'bot_verify_requests', 600 ), (int) $settings->get( 'firewall', 'bot_verify_window', 60 ), false );
 	}

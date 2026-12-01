@@ -41,6 +41,8 @@ class NotificationsModule extends AbstractModule {
 			EventCatalog::WAF_BOT_BLOCK,
 			EventCatalog::WAF_RATE_LIMIT,
 			EventCatalog::WAF_QUERY_CARDINALITY,
+			EventCatalog::WAF_FILTER_CAP,
+			EventCatalog::WAF_CAMPAIGN_LIMIT,
 			EventCatalog::WAF_GEO_BLOCK,
 			EventCatalog::LOGIN_FAILED,
 			EventCatalog::LOGIN_BLOCKED,

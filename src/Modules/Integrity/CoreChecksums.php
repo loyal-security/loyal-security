@@ -161,6 +161,7 @@ class CoreChecksums {
 			if ( md5_file( $path ) !== $md5 ) {
 				$modified[] = $file;
 			}
+			IntegrityJob::tick(); // Keeps a long job's lock fresh (KAN-119).
 		}
 
 		return array(

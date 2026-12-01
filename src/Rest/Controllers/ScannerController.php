@@ -63,6 +63,7 @@ class ScannerController extends AbstractController {
 		$post( '/integrity/run', 'integrity_run' );
 		$post( '/integrity/snapshot', 'integrity_snapshot' );
 		$post( '/integrity/continue', 'integrity_continue' );
+		$get( '/integrity/active', 'integrity_active' );
 	}
 
 	private function scanner(): ?ScannerModule {
@@ -496,6 +497,15 @@ class ScannerController extends AbstractController {
 			return $this->fail( 'loyalsec_no_job', __( 'Missing job id.', 'loyal-security' ), 422 );
 		}
 		return $this->ok( $integrity->advance_job( $job_id, 'request' ) );
+	}
+
+	/**
+	 * The integrity check or snapshot that is running now, if any (KAN-119): the panel resumes it when it opens, which
+	 * is what carries a job on when WP-Cron is off and no tab was left open.
+	 */
+	public function integrity_active() {
+		$integrity = $this->integrity();
+		return $this->ok( array( 'job' => $integrity ? $integrity->active_job() : null ) );
 	}
 
 	/**

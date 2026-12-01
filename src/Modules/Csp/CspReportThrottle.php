@@ -29,7 +29,9 @@ use LoyalSecurity\Support\Filesystem;
  *     write a repeat that it would have suppressed.
  *  2. An address over its limit is refused BEFORE anything about the violation is changed, so a
  *     flooding address cannot use up a real violation's admission, and each address may start only
- *     {@see NEW_KEYS} new keys per {@see IP_WINDOW} (one address cannot churn the table).
+ *     {@see NEW_KEYS} new keys per {@see IP_WINDOW} (one address cannot churn the table). An IPv6 address
+ *     counts as its /64 (one subscriber is handed a whole /64, so the exact address would give a flooder
+ *     as many fresh addresses as it likes).
  *  3. Repeats inside the interval are only counted and the count is carried into the next write of
  *     that key (the caller multiplies by the sampling rate), so `hits` estimate the truth. The
  *     count of a key that never recurs, or is evicted, is dropped on purpose: only the trailing
@@ -43,14 +45,31 @@ use LoyalSecurity\Support\Filesystem;
  */
 class CspReportThrottle {
 
-	/** Reports per client IP per window (approximate, see the class docblock). */
+	/** Default of the reports per client IP per window (approximate, see the class docblock); the owner's value is {@see CspLimits}. */
 	public const IP_LIMIT = 120;
 
 	/** IP window in seconds. */
 	public const IP_WINDOW = 60;
 
-	/** New (not currently tracked) violation keys one address may start per window. */
+	/** Default of the new (not currently tracked) violation keys one address may start per window. */
 	public const NEW_KEYS = 40;
+
+	/** Default of the new pending domains (never seen before) one address may add to the review list per {@see DOMAIN_WINDOW}. */
+	public const NEW_DOMAINS = 25;
+
+	/** Window, in seconds, of the {@see NEW_DOMAINS} budget. */
+	public const DOMAIN_WINDOW = 3600;
+
+	/**
+	 * The pseudo address of every report that came from an unresolved address or from behind a proxy the plugin is not
+	 * configured to trust: all such visitors share one address, so one client's limit would hide everyone's reports
+	 * (KAN-126 item 5). They share this bucket instead, with {@see SHARED_SCALE} times the allowance of one address, the
+	 * same idea as the firewall's larger shared allowance for kept reports.
+	 */
+	public const SHARED = 'shared-proxy';
+
+	/** Default of the times the per-address allowances ({@see IP_LIMIT}, {@see NEW_KEYS}, {@see NEW_DOMAINS}) the {@see SHARED} bucket gets. */
+	public const SHARED_SCALE = 10;
 
 	/** Default per-violation interval in seconds. */
 	public const INTERVAL = 300;
@@ -71,6 +90,9 @@ class CspReportThrottle {
 
 	private int $step;
 
+	/** @var array{reports:int, keys:int, domains:int, scale:int} The limits in force for this instance (read once). */
+	private array $limits;
+
 	/**
 	 * @param string $storage_dir The plugin's private storage directory ('' disables the throttle).
 	 * @param int    $step        Sampled-counting step ({@see STEP}); 1 counts every report exactly (tests).
@@ -78,12 +100,19 @@ class CspReportThrottle {
 	public function __construct( string $storage_dir, int $step = self::STEP ) {
 		$this->dir  = '' === $storage_dir ? '' : rtrim( $storage_dir, '/\\' ) . '/throttle/csp';
 		$this->step = max( 1, $step );
+		// The owner's limits (CspLimits): saved value, then the filter, always inside the allowed range.
+		$this->limits = array(
+			'reports' => CspLimits::get( 'limit_reports_per_minute' ),
+			'keys'    => CspLimits::get( 'limit_new_keys_per_minute' ),
+			'domains' => CspLimits::get( 'limit_new_domains_per_hour' ),
+			'scale'   => CspLimits::get( 'limit_shared_scale' ),
+		);
 	}
 
 	/**
 	 * Decide what to do with one report.
 	 *
-	 * @param string   $ip       Client IP ('' or 0.0.0.0, an unresolved address, is never limited so
+	 * @param string   $ip       Client IP ('' or 0.0.0.0, an unresolved address, is never limited here: the endpoint maps such an address and an untrusted proxy's to {@see SHARED} before calling, so
 	 *                           that unrelated visitors are not pooled).
 	 * @param string   $key      Hash of directive, blocked URI and document path.
 	 * @param int      $interval Interval in seconds.
@@ -98,12 +127,14 @@ class CspReportThrottle {
 		}
 		$now      = $now ?? time();
 		$interval = max( 1, $interval );
+		$ip       = self::ip_group( $ip );
 		$vfile    = $this->file( 'v', $key );
 		$vid      = sha1( 'v|' . $key );
 		$ve       = $this->peek( $vfile )[ $vid ] ?? null;
-		$live     = is_array( $ve ) && ( $now - (int) $ve[0] ) < $interval;
+		$live     = is_array( $ve ) && self::fresh( (int) $ve[0], $now, $interval );
 
 		if ( '' !== $ip && '0.0.0.0' !== $ip && ! $this->ip_pass( $ip, $now, ! $live ) ) {
+			$this->note_drop( $ip, $now );
 			return 0; // Nothing about the violation has been touched.
 		}
 
@@ -114,7 +145,7 @@ class CspReportThrottle {
 		}
 		return (int) $this->mutate( $vfile, function ( array &$entries ) use ( $vid, $interval, $now ): int {
 			$e = $entries[ $vid ] ?? null;
-			if ( is_array( $e ) && ( $now - (int) $e[0] ) < $interval ) {
+			if ( is_array( $e ) && self::fresh( (int) $e[0], $now, $interval ) ) {
 				$entries[ $vid ][1] = (int) $e[1] + $this->step;
 				return 0;
 			}
@@ -135,28 +166,29 @@ class CspReportThrottle {
 	 * @param bool   $new_key Whether the report would start a new violation key.
 	 */
 	private function ip_pass( string $ip, int $now, bool $new_key ): bool {
-		$file = $this->file( 'i', $ip );
-		$id   = sha1( 'i|' . $ip );
-		$e    = $this->peek( $file )[ $id ] ?? null;
-		if ( is_array( $e ) && ( $now - (int) $e[0] ) < self::IP_WINDOW ) {
-			if ( (int) $e[1] >= self::IP_LIMIT || ( $new_key && (int) $e[2] >= self::NEW_KEYS ) ) {
+		$file  = $this->file( 'i', $ip );
+		$id    = sha1( 'i|' . $ip );
+		$scale = self::SHARED === $ip ? $this->limits['scale'] : 1;
+		$e     = $this->peek( $file )[ $id ] ?? null;
+		if ( is_array( $e ) && self::fresh( (int) $e[0], $now, self::IP_WINDOW ) ) {
+			if ( (int) $e[1] >= $this->limits['reports'] * $scale || ( $new_key && (int) $e[2] >= $this->limits['keys'] * $scale ) ) {
 				return false; // Refused on a read alone.
 			}
 			if ( ! $new_key && 1 !== random_int( 1, $this->step ) ) {
 				return true; // Not counted this time.
 			}
 		}
-		return (bool) $this->mutate( $file, function ( array &$entries ) use ( $id, $now, $new_key ): bool {
+		return (bool) $this->mutate( $file, function ( array &$entries ) use ( $id, $now, $new_key, $scale ): bool {
 			$e       = $entries[ $id ] ?? null;
 			$created = false;
-			if ( ! is_array( $e ) || ( $now - (int) $e[0] ) >= self::IP_WINDOW ) {
+			if ( ! is_array( $e ) || ! self::fresh( (int) $e[0], $now, self::IP_WINDOW ) ) {
 				if ( ! isset( $entries[ $id ] ) ) {
 					self::make_room( $entries, $now );
 				}
 				$e       = array( $now, 0, 0 );
 				$created = true;
 			}
-			if ( (int) $e[1] >= self::IP_LIMIT || ( $new_key && (int) $e[2] >= self::NEW_KEYS ) ) {
+			if ( (int) $e[1] >= $this->limits['reports'] * $scale || ( $new_key && (int) $e[2] >= $this->limits['keys'] * $scale ) ) {
 				$entries[ $id ] = $e;
 				return false;
 			}
@@ -165,6 +197,143 @@ class CspReportThrottle {
 			$entries[ $id ] = $e;
 			return true;
 		}, true );
+	}
+
+	/**
+	 * Remember, cheaply, that an address was held to its report limit: per day, how many different MINUTES had a
+	 * dropped report, for the shared bucket (visitors the plugin cannot tell apart) and for single addresses. At most one
+	 * small write a minute however hard the endpoint is hit, and no write at all while nothing is dropped. Sentinel's
+	 * suggestions read it ({@see drop_days()}): a shared bucket held back on several days is a proxy or office relaying
+	 * real visitors, while one address flooding is not a reason to loosen anything.
+	 *
+	 * @param string $ip  Client IP or {@see SHARED}.
+	 * @param int    $now Current time.
+	 */
+	private function note_drop( string $ip, int $now ): void {
+		if ( '' === $this->dir ) {
+			return;
+		}
+		$file = $this->dir . '/drops.json';
+		$day  = gmdate( 'Y-m-d', $now );
+		$col  = self::SHARED === $ip ? 0 : 1;
+		$e    = $this->peek( $file )[ $day ] ?? null;
+		if ( is_array( $e ) && $now - (int) ( $e[ 2 + $col ] ?? 0 ) < 60 && $now >= (int) ( $e[ 2 + $col ] ?? 0 ) ) {
+			return; // Counted this minute already.
+		}
+		$this->mutate( $file, static function ( array &$entries ) use ( $day, $col, $now ): bool {
+			// Of several workers that passed the unlocked check above together, only the first counts the minute.
+			$seen = isset( $entries[ $day ][ 2 + $col ] ) ? (int) $entries[ $day ][ 2 + $col ] : 0;
+			if ( $seen > 0 && $now >= $seen && $now - $seen < 60 ) {
+				return false;
+			}
+			foreach ( array_keys( $entries ) as $d ) {
+				if ( strcmp( (string) $d, gmdate( 'Y-m-d', $now - 14 * DAY_IN_SECONDS ) ) < 0 ) {
+					unset( $entries[ $d ] );
+				}
+			}
+			$e                = isset( $entries[ $day ] ) && is_array( $entries[ $day ] ) ? $entries[ $day ] : array( 0, 0, 0, 0 );
+			$e[ $col ]        = (int) ( $e[ $col ] ?? 0 ) + 1;
+			$e[ 2 + $col ]    = $now;
+			$entries[ $day ]  = $e;
+			return true;
+		}, true );
+	}
+
+	/**
+	 * Days with held-back reports: day => minutes in which the shared bucket, and minutes in which a single address,
+	 * had a report dropped, for the last days.
+	 *
+	 * @param int      $days Days to look back (at most 14).
+	 * @param int|null $now  Clock override (tests).
+	 * @return array<string, array{shared:int, other:int}>
+	 */
+	public function drop_days( int $days = 7, ?int $now = null ): array {
+		if ( '' === $this->dir ) {
+			return array();
+		}
+		$now  = $now ?? time();
+		$from = gmdate( 'Y-m-d', $now - ( max( 1, min( 14, $days ) ) - 1 ) * DAY_IN_SECONDS ); // Today and the days before it: exactly $days UTC days.
+		$out  = array();
+		foreach ( $this->peek( $this->dir . '/drops.json' ) as $day => $e ) {
+			if ( is_array( $e ) && strcmp( (string) $day, $from ) >= 0 ) {
+				$out[ (string) $day ] = array( 'shared' => (int) ( $e[0] ?? 0 ), 'other' => (int) ( $e[1] ?? 0 ) );
+			}
+		}
+		ksort( $out );
+		return $out;
+	}
+
+	/**
+	 * Whether an address may add one more NEW domain to the pending-review list now (KAN-120).
+	 *
+	 * The report endpoint is public, so anyone can post reports naming thousands of invented domains and fill the
+	 * list. Each address (an IPv6 address counts as its /64) may add {@see NEW_DOMAINS} previously unseen domains
+	 * per {@see DOMAIN_WINDOW}; real visitors add a handful at most, and a domain the list already holds is not
+	 * counted (the caller asks only for a new one). Fails open like the rest of the throttle, and an unresolved
+	 * address ('' or 0.0.0.0, or a spooled report whose address the firewall already limited) is not limited.
+	 *
+	 * @param string   $ip  Client IP.
+	 * @param int|null $now Clock override (tests).
+	 */
+	public function new_domain_allowed( string $ip, ?int $now = null ): bool {
+		$ip = self::ip_group( $ip );
+		if ( '' === $this->dir || '' === $ip || '0.0.0.0' === $ip ) {
+			return true;
+		}
+		$now   = $now ?? time();
+		$file  = $this->file( 'd', $ip );
+		$id    = sha1( 'd|' . $ip );
+		$limit = $this->limits['domains'] * ( self::SHARED === $ip ? $this->limits['scale'] : 1 );
+		return (bool) $this->mutate( $file, function ( array &$entries ) use ( $id, $now, $limit ): bool {
+			$e = $entries[ $id ] ?? null;
+			if ( ! is_array( $e ) || ! self::fresh( (int) $e[0], $now, self::DOMAIN_WINDOW ) ) {
+				if ( ! isset( $entries[ $id ] ) ) {
+					self::make_room( $entries, $now );
+				}
+				$e = array( $now, 0 );
+			}
+			if ( (int) $e[1] >= $limit ) {
+				$entries[ $id ] = $e;
+				return false;
+			}
+			++$e[1];
+			$entries[ $id ] = $e;
+			return true;
+		}, true );
+	}
+
+	/**
+	 * Whether a stored timestamp still counts as inside a window. A stamp in the future (the clock was set back, or
+	 * the file came from a machine with a faster clock) is not fresh: it would otherwise keep a key live, or an
+	 * address limited, until the clock caught up.
+	 *
+	 * @param int $stamp  Stored time.
+	 * @param int $now    Current time.
+	 * @param int $window Window in seconds.
+	 */
+	private static function fresh( int $stamp, int $now, int $window ): bool {
+		$age = $now - $stamp;
+		return $age >= 0 && $age < $window;
+	}
+
+	/**
+	 * The key an address is limited under: IPv4 as it is, an IPv6 address as its /64 prefix (the first 8 bytes), so
+	 * one subscriber cannot take a fresh address for every report. An address that is not valid is returned as it is.
+	 *
+	 * @param string $ip Client IP.
+	 */
+	public static function ip_group( string $ip ): string {
+		if ( false === strpos( $ip, ':' ) ) {
+			return $ip;
+		}
+		$bin = @inet_pton( $ip ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- an invalid address is simply kept as it is.
+		if ( false === $bin || 16 !== strlen( $bin ) ) {
+			return $ip;
+		}
+		if ( 0 === strncmp( $bin, str_repeat( "\0", 10 ) . "\xff\xff", 12 ) ) {
+			return (string) inet_ntop( substr( $bin, 12 ) ); // IPv4-mapped: the same visitor as the IPv4 form.
+		}
+		return (string) inet_ntop( substr( $bin, 0, 8 ) . str_repeat( "\0", 8 ) ) . '/64';
 	}
 
 	/**

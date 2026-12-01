@@ -521,6 +521,23 @@ class SettingsController extends AbstractController {
 				? \LoyalSecurity\Modules\Csp\CspModule::normalise_quiet_hours( $value )
 				: \LoyalSecurity\Modules\Csp\CspModule::normalise_enforce_days( $value );
 		}
+		// The firewall's volume limits are kept inside their ranges the same way (KAN-216).
+		if ( 'firewall' === $module && \LoyalSecurity\Modules\Firewall\FirewallLimits::is_limit( $key ) ) {
+			return \LoyalSecurity\Modules\Firewall\FirewallLimits::is_input( $value ) ? \LoyalSecurity\Modules\Firewall\FirewallLimits::clamp( $key, $value ) : $current;
+		}
+		// The CSP report limits are kept inside their ranges; a value that is not a number leaves the stored one alone.
+		if ( 'csp' === $module && \LoyalSecurity\Modules\Csp\CspLimits::is_limit( $key ) ) {
+			return \LoyalSecurity\Modules\Csp\CspLimits::is_input( $value ) ? \LoyalSecurity\Modules\Csp\CspLimits::clamp( $key, $value ) : $current;
+		}
+		// The browser check is off, shadow or on; anything else leaves the stored mode alone (KAN-218).
+		if ( 'firewall' === $module && 'challenge_mode' === $key ) {
+			return is_string( $value ) && in_array( $value, \LoyalSecurity\Waf\Challenge::MODES, true ) ? $value : $current;
+		}
+		// The filter cap is stored as it is enforced (4 to 500), so the screen never shows a value
+		// the firewall does not use.
+		if ( 'firewall' === $module && 'filter_cap_max' === $key ) {
+			return is_numeric( $value ) ? \LoyalSecurity\Modules\Firewall\FirewallModule::filter_cap_limit( (int) $value ) : $current;
+		}
 		return $this->coerce( $current, $value );
 	}
 

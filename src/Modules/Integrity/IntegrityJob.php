@@ -48,6 +48,9 @@ final class IntegrityJob {
 	/** A lock nobody has refreshed for this long (seconds) belongs to a worker that died. */
 	public const LOCK_STALE = 120;
 
+	/** While a step runs, the lock is refreshed from inside it at most this often (seconds), well inside {@see LOCK_STALE}. */
+	public const TICK_SECONDS = 30;
+
 	/** A running job untouched for this long (seconds) is abandoned and a new one may start. */
 	public const ACTIVE_WINDOW = 900;
 
@@ -585,6 +588,57 @@ final class IntegrityJob {
 			return true;
 		}
 		return false;
+	}
+
+	/**
+	 * The function that keeps the lock fresh from inside a long step, or null outside a job (KAN-119).
+	 *
+	 * @var callable|null
+	 */
+	private static $tick = null;
+
+	/** When {@see $tick} last ran. */
+	private static float $tick_at = 0.0;
+
+	/** Seconds between two runs of {@see $tick}. */
+	private static float $tick_every = self::TICK_SECONDS;
+
+	/**
+	 * Register (or with null remove) what {@see tick()} calls. The driver sets it while it works on a job.
+	 *
+	 * @param callable|null $fn    Called with no arguments, at most every `$every` seconds.
+	 * @param float|null    $every Seconds between calls; null = {@see TICK_SECONDS} (tests pass a small one).
+	 */
+	public static function set_tick( ?callable $fn, ?float $every = null ): void {
+		self::$tick       = $fn;
+		self::$tick_at    = microtime( true );
+		self::$tick_every = max( 0.0, $every ?? (float) self::TICK_SECONDS );
+	}
+
+	/** Whether a step is currently registered to be ticked (a job slice is running). */
+	public static function has_tick(): bool {
+		return null !== self::$tick;
+	}
+
+	/**
+	 * Called by the checks after each file they hash. A step can hold a huge plugin or the whole of core, and the
+	 * driver only refreshes the lock between steps, so without this a step that outlasts {@see LOCK_STALE} loses the
+	 * lock to a second driver. Costs one clock read per file when it is not due, and nothing outside a job.
+	 */
+	public static function tick(): void {
+		if ( null === self::$tick ) {
+			return;
+		}
+		$now = microtime( true );
+		if ( $now - self::$tick_at < self::$tick_every ) {
+			return;
+		}
+		self::$tick_at = $now;
+		try {
+			( self::$tick )();
+		} catch ( \Throwable $e ) {
+			unset( $e ); // A failed refresh is found out at the end of the step, as before.
+		}
 	}
 
 	/**

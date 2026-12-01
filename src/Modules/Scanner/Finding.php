@@ -44,9 +44,10 @@ class Finding {
 		?int $severity = null,
 		string $param = ''
 	) {
-		$this->path     = $path;
-		$this->rule     = $rule;
-		$this->category = $category;
+		// Valid UTF-8 from the start, so what is stored and what the duplicate check looks up are the same text.
+		$this->path     = self::utf8( $path );
+		$this->rule     = self::utf8( $rule );
+		$this->category = self::utf8( $category );
 		$this->score    = $score;
 		$this->line     = $line;
 		$this->snippet  = mb_substr( $snippet, 0, 300 );
@@ -65,6 +66,17 @@ class Finding {
 	}
 
 	/**
+	 * Valid UTF-8 for the database. A snippet is a slice of the file around a hit, cut by bytes: it can start or end in
+	 * the middle of a multibyte character, or come from a binary file, and the database refuses such a value (the INSERT
+	 * fails), which would lose the finding. Invalid sequences become `?`.
+	 *
+	 * @param string $value Text from a scanned file or a rule.
+	 */
+	private static function utf8( string $value ): string {
+		return mb_check_encoding( $value, 'UTF-8' ) ? $value : (string) mb_convert_encoding( $value, 'UTF-8', 'UTF-8' );
+	}
+
+	/**
 	 * Row for the scan_findings table.
 	 *
 	 * @param string $scan_id Owning scan id.
@@ -73,12 +85,12 @@ class Finding {
 	public function to_row( string $scan_id ): array {
 		return array(
 			'scan_id'         => $scan_id,
-			'path'            => $this->path,
-			'rule'            => $this->rule,
-			'category'        => $this->category,
+			'path'            => self::utf8( $this->path ),
+			'rule'            => self::utf8( $this->rule ),
+			'category'        => self::utf8( $this->category ),
 			'severity'        => $this->severity,
 			'line'            => $this->line,
-			'snippet'         => $this->snippet,
+			'snippet'         => self::utf8( $this->snippet ),
 			'score'           => $this->score,
 			'status'          => 'open',
 			'suggested_patch' => null === $this->suggested_patch ? '' : (string) wp_json_encode( $this->suggested_patch ),

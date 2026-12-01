@@ -13,6 +13,7 @@ use LoyalSecurity\Rest\AbstractController;
 use LoyalSecurity\Modules\Csp\CspModule;
 use LoyalSecurity\Modules\Csp\CspPolicy;
 use LoyalSecurity\Modules\Csp\CspNonce;
+use LoyalSecurity\Modules\Csp\CspLimits;
 use LoyalSecurity\Modules\Csp\CspPendingStore;
 use LoyalSecurity\Modules\Csp\CspReportSpool;
 use LoyalSecurity\Modules\Csp\CspReportThrottle;
@@ -80,6 +81,11 @@ class CspController extends AbstractController {
 			'callback'            => array( $this, 'receive_report' ),
 			'permission_callback' => '__return_true',
 		) );
+		// WordPress decodes a JSON body while it validates the request, BEFORE the handler runs, so the size cap has to
+		// be enforced one step earlier (KAN-126). Added once however many times the routes are registered.
+		if ( ! has_filter( 'rest_pre_dispatch', array( $this, 'cap_report_body' ) ) ) {
+			add_filter( 'rest_pre_dispatch', array( $this, 'cap_report_body' ), 10, 3 );
+		}
 
 		register_rest_route( $ns, '/csp/violations', array(
 			array(
@@ -234,6 +240,8 @@ class CspController extends AbstractController {
 			'readiness_learning'         => $readiness['learning'],
 			'readiness_sampled'          => $readiness['sampled'],
 			'sample_factor'              => $readiness['factor'],
+			// The report limits (KAN-213): value, default, range, unit and whether a filter changes the saved value.
+			'report_limits'              => CspLimits::describe(),
 			'readiness_limits'           => array(
 				'cooldown_hours'     => array( CspModule::QUIET_HOURS_MIN, CspModule::QUIET_HOURS_MAX ),
 				'enforce_ready_days' => array( CspModule::ENFORCE_DAYS_MIN, CspModule::ENFORCE_DAYS_MAX ),
@@ -259,6 +267,23 @@ class CspController extends AbstractController {
 				return $this->fail( 'invalid_' . $key, __( 'The readiness periods must be whole numbers of hours or days.', 'loyal-security' ), 400 );
 			}
 			$windows[ $key ] = 'cooldown_hours' === $key ? CspModule::normalise_quiet_hours( $raw ) : CspModule::normalise_enforce_days( $raw );
+		}
+
+		// The report limits: absent keeps what is stored; a number is rounded and kept inside its range; anything else is
+		// refused before a single setting is written.
+		$limits    = array();
+		$submitted = $request->get_param( 'report_limits' );
+		if ( null !== $submitted && ! is_array( $submitted ) ) {
+			return $this->fail( 'invalid_report_limits', __( 'The report limits must be whole numbers.', 'loyal-security' ), 400 );
+		}
+		foreach ( (array) $submitted as $key => $raw ) {
+			if ( ! CspLimits::is_limit( (string) $key ) ) {
+				continue;
+			}
+			if ( ! CspLimits::is_input( $raw ) ) {
+				return $this->fail( 'invalid_' . $key, __( 'The report limits must be whole numbers.', 'loyal-security' ), 400 );
+			}
+			$limits[ (string) $key ] = CspLimits::clamp( (string) $key, $raw );
 		}
 
 		$enabled  = (bool) $request->get_param( 'enabled' );
@@ -310,7 +335,7 @@ class CspController extends AbstractController {
 			'enforce_ready_days'   => $windows['enforce_ready_days'],
 			'nonce_protect_inline' => $nonce_inline,
 			'strict_eval'          => $strict_eval,
-		) );
+		) + $limits );
 
 		$preview = CspPolicy::build(
 			array(
@@ -347,8 +372,37 @@ class CspController extends AbstractController {
 		return $this->ok( $module->scanner()->get_cached() );
 	}
 
-	/** Largest report body parsed, in bytes. A real report is well under 2 KB. */
+	/** Default of the largest report body parsed, in bytes (the `limit_report_bytes` setting, see {@see CspLimits}). A real report is well under 2 KB. */
 	public const MAX_REPORT_BYTES = 16384;
+
+	/**
+	 * `rest_pre_dispatch` filter: answer an oversized report 204 before WordPress decodes it.
+	 *
+	 * For `application/json` and `application/reports+json` WordPress parses the body in
+	 * `WP_REST_Server::has_valid_params()`, which runs before the route's callback, so the cap inside
+	 * {@see receive_report()} cannot save that parse. This runs earlier and only looks at this route's POSTs; every
+	 * other request, and any request another filter already answered, passes through untouched.
+	 *
+	 * @param mixed           $result  Response so far (null = nothing yet).
+	 * @param mixed           $server  REST server.
+	 * @param WP_REST_Request $request Request.
+	 * @return mixed
+	 */
+	public function cap_report_body( $result, $server, $request ) {
+		unset( $server );
+		if ( null !== $result || ! $request instanceof WP_REST_Request || 'POST' !== $request->get_method() ) {
+			return $result;
+		}
+		// WordPress matches routes case-insensitively, so this does too (the exact spelling is not the only way in).
+		if ( 0 !== strcasecmp( rtrim( (string) $request->get_route(), '/' ), '/' . $this->namespace() . '/csp/report' ) ) {
+			return $result;
+		}
+		$max = CspLimits::get( 'limit_report_bytes' );
+		if ( (int) $request->get_header( 'content_length' ) > $max || strlen( (string) $request->get_body() ) > $max ) {
+			return new WP_REST_Response( null, 204 );
+		}
+		return $result;
+	}
 
 	/**
 	 * Public: receive a browser-posted CSP violation report (JSON).
@@ -368,8 +422,9 @@ class CspController extends AbstractController {
 	 */
 	public function receive_report( WP_REST_Request $request ): WP_REST_Response {
 		$length = (int) $request->get_header( 'content_length' );
-		$body   = $length > self::MAX_REPORT_BYTES ? '' : (string) $request->get_body();
-		if ( $length > self::MAX_REPORT_BYTES || strlen( $body ) > self::MAX_REPORT_BYTES ) {
+		$max    = CspLimits::get( 'limit_report_bytes' );
+		$body   = $length > $max ? '' : (string) $request->get_body();
+		if ( $length > $max || strlen( $body ) > $max ) {
 			return new WP_REST_Response( null, 204 );
 		}
 
@@ -402,11 +457,12 @@ class CspController extends AbstractController {
 	public function drain_spool(): int {
 		try {
 			$spool = new CspReportSpool( CspReportSpool::dir_in( BanStore::storage_dir() ) );
-			// The address is not passed on to the throttle: the firewall already limited each address when it
-			// accepted the report, and a batch handled in one second would otherwise look like a flood from it.
+			// The address is not passed on to the report throttle: the firewall already limited each address when it
+			// accepted the report, and a batch handled in one second would otherwise look like a flood from it. It IS
+			// whose new-domain budget a report spends (KAN-120), so a flood through the spool is bounded like one through REST.
 			return $spool->drain(
-				function ( string $body, int $factor ): void {
-					$this->process_report( $body, $factor, '' );
+				function ( string $body, int $factor, string $client = '' ): void {
+					$this->process_report( $body, $factor, '', $client );
 				}
 			);
 		} catch ( \Throwable $e ) {
@@ -423,9 +479,12 @@ class CspController extends AbstractController {
 	 * @param string      $body   Raw report body (already within MAX_REPORT_BYTES).
 	 * @param int         $factor How many reports this one stands for: the sampling denominator (hits are scaled by it).
 	 * @param string|null $ip     Client address for the per-address limit; null = the current request's, '' = none.
+	 * @param string|null $budget Address whose new-domain budget a new pending domain spends; null = the one used for the limit.
 	 */
-	public function process_report( string $body, int $factor, ?string $ip = null ): void {
-		if ( strlen( $body ) > self::MAX_REPORT_BYTES ) {
+	public function process_report( string $body, int $factor, ?string $ip = null, ?string $budget = null ): void {
+		// A report the firewall kept is its slimmed copy (the fields the plugin reads, JSON-escaped), so the cap is never
+		// tighter than 4 KB here: the owner's limit already ran on the body as it was posted.
+		if ( strlen( $body ) > max( 4096, CspLimits::get( 'limit_report_bytes' ) ) ) {
 			return;
 		}
 
@@ -460,8 +519,15 @@ class CspController extends AbstractController {
 		// One decision per report, in this order: an address over its limit is refused before
 		// anything about the violation is touched; a repeat inside the interval is only counted;
 		// the first report of a violation is always written ({@see CspReportThrottle}).
+		$client = null === $ip ? ( new IpResolver( $this->container->make( 'settings' ) ) )->current() : $ip;
+		if ( null === $ip && $this->is_shared_address( $client ) ) {
+			// Every visitor behind an unresolved address or an untrusted proxy looks like one: they share a bucket with a
+			// larger allowance instead of one client's limit hiding everyone else's reports (KAN-126 item 5).
+			$client = CspReportThrottle::SHARED;
+		}
+		$budget = $budget ?? $client;
 		$weight = $this->report_throttle()->decide(
-			null === $ip ? ( new IpResolver( $this->container->make( 'settings' ) ) )->current() : $ip,
+			$client,
 			sha1( $dir_name . '|' . $blocked . '|' . (string) wp_parse_url( $doc_uri, PHP_URL_PATH ) ),
 			$interval
 		);
@@ -501,6 +567,9 @@ class CspController extends AbstractController {
 				// can see it and the system can suggest the right preset.
 				$synthetic = $blocked . ': (' . $dir_name . ')';
 				$preset    = $scheme_to_preset[ $blocked ];
+				if ( ! $this->may_add_domain( $store, $synthetic, $budget ) ) {
+					return;
+				}
 				$is_new    = $store->record( $synthetic, $dir_name, $weight );
 
 				if ( $is_new ) {
@@ -513,6 +582,19 @@ class CspController extends AbstractController {
 
 				// A new domain the policy already allows never needs a review. Read-only on purpose: this
 				// public endpoint must never change the policy or trigger the settings hooks.
+				if ( $domain && $domain !== $own_host ) {
+					if ( ! $store->knows( $domain ) ) {
+						// A domain the policy already allows needs no review, so it is not stored at all: nothing to
+						// approve, no "new resources" mail, no slot of the sender's budget, and no write for a forged
+						// report of an invented name under an allowed wildcard to cause (the violation log still counts it).
+						if ( $this->pending_entry_covered( array( 'domain' => $domain, 'directives' => array( $dir_name ) ), $this->container->make( 'settings' ) ) ) {
+							return;
+						}
+						if ( ! $this->report_throttle()->new_domain_allowed( $budget ) ) {
+							return; // This address has added its share of new domains for now (KAN-120).
+						}
+					}
+				}
 				if ( $domain && $domain !== $own_host && $store->record( $domain, $dir_name, $weight ) ) {
 					$entry = $store->get_entry( $domain );
 					if ( $entry && $this->pending_entry_covered( $entry, $this->container->make( 'settings' ) ) ) {
@@ -521,6 +603,29 @@ class CspController extends AbstractController {
 				}
 			}
 		}
+	}
+
+	/**
+	 * Whether a client address stands for many visitors: unresolved, or the internal address of a proxy that is not in
+	 * Trusted proxies (the same test the firewall step makes).
+	 *
+	 * @param string $client Resolved client address.
+	 */
+	private function is_shared_address( string $client ): bool {
+		return '' === $client || '0.0.0.0' === $client || \LoyalSecurity\Support\Ip::behind_unknown_proxy( $client, $_SERVER );
+	}
+
+	/**
+	 * Whether this report may put a NEW domain on the pending-review list. A domain the list already holds is always
+	 * welcome (it only refreshes a count); a new one costs the sending address one of its few new-domain slots per hour,
+	 * so one client cannot fill the list with invented names and crowd out the real ones (KAN-120).
+	 *
+	 * @param CspPendingStore $store  The list.
+	 * @param string          $domain Domain or synthetic key about to be recorded.
+	 * @param string          $client Address the report came from ('' = already limited by the firewall).
+	 */
+	private function may_add_domain( CspPendingStore $store, string $domain, string $client ): bool {
+		return $store->knows( $domain ) || $this->report_throttle()->new_domain_allowed( $client );
 	}
 
 	/** Return CSP violations (grouped, filterable, paginated), most recently seen first. */

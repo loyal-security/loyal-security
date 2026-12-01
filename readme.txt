@@ -2,9 +2,9 @@
 Contributors: totalsecuritywp
 Tags: security, firewall, malware scanner, waf, two factor authentication
 Requires at least: 6.6
-Tested up to: 7.1
+Tested up to: 7.2
 Requires PHP: 8.0
-Stable tag: 1.6.0
+Stable tag: 1.6.1
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -174,6 +174,10 @@ Your logs, scan history and settings are kept in case you reinstall. Firewall an
 
 From Cloudflare or your trusted proxy when available. Otherwise from a table bundled with the plugin: [IP Geolocation by DB-IP](https://db-ip.com), licensed [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Looking up an address never contacts an outside service. Admin screens and emails that show a country link to DB-IP; the visitor-facing block page only does if you turn on "Show the DB-IP credit on the block page" in Firewall settings.
 
+= My site has WP-Cron turned off. Do integrity checks and snapshots still work? =
+
+Yes. They run in small steps while Scanner & Integrity is open, and a check that is still running carries on when you open the screen again. To let them finish in the background with nobody watching, call `wp-cron.php` from a real system cron every few minutes, as WordPress recommends when WP-Cron is turned off.
+
 = How do I report a security issue in the plugin? =
 
 Please report it privately through our [support page](https://loyalsecuritywp.com/support.html), not in the public support forum, so it can be fixed first.
@@ -186,6 +190,18 @@ Please report it privately through our [support page](https://loyalsecuritywp.co
 4. Live Traffic monitor — real-time request feed with user-agent classification.
 
 == Changelog ==
+
+= 1.6.1 =
+* New: Filter cap. The firewall refuses a page view that asks for more filters at once than you allow (24 by default). Under Firewall > Faceted-Search Abuse Protection you can also see a cap suggested for your site.
+* New: Filter campaigns. A bot walking your shop's filters from many addresses is limited as one group, starting in shadow mode. Find it under Firewall > Filter campaigns.
+* New: Protect real customers. A busy shared address with signed-in visitors or paying customers behind it is slowed down instead of banned. Settings are under Firewall > Protect real customers.
+* New: An optional browser check for busy addresses. It starts in count-only mode, which changes nothing, so you can see how often it would appear before you switch it on.
+* New: Virtual patches can be rate limits, made with the Loyal Security Pro rule builder, which now sits on the Firewall screen.
+* New: More firewall and Content Security Policy limits are settings you can change, each with a safe range.
+* New: Settings > Privacy > Policy Guide has a suggested section for your privacy policy.
+* Improvement: The admin screens work on a phone.
+* Improvement: The Content Security Policy review list, integrity checks and malware scans are more dependable on busy and very large sites.
+* Change: Tested with WordPress 7.2.
 
 = 1.6.0 =
 * New: Multisite support for Optimized Mode. A super admin sets it up once from the main site and it covers the whole network.
@@ -256,6 +272,9 @@ Please report it privately through our [support page](https://loyalsecuritywp.co
 * Initial releases introducing the dual-mode Web Application Firewall, heuristic malware detection, file integrity monitoring, two-factor authentication, database scanning, and live traffic monitoring.
 
 == Upgrade Notice ==
+
+= 1.6.1 =
+Adds a filter cap and filter campaign rules that stop bots walking shop filters from many addresses. Check the suggested cap under Firewall > Faceted-Search Abuse Protection.
 
 = 1.6.0 =
 Users with two-factor will enter a code once after updating. Multisite: Optimized Mode is now managed from the main site. CSP Report-Only now samples about 1 in 10 page views; on quiet sites choose "every page view" in the CSP settings.

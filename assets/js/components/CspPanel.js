@@ -212,6 +212,110 @@ function ReadinessFields( { mode, vlog, vsample, qhours, edays, setQhours, setEd
 	);
 }
 
+/* ─── Report limits (KAN-213) ───────────────────────────────────────────── */
+
+/** Label, one-sentence help and unit word per limit. The numbers, ranges and defaults come from the server. */
+function reportLimitText() {
+	return {
+		limit_reports_per_minute: {
+			label: __( 'Reports per visitor per minute', 'loyal-security' ),
+			hint: __( 'A visitor who sends more than this has the extra reports ignored; with Optimized Mode they are then counted by the firewall’s ordinary request limits. A real page sends far fewer.', 'loyal-security' ),
+			unit: __( 'reports', 'loyal-security' ),
+		},
+		limit_new_keys_per_minute: {
+			label: __( 'New violations per visitor per minute', 'loyal-security' ),
+			hint: __( 'How many different violations one visitor may start per minute. A real page repeats the same few.', 'loyal-security' ),
+			unit: __( 'violations', 'loyal-security' ),
+		},
+		limit_new_domains_per_hour: {
+			label: __( 'New domains per visitor per hour', 'loyal-security' ),
+			hint: __( 'How many never-seen domains one visitor may add to the Pending Review list per hour. This keeps invented names from filling it.', 'loyal-security' ),
+			unit: __( 'domains', 'loyal-security' ),
+		},
+		limit_shared_scale: {
+			label: __( 'Allowance for visitors that look like one', 'loyal-security' ),
+			hint: __( 'When the plugin cannot tell visitors apart (a proxy or CDN it is not set up to trust), they share one bucket this many times larger, so one busy visitor does not hide everyone else’s reports.', 'loyal-security' ),
+			unit: __( 'times', 'loyal-security' ),
+		},
+		limit_pending_max: {
+			label: __( 'Domains kept in Pending Review', 'loyal-security' ),
+			hint: __( 'When the list is full the least-seen waiting domain is given up for a new one. Domains you approved or dismissed are kept as long as there is room.', 'loyal-security' ),
+			unit: __( 'domains', 'loyal-security' ),
+		},
+		limit_kept_per_5min: {
+			label: __( 'Reports kept per visitor in five minutes', 'loyal-security' ),
+			hint: __( 'With Optimized Mode the firewall keeps at most this many reports from one visitor every five minutes so one source cannot fill the queue. The rest are counted but not kept.', 'loyal-security' ),
+			unit: __( 'reports', 'loyal-security' ),
+		},
+		limit_report_bytes: {
+			label: __( 'Largest report accepted', 'loyal-security' ),
+			hint: __( 'A real report is under 2 KB. Larger ones are ignored without being read.', 'loyal-security' ),
+			unit: __( 'bytes', 'loyal-security' ),
+		},
+	};
+}
+
+/** Why a typed limit cannot be saved ('' when it can): it must be a whole number inside its range. */
+function reportLimitProblem( schema, raw ) {
+	const text = String( raw ).trim();
+	const n    = Number( text );
+	if ( '' === text || ! Number.isInteger( n ) || n < schema.min || n > schema.max ) {
+		return sprintf( /* translators: 1: lowest allowed value, 2: highest allowed value. */ __( 'Enter a whole number from %1$d to %2$d.', 'loyal-security' ), schema.min, schema.max );
+	}
+	return '';
+}
+
+/**
+ * The limits of the report endpoint, each with its default and range. Shown in Advanced view; the values are
+ * saved with the rest of the policy. Every limit only ever ignores reports: no visitor is blocked by one.
+ */
+function ReportLimitsFields( { limits, draft, setDraft } ) {
+	if ( ! limits ) return null;
+	const text = reportLimitText();
+	return h( CspGroup, {
+		title: __( 'Report limits', 'loyal-security' ),
+		intro: __( 'How many violation reports the site accepts. The defaults suit most sites; raise them behind a CDN or on a very busy shop. A limit only ignores extra reports: it never bans anyone on its own.', 'loyal-security' ),
+	},
+		Object.keys( limits ).map( ( key ) => {
+			const schema = limits[ key ];
+			const t      = text[ key ] || { label: key, hint: '', unit: '' };
+			const raw    = undefined === draft[ key ] ? String( schema.value ) : draft[ key ];
+			const bad    = reportLimitProblem( schema, raw );
+			const id     = 'ts-csp-limit-' + key;
+			return h( CspRow, {
+				key,
+				label: t.label,
+				htmlFor: id,
+				hint: t.hint,
+				hintId: id + '-hint',
+				note: bad
+					? bad
+					: ( sprintf( /* translators: 1: the default value, 2: lowest allowed value, 3: highest allowed value. */ __( 'Default %1$s (from %2$s to %3$s).', 'loyal-security' ), schema.default.toLocaleString(), schema.min.toLocaleString(), schema.max.toLocaleString() )
+						+ ( schema.overridden
+							? ' ' + sprintf( /* translators: %s: the value a PHP filter sets. */ __( 'A filter sets this to %s on this site.', 'loyal-security' ), schema.effective.toLocaleString() )
+							: '' ) ),
+				noteProps: bad ? { id: id + '-note', role: 'alert' } : { id: id + '-note' },
+			},
+				h( 'span', { className: 'ts-csp-unit' },
+					h( 'input', {
+						id, name: 'csp_' + key, type: 'number', inputMode: 'numeric',
+						min: schema.min, max: schema.max, step: 1,
+						className: 'ts-csp-unit__input', value: raw,
+						'aria-describedby': id + '-hint ' + id + '-note',
+						'aria-invalid': bad ? 'true' : undefined,
+						onChange: ( e ) => setDraft( ( d ) => ( { ...d, [ key ]: e.target.value } ) ),
+					} ),
+					h( 'span', { className: 'ts-csp-unit__suffix' }, t.unit )
+				)
+			);
+		} ),
+		h( 'div', { className: 'ts-csp-group__pad' },
+			h( Button, { onClick: () => setDraft( Object.keys( limits ).reduce( ( o, k ) => ( { ...o, [ k ]: String( limits[ k ].default ) } ), {} ) ) },
+				__( 'Reset report limits to defaults', 'loyal-security' ) )
+		)
+	);
+}
+
 /* ─── ModeToggle ────────────────────────────────────────────────────────── */
 
 function ModeToggle( { enabled, mode, onChange } ) {
@@ -832,6 +936,7 @@ export function CspPanel() {
 	const [ vsample, setVsample ]     = useState( 10 );
 	const [ qhours, setQhours ]       = useState( '24' ); // text: it may be mid-edit
 	const [ edays, setEdays ]         = useState( '7' );
+	const [ limitDraft, setLimitDraft ] = useState( {} ); // text per report limit, while it is being edited
 	const [ nonceInline, setNonceInline ] = useState( false );
 	const [ strictEval, setStrictEval ]   = useState( false );
 	const [ preview, setPreview ]     = useState( '' );
@@ -896,6 +1001,7 @@ export function CspPanel() {
 		setVsample( d.violations_sample ?? 10 );
 		setQhours( String( d.cooldown_hours ?? 24 ) );
 		setEdays( String( d.enforce_ready_days ?? 7 ) );
+		setLimitDraft( {} );
 		setNonceInline( d.nonce_protect_inline ?? false );
 		setStrictEval( d.strict_eval ?? false );
 		setPreview( d.preview ?? '' );
@@ -985,8 +1091,26 @@ export function CspPanel() {
 		return null === quiet || null === days ? null : { cooldown_hours: quiet, enforce_ready_days: days };
 	};
 
+	// The report limits typed so far, or null when one of them is not a whole number inside its range.
+	const reportLimitValues = () => {
+		const schema = ( policy && policy.report_limits ) || {};
+		const out    = {};
+		for ( const key of Object.keys( schema ) ) {
+			const raw = undefined === limitDraft[ key ] ? String( schema[ key ].value ) : limitDraft[ key ];
+			if ( reportLimitProblem( schema[ key ], raw ) ) return null;
+			out[ key ] = Number( raw );
+		}
+		return out;
+	};
+
 	const save = async () => {
 		const windows = readinessValues();
+		const report_limits = reportLimitValues();
+		if ( ! report_limits ) {
+			setConfirmEnforce( false );
+			store.toast( __( 'One of the report limits is not a whole number inside its range. Fix it under “Report limits” (Advanced view), then save again.', 'loyal-security' ), 'error' );
+			return;
+		}
 		if ( ! windows ) {
 			setConfirmEnforce( false );
 			store.toast( __( 'Enter a whole number for the quiet period (hours) and for the minimum time in Report-Only (days).', 'loyal-security' ), 'error' );
@@ -1002,6 +1126,7 @@ export function CspPanel() {
 				violations_log: vlog,
 				violations_sample: vsample,
 				...windows,
+				report_limits,
 				nonce_protect_inline: nonceInline,
 				strict_eval: strictEval,
 			} );
@@ -1026,7 +1151,7 @@ export function CspPanel() {
 	const enteringEnforce = enabled && mode === 'enforce' && ! wasEnforced;
 
 	const handleSaveClick = () => {
-		if ( enteringEnforce && readinessValues() ) {
+		if ( enteringEnforce && readinessValues() && reportLimitValues() ) {
 			setConfirmEnforce( true );
 			return;
 		}
@@ -1160,6 +1285,9 @@ export function CspPanel() {
 
 				// How long Report-Only has to stay quiet before it says "ready", for the sampling above.
 				vlog && h( ReadinessFields, { mode, vlog, vsample, qhours, edays, setQhours, setEdays, limits } ),
+
+				// The limits of the report endpoint (KAN-213): Advanced view only.
+				vlog && advanced && h( ReportLimitsFields, { limits: policy && policy.report_limits, draft: limitDraft, setDraft: setLimitDraft } ),
 
 				// Strict inline protection — advanced-only: these two change how the policy
 				// actually behaves (not just which sources it allows), so they need the same

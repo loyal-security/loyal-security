@@ -140,6 +140,22 @@ if ( ! function_exists( 'loyalsec_waf_block' ) ) {
 			}
 		}
 
+		// Filter cap (KAN-206): a shopper can land here by ticking too many boxes, so the page says what
+		// happened and links back to the page without filters.
+		// Campaign rule (KAN-206): the page asks the visitor to try again in a minute.
+		if ( 'waf.campaign_limit' === $type && method_exists( '\LoyalSecurityWafKernel\Waf\Campaign', 'busy_page' ) ) {
+			echo '<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>This page is very busy</title></head><body>'
+				. \LoyalSecurityWafKernel\Waf\Campaign::busy_page() // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- Campaign::busy_page() escapes with htmlspecialchars(); esc_html() is unavailable before WordPress loads.
+				. '</body></html>';
+			exit;
+		}
+		if ( 'waf.filter_cap' === $type && method_exists( '\LoyalSecurityWafKernel\Waf\FilterCapPage', 'body' ) ) {
+			echo '<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Too many filters</title></head><body>'
+				. \LoyalSecurityWafKernel\Waf\FilterCapPage::body( (string) ( $context['path'] ?? '/' ), (int) ( $context['max'] ?? 0 ) ) // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- FilterCapPage::body() escapes with htmlspecialchars(); esc_html() is unavailable before WordPress loads.
+				. '</body></html>';
+			exit;
+		}
+
 		$ref = isset( $context['rule'] ) ? (string) $context['rule'] : 'policy';
 		if ( 'waf.query_cardinality' === $type ) {
 			$ref = 'query-limit';
@@ -149,6 +165,41 @@ if ( ! function_exists( 'loyalsec_waf_block' ) ) {
 			. '<body><h1>Request blocked</h1>'
 			. '<p>This request was blocked by the Loyal Security firewall.</p>'
 			. '<p><code>ref: ' . htmlspecialchars( $ref, ENT_QUOTES ) . '</code></p></body></html>'; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- esc_html() is unavailable: this runs pre-WordPress via auto_prepend_file. htmlspecialchars(ENT_QUOTES) is the correct equivalent here.
+		exit;
+	}
+}
+
+/**
+ * Answer a burst with the browser-check page and end the request (KAN-218, slice D of docs/42). Logs the event first;
+ * the page, its headers and its cookie rules come from the kernel's Challenge class. Declared before the closure for the
+ * same reason as loyalsec_waf_block().
+ *
+ * @param object $req     RequestContext.
+ * @param string $storage Storage dir.
+ * @param array  $context Event context.
+ * @param string $key     Site key the challenge is signed with.
+ * @param array  $text    Words of the page (translated at export time), or empty for English.
+ */
+if ( ! function_exists( 'loyalsec_waf_challenge' ) ) {
+	function loyalsec_waf_challenge( $req, $storage, $context, $key, $text ) {
+		try {
+			( new \LoyalSecurityWafKernel\Waf\Logger( $storage ) )->record( 'waf.ddos', $req, $context );
+		} catch ( \Throwable $e ) {
+			// Logging must never prevent the answer.
+		}
+		$page = \LoyalSecurityWafKernel\Waf\Challenge::page(
+			\LoyalSecurityWafKernel\Waf\Challenge::make_challenge( time(), \LoyalSecurityWafKernel\Waf\Challenge::bind( $req ), $key ),
+			\LoyalSecurityWafKernel\Waf\Challenge::is_https( $req ),
+			is_array( $text ) ? $text : array()
+		);
+		if ( ! headers_sent() ) {
+			header_remove( 'Content-Security-Policy' );
+			header_remove( 'Content-Security-Policy-Report-Only' );
+			foreach ( $page['headers'] as $line ) {
+				header( $line );
+			}
+		}
+		echo $page['body']; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- Challenge::page() escapes every value it prints.
 		exit;
 	}
 }
@@ -335,11 +386,11 @@ if ( ! function_exists( 'loyalsec_waf_block' ) ) {
 							return true;
 						}
 						$ip = \LoyalSecurityWafKernel\Support\Ip::canonical( (string) $req->ip );
-						// 120 reports per address per minute (CspReportThrottle::IP_LIMIT); an unresolved or shared
+						// The owner's reports per address per minute (the csp_report `rate`, default 120); an unresolved or shared
 						// proxy address is never limited, so unrelated visitors are not pooled (the spool cap below
 						// still bounds the work).
 						if ( ! $ip_unresolved ) {
-							$rate = $store->hit_rate( 'csp|' . $ip, 120, 60 );
+							$rate = $store->hit_rate( 'csp|' . $ip, min( 2000, max( 30, (int) ( $loyalsec_csp['rate'] ?? 120 ) ) ), 60 );
 							if ( ! empty( $rate['exceeded'] ) ) {
 								// Not answered here: an address past its report limit carries on through the normal
 								// steps (burst shield, rate limit, bans), so a flood of reports is banned like any other.
@@ -359,9 +410,10 @@ if ( ! function_exists( 'loyalsec_waf_block' ) ) {
 							return false;
 						}
 						// Kept reports per address are limited as well (30 per 5 minutes; an unresolved or shared address
-						// shares one larger allowance), so one source cannot fill the spool between two drains and
+						// shares one larger allowance, the owner's shared scale times as large, default 10), so one source cannot fill the spool between two drains and
 						// leave no room for other visitors' reports.
-						$keep = $store->hit_rate( 'csp-keep|' . ( $ip_unresolved ? 'shared' : $ip ), $ip_unresolved ? 300 : 30, 300 );
+						$keep_one = min( 500, max( 10, (int) ( $loyalsec_csp['keep'] ?? 30 ) ) ); // The owner's quota per address (default 30).
+						$keep     = $store->hit_rate( 'csp-keep|' . ( $ip_unresolved ? 'shared' : $ip ), $ip_unresolved ? $keep_one * min( 50, max( 1, (int) ( $loyalsec_csp['scale'] ?? 10 ) ) ) : $keep_one, 300 );
 						if ( ! empty( $keep['exceeded'] ) ) {
 							return true;
 						}
@@ -395,7 +447,7 @@ if ( ! function_exists( 'loyalsec_waf_block' ) ) {
 							return true; // Text that cannot be encoded (invalid UTF-8) is not a report worth keeping.
 						}
 						// One line per report; the body travels base64-encoded, so no byte of it can end the line.
-						$line = json_encode( array( 'v' => 1, 't' => time(), 'n' => $n, 'ip' => $ip, 'b' => base64_encode( $slim ) ) ); // phpcs:ignore WordPress.WP.AlternativeFunctions.json_encode_json_encode
+						$line = json_encode( array( 'v' => 1, 't' => time(), 'n' => $n, 'ip' => $ip, 'sh' => $ip_unresolved ? 1 : 0, 'b' => base64_encode( $slim ) ) ); // phpcs:ignore WordPress.WP.AlternativeFunctions.json_encode_json_encode
 						if ( ! is_string( $line ) ) {
 							return false;
 						}
@@ -678,6 +730,88 @@ if ( ! function_exists( 'loyalsec_waf_block' ) ) {
 					$ddos_ctx['audit_only'] = true;
 					( new \LoyalSecurityWafKernel\Waf\Logger( $storage ) )->record( 'waf.ddos', $req, $ddos_ctx );
 				} else {
+					// Real customers are probably behind this address (a valid signed-in pass on this request, signed-in
+					// users or an order from it lately, a verified crawler): throttle it for a while instead of banning it,
+					// unless the burst is far beyond the limit (KAN-217). A config or a kernel without this part bans as
+					// before. The request is answered 429 either way.
+					$loyalsec_resp  = isset( $config['response'] ) && is_array( $config['response'] ) ? $config['response'] : array();
+					$loyalsec_rserve = false; // A visitor who answered the browser check is served, at the tight rate.
+					if ( ! empty( $loyalsec_resp['enabled'] ) && '' !== (string) ( $loyalsec_resp['key'] ?? '' )
+						&& method_exists( '\LoyalSecurityWafKernel\Waf\Impact', 'score' ) && method_exists( '\LoyalSecurityWafKernel\Waf\Impact', 'throttle_instead_of_ban' ) && method_exists( $store, 'add_throttle' ) && method_exists( $store, 'impact_lookup' ) ) {
+						$loyalsec_rkey = (string) $loyalsec_resp['key'];
+						// The browser check (KAN-218): off, shadow (only says what it would have done) or on. An older kernel copy
+						// without the class, or a config without the mode, behaves as off.
+						$loyalsec_rmode = 'off';
+						if ( method_exists( '\LoyalSecurityWafKernel\Waf\Impact', 'burst_plan' ) && method_exists( '\LoyalSecurityWafKernel\Waf\Challenge', 'check' ) && method_exists( '\LoyalSecurityWafKernel\Waf\Challenge', 'is_navigation' )
+							&& method_exists( '\LoyalSecurityWafKernel\Waf\Challenge', 'page' ) && method_exists( '\LoyalSecurityWafKernel\Waf\Challenge', 'mode' )
+							&& method_exists( '\LoyalSecurityWafKernel\Waf\Challenge', 'make_challenge' ) && method_exists( '\LoyalSecurityWafKernel\Waf\Challenge', 'bind' )
+							&& method_exists( '\LoyalSecurityWafKernel\Waf\Challenge', 'is_https' ) && method_exists( '\LoyalSecurityWafKernel\Waf\Challenge', 'cookie_line' ) ) {
+							$loyalsec_rmode = \LoyalSecurityWafKernel\Waf\Challenge::mode( $loyalsec_resp['challenge'] ?? 'off' );
+						}
+						$loyalsec_rchal = false;
+						if ( 'on' === $loyalsec_rmode ) {
+							// A visitor who answered the check carries a pass (or the answer, which is turned into a pass here).
+							$loyalsec_rcheck = \LoyalSecurityWafKernel\Waf\Challenge::check( $req, $loyalsec_rkey, time() );
+							$loyalsec_rchal  = $loyalsec_rcheck['ok'];
+							if ( '' !== $loyalsec_rcheck['pass'] && ! headers_sent() ) {
+								$loyalsec_rsecure = \LoyalSecurityWafKernel\Waf\Challenge::is_https( $req );
+								header( \LoyalSecurityWafKernel\Waf\Challenge::cookie_line( 'loyalsec_chal', $loyalsec_rcheck['pass'], $loyalsec_rcheck['expires'], $loyalsec_rsecure ), false );
+								header( \LoyalSecurityWafKernel\Waf\Challenge::cookie_line( 'loyalsec_chalsol', 'x', time() - 3600, $loyalsec_rsecure, false ), false );
+							}
+						}
+						if ( method_exists( $store, 'is_throttled' ) && $store->is_throttled( $req->ip ) && ! ( method_exists( $store, 'is_soft_throttle' ) && $store->is_soft_throttle( $req->ip ) ) ) {
+							// Already throttled because customers were seen behind it: it stays so while the burst lasts (until the
+							// burst is far beyond the limit), and the impact files are not read again for every request of a flood. A
+							// throttle that was NOT earned at high impact says nothing about who else is behind the address, so the
+							// score is worked out again.
+							$loyalsec_rimp = (int) ( $loyalsec_resp['impact_high'] ?? 50 );
+						} else {
+							$loyalsec_rseen = $store->impact_lookup( 'seen', $req->ip, $loyalsec_rkey );
+							$loyalsec_rcust = $store->impact_lookup( 'cust', $req->ip, $loyalsec_rkey );
+							$loyalsec_rpass = method_exists( '\LoyalSecurityWafKernel\Waf\Campaign', 'pass_user' ) && \LoyalSecurityWafKernel\Waf\Campaign::pass_user( $req, $loyalsec_rkey, time() ) > 0;
+							$loyalsec_rimp  = \LoyalSecurityWafKernel\Waf\Impact::score( $loyalsec_rpass, (int) $loyalsec_rseen['users'], (bool) $loyalsec_rcust['has'], null !== $loyalsec_bot_rate );
+						}
+						$loyalsec_rhigh = (int) ( $loyalsec_resp['impact_high'] ?? 50 );
+						$loyalsec_rhard = (int) ( $loyalsec_resp['hard_multiplier'] ?? 3 );
+						if ( 'off' === $loyalsec_rmode ) {
+							$loyalsec_rplan = array( 'action' => \LoyalSecurityWafKernel\Waf\Impact::throttle_instead_of_ban( $loyalsec_rimp, $loyalsec_rhigh, (int) $ddos_hit['count'], $ddos_burst, $loyalsec_rhard ) ? 'throttle' : 'ban', 'would' => '' );
+						} else {
+							$loyalsec_rplan = \LoyalSecurityWafKernel\Waf\Impact::burst_plan( $loyalsec_rimp, (int) ( $loyalsec_resp['impact_medium'] ?? 35 ), $loyalsec_rhigh, (int) $ddos_hit['count'], $ddos_burst, $loyalsec_rhard, \LoyalSecurityWafKernel\Waf\Challenge::is_navigation( $req ), $loyalsec_rchal, $loyalsec_rmode );
+						}
+						if ( 'challenge' === $loyalsec_rplan['action'] ) {
+							// A client that keeps ignoring the page (a script, or a browser that cannot run it) is not asked again and
+							// again: after three pages in a minute it is slowed down instead, which also lets a real visitor in at the
+							// tight rate.
+							$loyalsec_rshown = $store->hit_rate( \LoyalSecurityWafKernel\Support\Ip::canonical( (string) $req->ip ) . '|chal', 3, 60 );
+							if ( ! empty( $loyalsec_rshown['exceeded'] ) ) {
+								$loyalsec_rplan['action'] = 'throttle';
+							}
+						}
+						if ( '' !== $loyalsec_rplan['would'] ) {
+							// Shadow mode: the burst is answered as it always was; the event says what the check would have done.
+							$ddos_ctx['would']  = $loyalsec_rplan['would'];
+							$ddos_ctx['impact'] = $loyalsec_rimp;
+						}
+						if ( 'throttle' === $loyalsec_rplan['action'] || 'let_through' === $loyalsec_rplan['action'] ) {
+							if ( $store->add_throttle( $req->ip, max( 60, (int) ( $loyalsec_resp['throttle_ttl'] ?? 900 ) ), $loyalsec_rimp < $loyalsec_rhigh ) ) {
+								if ( 'throttle' === $loyalsec_rplan['action'] ) {
+									$ddos_ctx['response'] = 'throttle';
+									$ddos_ctx['impact']   = $loyalsec_rimp;
+									loyalsec_waf_block( $req, $storage, 'waf.ddos', $ddos_ctx, 429 );
+									return;
+								}
+								$loyalsec_rserve = true;
+							} elseif ( 'let_through' === $loyalsec_rplan['action'] ) {
+								$loyalsec_rserve = true; // Could not throttle: a visitor who answered the check is served anyway.
+							}
+						} elseif ( 'challenge' === $loyalsec_rplan['action'] ) {
+							$ddos_ctx['response'] = 'challenge';
+							$ddos_ctx['impact']   = $loyalsec_rimp;
+							loyalsec_waf_challenge( $req, $storage, $ddos_ctx, $loyalsec_rkey, isset( $loyalsec_resp['challenge_text'] ) ? $loyalsec_resp['challenge_text'] : array() );
+							return;
+						}
+					}
+					if ( ! $loyalsec_rserve ) {
 					// Escalating ban length for a repeat offender inside the memory window
 					// (base x multiplier^(offences-1), capped). Only counted when actually banning.
 					if ( ! empty( $config['ddos']['escalation_enabled'] ) ) {
@@ -692,6 +826,22 @@ if ( ! function_exists( 'loyalsec_waf_block' ) ) {
 					$ddos_ctx['ban_ttl'] = $ddos_ban;
 					$store->add_ban( $req->ip, $ddos_ban );
 					loyalsec_waf_block( $req, $storage, 'waf.ddos', $ddos_ctx, (int) ( $config['block_status'] ?? 403 ) );
+					return;
+					}
+				}
+			}
+		}
+
+		// 2b) An address the burst shield throttled instead of banning (see above) gets a much tighter rate for a while. The
+		// throttle list is in the file the ban check has already read, so this costs nothing while none is running.
+		if ( ! $ip_unresolved && ! $loyalsec_own_server && ! empty( $config['response']['enabled'] ) && method_exists( $store, 'is_throttled' ) && $store->is_throttled( $req->ip ) ) {
+			$loyalsec_thr_limit = max( 5, (int) ( $config['response']['throttle'] ?? 30 ) );
+			$loyalsec_thr       = $store->hit_rate( \LoyalSecurityWafKernel\Support\Ip::canonical( (string) $req->ip ) . '|thr', $loyalsec_thr_limit, 60 );
+			if ( ! empty( $loyalsec_thr['exceeded'] ) ) {
+				if ( ! empty( $config['detection_only'] ) ) {
+					( new \LoyalSecurityWafKernel\Waf\Logger( $storage ) )->record( 'waf.ratelimit', $req, array( 'count' => $loyalsec_thr['count'], 'limit' => $loyalsec_thr_limit, 'throttled' => true, 'audit_only' => true ) );
+				} else {
+					loyalsec_waf_block( $req, $storage, 'waf.ratelimit', array( 'count' => $loyalsec_thr['count'], 'limit' => $loyalsec_thr_limit, 'throttled' => true ), 429 );
 					return;
 				}
 			}
@@ -737,6 +887,63 @@ if ( ! function_exists( 'loyalsec_waf_block' ) ) {
 					} else {
 						loyalsec_waf_block( $req, $storage, 'waf.query_cardinality', array( 'count' => $qc['count'], 'retry_after' => (int) ( $qc['retry'] ?? 60 ) ), 429 );
 						return;
+					}
+				}
+			}
+		}
+
+		// 2c) Filter cap (KAN-206) — a page view asking for more filter terms at once than the owner
+		// allows, whoever sends it: not keyed on the address, so thousands of rotating addresses do not
+		// dilute it and an unresolved address does not skip it. Trusted users already returned at 1a.
+		// Guarded: a kernel copy from before 1.6.1 has no filter_terms().
+		if ( ! $loyalsec_own_server && ! $req->is_cron_request() && ( ! empty( $config['filter_cap'] ) || ! empty( $config['campaign'] ) )
+			&& method_exists( '\LoyalSecurityWafKernel\Waf\QueryCardinality', 'filter_terms' ) ) {
+			$loyalsec_terms = \LoyalSecurityWafKernel\Waf\QueryCardinality::filter_terms( $req, $loyalsec_rest_prefix );
+			if ( $loyalsec_terms > 0 ) {
+				if ( method_exists( $store, 'record_filter_terms' ) ) {
+					$store->record_filter_terms( $loyalsec_terms );
+				}
+				$loyalsec_cap = max( 4, min( 500, (int) ( $config['filter_cap']['max'] ?? 24 ) ) );
+				// A signed-in user (their pass, signed with this site's key) is not capped, as in Standard Mode.
+				$loyalsec_pass_user = ( ! empty( $config['campaign']['key'] ) && method_exists( '\LoyalSecurityWafKernel\Waf\Campaign', 'pass_user' ) )
+					? \LoyalSecurityWafKernel\Waf\Campaign::pass_user( $req, (string) $config['campaign']['key'], time() )
+					: 0;
+				if ( ! empty( $config['filter_cap']['enabled'] ) && $loyalsec_terms > $loyalsec_cap && $loyalsec_pass_user < 1 ) {
+					$loyalsec_fc_ctx = array(
+						'terms' => $loyalsec_terms,
+						'max'   => $loyalsec_cap,
+						'path'  => method_exists( '\LoyalSecurityWafKernel\Waf\FilterCapPage', 'back_path' ) ? \LoyalSecurityWafKernel\Waf\FilterCapPage::back_path( (string) $req->path ) : '/',
+					);
+					if ( ! empty( $config['detection_only'] ) ) {
+						( new \LoyalSecurityWafKernel\Waf\Logger( $storage ) )->record( 'waf.filter_cap', $req, $loyalsec_fc_ctx + array( 'audit_only' => true ) );
+					} else {
+						loyalsec_waf_block( $req, $storage, 'waf.filter_cap', $loyalsec_fc_ctx, 403 );
+						return;
+					}
+				}
+
+				// 2d) Campaign watch and rules (KAN-206): filtered page views counted per page and per
+				// client fingerprint; a live rule gives the unproven visitors of one page (and one
+				// fingerprint) ONE shared budget across all addresses. Signed-in users carry a pass
+				// naming them and get a budget per user instead. Shadow rules only count. A crawler
+				// verified at step 1c is left out (its own rate tier applies).
+				$loyalsec_cc = (array) ( $config['campaign'] ?? array() );
+				if ( ( ! empty( $loyalsec_cc['watch'] ) || ! empty( $loyalsec_cc['rules'] ) ) && null === $loyalsec_bot_rate && ! $loyalsec_bot_verified
+					&& method_exists( '\LoyalSecurityWafKernel\Waf\CampaignRules', 'evaluate' ) && method_exists( $store, 'record_campaign' ) ) {
+					$loyalsec_cv = \LoyalSecurityWafKernel\Waf\CampaignRules::evaluate( $store, $req, $loyalsec_cc, 0, ! $ip_unresolved );
+					if ( 'limit' === $loyalsec_cv['action'] ) {
+						$loyalsec_cv_ctx = array(
+							'rule'        => (string) ( $loyalsec_cv['rule']['id'] ?? '' ),
+							'family'      => (string) $loyalsec_cv['family'],
+							'fingerprint' => (string) $loyalsec_cv['fingerprint'],
+							'retry_after' => 60,
+						);
+						if ( ! empty( $config['detection_only'] ) ) {
+							( new \LoyalSecurityWafKernel\Waf\Logger( $storage ) )->record( 'waf.campaign_limit', $req, $loyalsec_cv_ctx + array( 'audit_only' => true ) );
+						} else {
+							loyalsec_waf_block( $req, $storage, 'waf.campaign_limit', $loyalsec_cv_ctx, 429 );
+							return;
+						}
 					}
 				}
 			}
@@ -792,7 +999,8 @@ if ( ! function_exists( 'loyalsec_waf_block' ) ) {
 					}
 
 					$installed_plugins = isset( $config['installed_plugins'] ) && is_array( $config['installed_plugins'] ) ? $config['installed_plugins'] : array();
-					$vp_rule = ( new \LoyalSecurityWafKernel\Waf\VirtualPatch( $vp_rules, $installed_plugins ) )->evaluate( $req );
+					$loyalsec_vp = new \LoyalSecurityWafKernel\Waf\VirtualPatch( $vp_rules, $installed_plugins );
+					$vp_rule     = $loyalsec_vp->evaluate( $req );
 					if ( null !== $vp_rule ) {
 						if ( empty( $config['detection_only'] ) ) {
 							if ( $loyalsec_defer ) {
@@ -803,6 +1011,28 @@ if ( ! function_exists( 'loyalsec_waf_block' ) ) {
 							return;
 						}
 						( new \LoyalSecurityWafKernel\Waf\Logger( $storage ) )->record( 'waf.vpatch', $req, array( 'rule' => $vp_rule, 'audit_only' => true ) );
+					}
+					// Rate-limit rules: counted per address; over a rule's budget, 429 until the window
+					// frees up. Not for an unresolved address (all such requests would share one counter).
+					if ( ! $ip_unresolved && method_exists( $loyalsec_vp, 'match_rates' ) && method_exists( $store, 'hit_rule_rate' ) ) {
+						foreach ( $loyalsec_vp->match_rates( $req ) as $loyalsec_rr ) {
+							$loyalsec_rh = $store->hit_rule_rate( $loyalsec_rr['id'], (string) $req->ip, $loyalsec_rr['limit'], $loyalsec_rr['window'] );
+							if ( ! $loyalsec_rh['exceeded'] ) {
+								continue;
+							}
+							$loyalsec_rr_ctx = array(
+								'rule'        => $loyalsec_rr['id'],
+								'count'       => $loyalsec_rh['count'],
+								'limit'       => $loyalsec_rr['limit'],
+								'retry_after' => min( $loyalsec_rr['window'], 3600 ),
+							);
+							if ( ! empty( $config['detection_only'] ) ) {
+								( new \LoyalSecurityWafKernel\Waf\Logger( $storage ) )->record( 'waf.ratelimit', $req, $loyalsec_rr_ctx + array( 'audit_only' => true ) );
+								break;
+							}
+							loyalsec_waf_block( $req, $storage, 'waf.ratelimit', $loyalsec_rr_ctx, 429 );
+							return;
+						}
 					}
 				} catch ( \Throwable $e ) {
 					// Fail open — virtual patching is best-effort in the prepend.

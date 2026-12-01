@@ -5,7 +5,7 @@
  * and added here; unregistered routes fall back to a friendly placeholder so the app keeps
  * working throughout the phased build.
  */
-import { h, useState, useEffect } from '../el.js';
+import { h, useState, useEffect, useRef } from '../el.js';
 import { StoreProvider } from '../store.js';
 import { Sidebar, ROUTES } from './Sidebar.js';
 import { Toasts, EmptyState, Card } from './ui.js';
@@ -133,6 +133,10 @@ function currentRoute() {
 export function App() {
 	const [ route, setRoute ] = useState( currentRoute() );
 	const [ score, setScore ] = useState( null );
+	// Phone layout (KAN-127): under 782 px the sidebar is a drawer that this opens. The CSS ignores it on wider screens.
+	const [ navOpen, setNavOpen ] = useState( false );
+	const navToggle = useRef( null );
+	const navWasOpen = useRef( false );
 
 	// First-load GDPR consent for anonymous bypass telemetry. Only admins are asked, and only
 	// when consent has not yet been recorded against the current policy version.
@@ -145,6 +149,66 @@ export function App() {
 		window.addEventListener( 'hashchange', onHash );
 		return () => window.removeEventListener( 'hashchange', onHash );
 	}, [] );
+
+	// The drawer closes when another screen is chosen, on Escape, on any tap on a menu link (also the screen you are
+	// already on, which changes no route), on the WordPress admin bar's own menu button (its menu opens beneath the
+	// drawer), and when the window grows past the phone width. While it is open the page behind does not scroll.
+	useEffect( () => {
+		setNavOpen( false );
+	}, [ route ] );
+	useEffect( () => {
+		if ( ! navOpen ) {
+			return undefined;
+		}
+		const onKey = ( e ) => {
+			if ( 'Escape' === e.key ) {
+				setNavOpen( false );
+			}
+		};
+		const onClick = ( e ) => {
+			const t = e.target;
+			if ( t && t.closest && ( t.closest( '#ts-sidebar a' ) || t.closest( '#wp-admin-bar-menu-toggle' ) ) ) {
+				setNavOpen( false );
+			}
+		};
+		const wide = window.matchMedia ? window.matchMedia( '(min-width: 783px)' ) : null;
+		const onWide = ( e ) => {
+			if ( e.matches ) {
+				setNavOpen( false );
+			}
+		};
+		window.addEventListener( 'keydown', onKey );
+		document.addEventListener( 'click', onClick );
+		if ( wide && wide.addEventListener ) {
+			wide.addEventListener( 'change', onWide );
+		}
+		const overflow = document.body.style.overflow;
+		document.body.style.overflow = 'hidden';
+		return () => {
+			window.removeEventListener( 'keydown', onKey );
+			document.removeEventListener( 'click', onClick );
+			if ( wide && wide.removeEventListener ) {
+				wide.removeEventListener( 'change', onWide );
+			}
+			document.body.style.overflow = overflow;
+		};
+	}, [ navOpen ] );
+	// Keyboard focus: into the drawer when it opens (the active screen's link), back to the button when it closes
+	// (a focused link would otherwise vanish with the drawer and focus would fall to the page).
+	useEffect( () => {
+		if ( navOpen ) {
+			const first = document.querySelector( '#ts-sidebar .ts-nav__item.is-active' ) || document.querySelector( '#ts-sidebar .ts-nav__item' );
+			if ( first && first.focus ) {
+				first.focus();
+			}
+		} else if ( navWasOpen.current && navToggle.current ) {
+			const a = document.activeElement;
+			if ( ! a || a === document.body || ( a.closest && a.closest( '#ts-sidebar' ) ) ) {
+				navToggle.current.focus();
+			}
+		}
+		navWasOpen.current = navOpen;
+	}, [ navOpen ] );
 
 	// Refresh the Pro-plugin status now and then (it only changes the wording of Pro teasers).
 	useEffect( () => {
@@ -168,14 +232,23 @@ export function App() {
 		null,
 		h(
 			'div',
-			{ className: 'ts-app' },
+			{ className: 'ts-app' + ( navOpen ? ' is-nav-open' : '' ) },
 			h( Sidebar, { active: route, score } ),
+			navOpen && h( 'button', { type: 'button', className: 'ts-nav-backdrop', tabIndex: -1, 'aria-label': __( 'Close menu', 'loyal-security' ), onClick: () => setNavOpen( false ) } ),
 			h(
 				'main',
 				{ className: 'ts-main' },
 				h(
 					'header',
 					{ className: 'ts-topbar' },
+					h( 'button', {
+						type: 'button',
+						className: 'ts-nav-toggle',
+						ref: navToggle,
+						'aria-expanded': navOpen ? 'true' : 'false',
+						'aria-controls': 'ts-sidebar',
+						onClick: () => setNavOpen( ! navOpen ),
+					}, h( 'span', { 'aria-hidden': 'true' }, '☰' ), ' ', __( 'Menu', 'loyal-security' ) ),
 					h( 'h1', null, meta ? meta.label : ( ( window.LoyalSecurity && window.LoyalSecurity.brand_name ) || __( 'Loyal Security', 'loyal-security' ) ) )
 				),
 				h(

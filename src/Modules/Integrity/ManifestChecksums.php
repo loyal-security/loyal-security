@@ -236,6 +236,7 @@ class ManifestChecksums {
 				continue;
 			}
 			$actual = hash_file( 'sha256', $path );
+			IntegrityJob::tick(); // Keeps a long job's lock fresh (KAN-119).
 			if ( false === $actual ) {
 				continue;
 			}

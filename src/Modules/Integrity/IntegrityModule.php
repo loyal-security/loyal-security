@@ -973,6 +973,29 @@ class IntegrityModule extends AbstractModule {
 	 * ----------------------------------------------------------------------------------- */
 
 	/**
+	 * The integrity job that is running now, as the dashboard reads it, or null (KAN-119). With WP-Cron off nothing
+	 * continues a job in the background, so the panel asks for it when it opens and carries it on from there.
+	 *
+	 * @return array<string,mixed>|null The job snapshot plus its `job_id`.
+	 */
+	public function active_job(): ?array {
+		$id = IntegrityJob::current_id();
+		if ( '' === $id || ! IntegrityJob::is_active( $id ) ) {
+			return null;
+		}
+		$job = $this->job_snapshot( $id );
+		if ( in_array( (string) ( $job['status'] ?? '' ), array( 'done', 'error' ), true ) ) {
+			return null;
+		}
+		$job['job_id'] = $id;
+		if ( empty( $job['kind'] ) ) {
+			$state       = IntegrityJob::read( $id );
+			$job['kind'] = null !== $state ? (string) $state['kind'] : 'run';
+		}
+		return $job;
+	}
+
+	/**
 	 * A job as the dashboard reads it (the job store's copy, or one rebuilt from the state file
 	 * when that has expired).
 	 *
@@ -1362,6 +1385,18 @@ class IntegrityModule extends AbstractModule {
 		$estimate            = 0.0;
 
 		try {
+			if ( $persist ) {
+				// A step that hashes a large plugin or core can run past the lock's life: the checks call tick() after
+				// each file and this keeps the lock fresh from inside the step (KAN-119). The result is not latched
+				// here: one failed refresh (a database hiccup) must not discard a good slice, and a real takeover is
+				// found by the heartbeat at the end of the step, as before. At least a second apart, whatever the filter says.
+				IntegrityJob::set_tick(
+					function (): void {
+						$this->heartbeat();
+					},
+					max( 1.0, (float) apply_filters( 'loyalsec_integrity_tick_seconds', (float) IntegrityJob::TICK_SECONDS ) )
+				);
+			}
 			while ( $state['cursor'] < count( $state['units'] ) ) {
 				if ( null !== $deadline && $ran > 0 && ( $deadline - $this->now() ) <= $estimate ) {
 					break; // Another step of this size would overrun the budget.
@@ -1409,6 +1444,7 @@ class IntegrityModule extends AbstractModule {
 				}
 			}
 		} finally {
+			IntegrityJob::set_tick( null );
 			$this->unit_deadline = null;
 			$this->persisting    = false;
 		}

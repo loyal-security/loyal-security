@@ -470,8 +470,6 @@ export function confirmAction( message, opts = {} ) {
 			if ( confirmRoot ) {
 				confirmRoot.unmount();
 				confirmRoot = null;
-			} else if ( window.wp && window.wp.element && window.wp.element.unmountComponentAtNode ) {
-				window.wp.element.unmountComponentAtNode( confirmHost );
 			}
 			if ( confirmHost && confirmHost.parentNode ) confirmHost.parentNode.removeChild( confirmHost );
 			confirmHost = null;

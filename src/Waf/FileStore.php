@@ -28,6 +28,12 @@ class FileStore {
 	/** @var array|null Sorted index of the ranges ({@see Ip::build_range_index()}), when the file has one. */
 	private ?array $ban_index = null;
 
+	/** @var array<string, int>|null Cached throttle map (ip => expiry epoch), read with the ban file. */
+	private ?array $throttled = null;
+
+	/** Throttles that were NOT earned at high impact (ip => expiry): see {@see add_throttle()}. */
+	private ?array $throttled_soft = null;
+
 	/**
 	 * @param string $dir Storage directory (created if missing).
 	 */
@@ -52,7 +58,9 @@ class FileStore {
 		$this->bans       = array();
 		$this->ban_ranges = array();
 		$this->ban_index  = null;
-		$file             = $this->dir . '/bans.json';
+		$this->throttled      = array();
+		$this->throttled_soft = array();
+		$file                 = $this->dir . '/bans.json';
 		if ( ! is_file( $file ) ) {
 			return;
 		}
@@ -65,6 +73,12 @@ class FileStore {
 		}
 		if ( isset( $data['ranges'] ) && is_array( $data['ranges'] ) ) {
 			$this->ban_ranges = $data['ranges'];
+		}
+		if ( isset( $data['thr'] ) && is_array( $data['thr'] ) ) {
+			$this->throttled = $data['thr'];
+		}
+		if ( isset( $data['thl'] ) && is_array( $data['thl'] ) ) {
+			$this->throttled_soft = $data['thl'];
 		}
 		if ( isset( $data['index']['v4'], $data['index']['v6'] ) && is_array( $data['index']['v4'] ) && is_array( $data['index']['v6'] ) ) {
 			$this->ban_index = $data['index'];
@@ -116,11 +130,204 @@ class FileStore {
 		$this->bans       = $ips;
 		$this->ban_ranges = $ranges;
 		$this->ban_index  = Ip::build_range_index( $ranges );
-		return false !== file_put_contents( // phpcs:ignore WordPress.WP.AlternativeFunctions
-			$this->dir . '/bans.json',
-			json_encode( array( 'ips' => $ips, 'ranges' => $ranges, 'index' => $this->ban_index ) ),
-			LOCK_EX
-		);
+		// The throttle list shares this file (one read per request covers both) and is not part of the authoritative ban
+		// list, so a re-sync from the database must carry it over, minus what has ended. Read and written under ONE lock, so
+		// a throttle added meanwhile is not lost.
+		$file = $this->dir . '/bans.json';
+		// phpcs:ignore WordPress.WP.AlternativeFunctions, WordPress.PHP.NoSilencedErrors -- shared WAF kernel class; WP_Filesystem is unavailable in the pre-WordPress prepend.
+		$fh = @fopen( $file, 'c+' );
+		if ( ! $fh ) {
+			return false;
+		}
+		@flock( $fh, LOCK_EX ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
+		$thr = array();
+		$thl = array();
+		$old = json_decode( (string) stream_get_contents( $fh ), true );
+		if ( is_array( $old ) && isset( $old['thr'] ) && is_array( $old['thr'] ) ) {
+			$now = time();
+			foreach ( $old['thr'] as $ip => $exp ) {
+				if ( (int) $exp > $now ) {
+					$thr[ (string) $ip ] = (int) $exp;
+					if ( isset( $old['thl'][ $ip ] ) && (int) $old['thl'][ $ip ] > $now ) {
+						$thl[ (string) $ip ] = (int) $old['thl'][ $ip ];
+					}
+				}
+			}
+		}
+		$out = array( 'ips' => $ips, 'ranges' => $ranges, 'index' => $this->ban_index );
+		if ( $thr ) {
+			$out['thr'] = $thr;
+		}
+		if ( $thl ) {
+			$out['thl'] = $thl;
+		}
+		$this->throttled      = $thr;
+		$this->throttled_soft = $thl;
+		ftruncate( $fh, 0 );
+		rewind( $fh );
+		// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite, WordPress.WP.AlternativeFunctions.json_encode_json_encode -- shared WAF kernel class; WP_Filesystem and wp_json_encode() are unavailable in the pre-WordPress prepend.
+		$ok = false !== fwrite( $fh, (string) json_encode( $out ) );
+		@flock( $fh, LOCK_UN ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
+		// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose -- shared WAF kernel class; WP_Filesystem is unavailable in the pre-WordPress prepend.
+		fclose( $fh );
+		return $ok;
+	}
+
+	/**
+	 * Is the address throttled right now? A throttle is the answer to a burst from an address that real customers are
+	 * probably behind: instead of a ban it gets a much tighter request rate for a while (see {@see Impact}). Read from the
+	 * same file, and in the same read, as the ban check, so it costs nothing extra on a request.
+	 *
+	 * @param string $ip Client address.
+	 */
+	public function is_throttled( string $ip ): bool {
+		$this->load_bans();
+		$ip = Ip::canonical( $ip );
+		return isset( $this->throttled[ $ip ] ) && (int) $this->throttled[ $ip ] > ( $this->clock ?? time() );
+	}
+
+	/**
+	 * Whether the address is throttled but was NOT put there for high impact (a visitor who answered the browser check, or
+	 * an API call from a medium-impact address): such an address is not treated as one real customers are behind, so a bot
+	 * sharing it is not spared by it. A throttle written by an older kernel has no such mark, so it counts as high.
+	 *
+	 * @param string $ip Client address.
+	 */
+	public function is_soft_throttle( string $ip ): bool {
+		$this->load_bans();
+		$ip = Ip::canonical( $ip );
+		return $this->is_throttled( $ip ) && isset( $this->throttled_soft[ $ip ] ) && (int) $this->throttled_soft[ $ip ] > ( $this->clock ?? time() );
+	}
+
+	/**
+	 * Throttle an address for a while, merged into `bans.json` under the same lock as a ban. A later end wins; an
+	 * address that is already banned is left alone (a ban is stronger). At most a few thousand entries are kept: when the
+	 * list is full the ones ending soonest go first.
+	 *
+	 * A SOFT throttle (`$soft`) is the tight rate without the claim that real customers are behind the address: it never
+	 * downgrades a throttle earned at high impact, and a later high-impact throttle upgrades it.
+	 *
+	 * @param string $ip   Address.
+	 * @param int    $ttl  Seconds (<= 0 is a no-op).
+	 * @param bool   $soft Not earned at high impact.
+	 * @return bool True when the throttle is in place.
+	 */
+	public function add_throttle( string $ip, int $ttl, bool $soft = false ): bool {
+		$ip = Ip::canonical( $ip );
+		if ( '' === $ip || $ttl <= 0 ) {
+			return false;
+		}
+		$now  = $this->clock ?? time();
+		$exp  = $now + $ttl;
+		$file = $this->dir . '/bans.json';
+		// phpcs:ignore WordPress.WP.AlternativeFunctions, WordPress.PHP.NoSilencedErrors -- shared WAF kernel class; WP_Filesystem is unavailable in the pre-WordPress prepend.
+		$fh = @fopen( $file, 'c+' );
+		if ( ! $fh ) {
+			return false;
+		}
+		@flock( $fh, LOCK_EX ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
+		$data = json_decode( (string) stream_get_contents( $fh ), true );
+		$data = is_array( $data ) ? $data : array();
+		$thr  = isset( $data['thr'] ) && is_array( $data['thr'] ) ? $data['thr'] : array();
+		$thl  = isset( $data['thl'] ) && is_array( $data['thl'] ) ? $data['thl'] : array();
+		foreach ( $thr as $k => $e ) {
+			if ( (int) $e <= $now ) {
+				unset( $thr[ $k ] );
+			}
+		}
+		foreach ( $thl as $k => $e ) {
+			if ( ! isset( $thr[ $k ] ) || (int) $e <= $now ) {
+				unset( $thl[ $k ] );
+			}
+		}
+		$ok = true;
+		// A throttle is renewed only when less than half of it is left: while a flood lasts the same address trips the
+		// burst limit every few seconds, and rewriting the ban file each time would cost more than the flood it answers
+		// (and every reader of that file would meet it half-written).
+		$was_high = isset( $thr[ $ip ] ) && ! isset( $thl[ $ip ] );
+		// Already throttled for high impact: a soft throttle leaves that exactly as it is.
+		$need = ! ( $soft && $was_high ) && ( ! isset( $thr[ $ip ] ) || (int) $thr[ $ip ] < $now + intdiv( $ttl, 2 ) || ( ! $soft && isset( $thl[ $ip ] ) ) );
+		if ( $need ) {
+			$thr[ $ip ] = max( $exp, isset( $thr[ $ip ] ) ? (int) $thr[ $ip ] : 0 );
+			if ( $soft ) {
+				$thl[ $ip ] = $thr[ $ip ];
+			} else {
+				unset( $thl[ $ip ] );
+			}
+			if ( count( $thr ) > self::THROTTLE_MAX ) {
+				asort( $thr );
+				$thr = array_slice( $thr, -self::THROTTLE_MAX, null, true );
+				$thl = array_intersect_key( $thl, $thr );
+			}
+			$data['thr'] = $thr;
+			if ( $thl ) {
+				$data['thl'] = $thl;
+			} else {
+				unset( $data['thl'] );
+			}
+			$data['ips']    = isset( $data['ips'] ) && is_array( $data['ips'] ) ? $data['ips'] : array();
+			$data['ranges'] = isset( $data['ranges'] ) && is_array( $data['ranges'] ) ? $data['ranges'] : array();
+			if ( ! isset( $data['index'] ) ) {
+				$data['index'] = Ip::build_range_index( $data['ranges'] );
+			}
+			ftruncate( $fh, 0 );
+			rewind( $fh );
+			// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite, WordPress.WP.AlternativeFunctions.json_encode_json_encode -- shared WAF kernel class; WP_Filesystem and wp_json_encode() are unavailable in the pre-WordPress prepend.
+			$ok = false !== fwrite( $fh, (string) json_encode( $data ) );
+		}
+		@flock( $fh, LOCK_UN ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
+		// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose -- shared WAF kernel class; WP_Filesystem is unavailable in the pre-WordPress prepend.
+		fclose( $fh );
+		$this->bans           = null;
+		$this->ban_index      = null;
+		$this->throttled      = null;
+		$this->throttled_soft = null;
+		return $ok;
+	}
+
+	/** Most addresses throttled at once. */
+	public const THROTTLE_MAX = 2000;
+
+	/**
+	 * Lift a throttle (the owner turned down the ban that came with it).
+	 *
+	 * @param string $ip Address.
+	 * @return bool True when the address is not throttled afterwards.
+	 */
+	public function remove_throttle( string $ip ): bool {
+		$ip   = Ip::canonical( $ip );
+		$file = $this->dir . '/bans.json';
+		if ( '' === $ip || ! is_file( $file ) ) {
+			return true;
+		}
+		// phpcs:ignore WordPress.WP.AlternativeFunctions, WordPress.PHP.NoSilencedErrors -- shared WAF kernel class; WP_Filesystem is unavailable in the pre-WordPress prepend.
+		$fh = @fopen( $file, 'c+' );
+		if ( ! $fh ) {
+			return false;
+		}
+		@flock( $fh, LOCK_EX ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
+		$data = json_decode( (string) stream_get_contents( $fh ), true );
+		if ( is_array( $data ) && isset( $data['thr'][ $ip ] ) ) {
+			unset( $data['thr'][ $ip ], $data['thl'][ $ip ] );
+			if ( ! $data['thr'] ) {
+				unset( $data['thr'] );
+			}
+			if ( isset( $data['thl'] ) && ! $data['thl'] ) {
+				unset( $data['thl'] );
+			}
+			ftruncate( $fh, 0 );
+			rewind( $fh );
+			// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite, WordPress.WP.AlternativeFunctions.json_encode_json_encode -- shared WAF kernel class; WP_Filesystem and wp_json_encode() are unavailable in the pre-WordPress prepend.
+			fwrite( $fh, (string) json_encode( $data ) );
+		}
+		@flock( $fh, LOCK_UN ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
+		// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose -- shared WAF kernel class; WP_Filesystem is unavailable in the pre-WordPress prepend.
+		fclose( $fh );
+		$this->bans           = null;
+		$this->ban_index      = null;
+		$this->throttled      = null;
+		$this->throttled_soft = null;
+		return true;
 	}
 
 	/**
@@ -186,6 +393,137 @@ class FileStore {
 		return $ok;
 	}
 
+	/* ----------------------------- Impact sets ----------------------------- */
+
+	/** Most addresses one impact set keeps. */
+	public const IMPACT_MAX = 5000;
+
+	/** Most different users kept per address in the seen-users set. */
+	public const IMPACT_USERS_PER_ADDRESS = 8;
+
+	/**
+	 * Remember a fact about an address for a while, under a keyed hash of it (never the address): that an order was placed
+	 * from it (`cust`) or that a signed-in user was seen from it (`seen`, with the user). Written by the WordPress side at
+	 * most when a pass is renewed or a checkout completes, never on an ordinary request. A locked read-modify-write of one
+	 * small file; when the set is full the entries ending soonest go first.
+	 *
+	 * @param string $kind `cust` or `seen`.
+	 * @param string $ip   Client address.
+	 * @param string $key  Site key the address is hashed with.
+	 * @param int    $ttl  Seconds to remember it.
+	 * @param int    $user User id for `seen` (0 for `cust`).
+	 * @return bool
+	 */
+	public function impact_note( string $kind, string $ip, string $key, int $ttl, int $user = 0 ): bool {
+		if ( '' === $key || '' === Ip::canonical( $ip ) ) {
+			return false;
+		}
+		return $this->impact_note_id( $kind, Impact::address_key( $ip, $key ), $ttl, $user > 0 ? substr( hash_hmac( 'sha256', 'u' . $user, $key ), 0, 8 ) : '' );
+	}
+
+	/**
+	 * The same as {@see impact_note()} for an address that is ALREADY a keyed hash (see {@see Impact::address_key()}): a
+	 * WooCommerce order carries only that hash from checkout to payment, never the address.
+	 *
+	 * @param string $kind `cust` or `seen`.
+	 * @param string $id   The keyed hash of the address (12 hex characters).
+	 * @param int    $ttl  Seconds to remember it.
+	 * @param string $uid  The keyed hash of the user (8 hex characters) for `seen`, else ''.
+	 * @return bool
+	 */
+	public function impact_note_id( string $kind, string $id, int $ttl, string $uid = '' ): bool {
+		if ( ! in_array( $kind, array( 'cust', 'seen' ), true ) || $ttl <= 0 || 1 !== preg_match( '/^[a-f0-9]{12}$/', $id ) || ( '' !== $uid && 1 !== preg_match( '/^[a-f0-9]{8}$/', $uid ) ) ) {
+			return false;
+		}
+		$dir = $this->dir . '/impact';
+		if ( ! is_dir( $dir ) ) {
+			// phpcs:ignore WordPress.PHP.NoSilencedErrors, WordPress.WP.AlternativeFunctions.file_system_operations_mkdir -- shared WAF kernel class; WP_Filesystem is unavailable in the pre-WordPress prepend.
+			@mkdir( $dir, 0750, true );
+		}
+		$now = $this->clock ?? time();
+		$exp = $now + $ttl;
+		// phpcs:ignore WordPress.WP.AlternativeFunctions, WordPress.PHP.NoSilencedErrors -- shared WAF kernel class; WP_Filesystem is unavailable in the pre-WordPress prepend.
+		$fh = @fopen( $dir . '/' . $kind . '.json', 'c+' );
+		if ( ! $fh ) {
+			return false;
+		}
+		@flock( $fh, LOCK_EX ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
+		$data = json_decode( (string) stream_get_contents( $fh ), true );
+		$data = is_array( $data ) ? $data : array();
+		foreach ( $data as $k => $e ) {
+			if ( ! is_array( $e ) || (int) ( $e[0] ?? 0 ) <= $now ) {
+				unset( $data[ $k ] );
+			}
+		}
+		$e    = isset( $data[ $id ] ) && is_array( $data[ $id ] ) ? $data[ $id ] : array( 0, array() );
+		$e[0] = max( (int) $e[0], $exp );
+		if ( '' !== $uid ) {
+			$users = array();
+			foreach ( (array) $e[1] as $u => $until ) {
+				if ( (int) $until > $now ) {
+					$users[ (string) $u ] = (int) $until;
+				}
+			}
+			$users[ $uid ] = $exp;
+			arsort( $users );
+			$e[1] = array_slice( $users, 0, self::IMPACT_USERS_PER_ADDRESS, true );
+		}
+		$data[ $id ] = $e;
+		if ( count( $data ) > self::IMPACT_MAX ) {
+			uasort( $data, static fn( $a, $b ) => (int) $a[0] <=> (int) $b[0] );
+			$data = array_slice( $data, -self::IMPACT_MAX, null, true );
+		}
+		ftruncate( $fh, 0 );
+		rewind( $fh );
+		// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite, WordPress.WP.AlternativeFunctions.json_encode_json_encode -- shared WAF kernel class; WP_Filesystem and wp_json_encode() are unavailable in the pre-WordPress prepend.
+		$ok = false !== fwrite( $fh, (string) json_encode( $data ) );
+		@flock( $fh, LOCK_UN ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
+		// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose -- shared WAF kernel class; WP_Filesystem is unavailable in the pre-WordPress prepend.
+		fclose( $fh );
+		return $ok;
+	}
+
+	/**
+	 * What an impact set holds for an address: whether it is there, and how many different users it names. One small file
+	 * read, only ever made when a limit has just tripped.
+	 *
+	 * @param string $kind `cust` or `seen`.
+	 * @param string $ip   Client address.
+	 * @param string $key  Site key the address is hashed with ('' gives nothing).
+	 * @return array{has:bool, users:int}
+	 */
+	public function impact_lookup( string $kind, string $ip, string $key ): array {
+		$none = array( 'has' => false, 'users' => 0 );
+		if ( ! in_array( $kind, array( 'cust', 'seen' ), true ) || '' === $key ) {
+			return $none;
+		}
+		$file = $this->dir . '/impact/' . $kind . '.json';
+		if ( ! is_file( $file ) ) {
+			return $none;
+		}
+		$raw = (string) file_get_contents( $file ); // phpcs:ignore WordPress.WP.AlternativeFunctions
+		$id  = Impact::address_key( $ip, $key );
+		// Most addresses that trip a limit are not in the set (an attacker's is not): a plain text search settles that without
+		// decoding a file that can hold thousands of entries, which is what a flood from many addresses would otherwise pay for
+		// on every first trip. The key of an entry is the quoted hash, and a hash appears nowhere else in the file.
+		if ( false === strpos( $raw, '"' . $id . '"' ) ) {
+			return $none;
+		}
+		$data = json_decode( $raw, true );
+		$e    = is_array( $data ) ? ( $data[ $id ] ?? null ) : null;
+		$now  = $this->clock ?? time();
+		if ( ! is_array( $e ) || (int) ( $e[0] ?? 0 ) <= $now ) {
+			return $none;
+		}
+		$users = 0;
+		foreach ( (array) ( $e[1] ?? array() ) as $until ) {
+			if ( (int) $until > $now ) {
+				++$users;
+			}
+		}
+		return array( 'has' => true, 'users' => $users );
+	}
+
 	/* ------------------------------ Rate limit ----------------------------- */
 
 	/*
@@ -243,6 +581,25 @@ class FileStore {
 	public function hit_rate( string $ip, int $limit, int $window ): array {
 		// One counter per address whatever its spelling (a namespaced key is left as it is).
 		$count = $this->count_window( Ip::canonical( $ip ), $window );
+		if ( null === $count ) {
+			return array( 'exceeded' => false, 'count' => 0 );
+		}
+		return array( 'exceeded' => $count > $limit, 'count' => $count );
+	}
+
+	/**
+	 * Counter of one rate-limit rule for one address (virtual-patch rules with a `rate`). Same
+	 * sliding-window counting as {@see hit_rate()}, on a key of its own per rule, so a rule's budget
+	 * never mixes with the site-wide rate limit or with another rule.
+	 *
+	 * @param string $rule_id Rule id.
+	 * @param string $ip      Client IP.
+	 * @param int    $limit   Max requests within the window.
+	 * @param int    $window  Window length in seconds.
+	 * @return array{exceeded:bool,count:int}
+	 */
+	public function hit_rule_rate( string $rule_id, string $ip, int $limit, int $window ): array {
+		$count = $this->count_window( 'vpr|' . substr( $rule_id, 0, 64 ) . '|' . Ip::canonical( $ip ), $window );
 		if ( null === $count ) {
 			return array( 'exceeded' => false, 'count' => 0 );
 		}
@@ -471,6 +828,313 @@ class FileStore {
 			return array( 'exceeded' => false, 'count' => 0 );
 		}
 		return array( 'exceeded' => $count > $max, 'count' => $count, 'retry' => $retry );
+	}
+
+	/* --------------------------- Filter-term usage -------------------------- */
+
+	/** Shard files for the filter-term histogram, so busy shop pages do not queue on one lock. */
+	public const FT_SHARDS = 8;
+
+	/** Days of filter-term history kept. */
+	public const FT_DAYS = 15;
+
+	/** Largest filter-term count kept as its own bucket; anything above lands in FT_TOP + 1. */
+	public const FT_TOP = 64;
+
+	/**
+	 * Count one filtered page view in the per-day histogram of how many filter terms page views ask
+	 * for (KAN-206). The firewall settings show it so the owner can see what visitors really use
+	 * before choosing a filter cap. One small locked write in one of FT_SHARDS files; never throws.
+	 *
+	 * Kept under `stats/`, not `rate/`: {@see gc_rate()} deletes unknown files in `rate/` that have
+	 * been quiet for an hour, and this history must outlive a quiet night.
+	 *
+	 * @param int $terms Filter terms the page view asked for (0 = not a filtered page view).
+	 */
+	public function record_filter_terms( int $terms ): void {
+		if ( $terms <= 0 ) {
+			return;
+		}
+		$dir = $this->dir . '/stats';
+		if ( ! is_dir( $dir ) ) {
+			// phpcs:ignore WordPress.PHP.NoSilencedErrors, WordPress.WP.AlternativeFunctions.file_system_operations_mkdir -- this WAF kernel class is shared with the pre-WordPress prepend bootstrapper; WP_Filesystem is unavailable there.
+			@mkdir( $dir, 0750, true );
+		}
+		$fh = @fopen( $dir . '/ft' . mt_rand( 0, self::FT_SHARDS - 1 ) . '.json', 'c+' ); // phpcs:ignore WordPress.WP.AlternativeFunctions, WordPress.PHP.NoSilencedErrors, WordPress.WP.AlternativeFunctions.rand_mt_rand
+		if ( ! $fh ) {
+			return;
+		}
+		@flock( $fh, LOCK_EX ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
+		$data = json_decode( (string) stream_get_contents( $fh ), true );
+		$data = is_array( $data ) ? $data : array();
+		$day  = gmdate( 'Ymd', $this->clock ?? time() );
+		$key  = (string) min( $terms, self::FT_TOP + 1 );
+		if ( ! isset( $data[ $day ] ) || ! is_array( $data[ $day ] ) ) {
+			$data[ $day ] = array();
+			// Day keys are numeric strings, which PHP stores as integers: keep them (preserve_keys),
+			// array_shift() would renumber them from 0.
+			ksort( $data );
+			$data = array_slice( $data, -self::FT_DAYS, null, true );
+		}
+		$data[ $day ][ $key ] = (int) ( $data[ $day ][ $key ] ?? 0 ) + 1;
+		ftruncate( $fh, 0 );
+		rewind( $fh );
+		// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite, WordPress.WP.AlternativeFunctions.json_encode_json_encode -- this WAF kernel class is shared with the pre-WordPress prepend bootstrapper; WP_Filesystem and wp_json_encode() are unavailable there.
+		fwrite( $fh, (string) json_encode( $data ) );
+		@flock( $fh, LOCK_UN ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
+		// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose -- this WAF kernel class is shared with the pre-WordPress prepend bootstrapper; WP_Filesystem is unavailable there.
+		fclose( $fh );
+	}
+
+	/**
+	 * The filter-term histogram of the last $days days (today included): terms => page views, where
+	 * the key FT_TOP + 1 means "more than FT_TOP".
+	 *
+	 * @param int $days Days to include.
+	 * @return array<int, int>
+	 */
+	public function filter_terms_histogram( int $days = 14 ): array {
+		$now    = $this->clock ?? time();
+		$cutoff = gmdate( 'Ymd', $now - ( max( 1, $days ) - 1 ) * 86400 );
+		$out    = array();
+		foreach ( (array) glob( $this->dir . '/stats/ft*.json' ) as $file ) {
+			$data = json_decode( (string) @file_get_contents( (string) $file ), true ); // phpcs:ignore WordPress.WP.AlternativeFunctions, WordPress.PHP.NoSilencedErrors
+			foreach ( is_array( $data ) ? $data : array() as $day => $buckets ) {
+				if ( strcmp( (string) $day, $cutoff ) < 0 || ! is_array( $buckets ) ) {
+					continue;
+				}
+				foreach ( $buckets as $terms => $count ) {
+					$t = (int) $terms;
+					if ( $t >= 1 ) {
+						$out[ $t ] = ( $out[ $t ] ?? 0 ) + max( 0, (int) $count );
+					}
+				}
+			}
+		}
+		ksort( $out );
+		return $out;
+	}
+
+	/* ---------------------------- Campaign watch ---------------------------- */
+
+	/** Shard files per minute of the campaign view. */
+	public const CM_SHARDS = 8;
+
+	/** Minutes of campaign view kept. */
+	public const CM_MINUTES = 60;
+
+	/** Page families per shard-minute (the rest share '*'). */
+	public const CM_FAMILIES = 24;
+
+	/** Fingerprints per family per shard-minute (the rest share '*'). */
+	public const CM_FPS = 12;
+
+	/** Address hashes kept per family / per fingerprint per shard-minute (a lower bound of distinct addresses). */
+	public const CM_IPS_FAMILY = 32;
+	public const CM_IPS_FP     = 8;
+
+	/**
+	 * Count one filtered page view in the campaign view (KAN-206): per minute, per page family,
+	 * per client fingerprint, with a bounded sample of address hashes and, when a rule matched,
+	 * what it did. One small locked write to one of CM_SHARDS files for the current minute; files
+	 * older than CM_MINUTES are removed when a new minute file is started. Never throws.
+	 *
+	 * Bounded against an attacker: families, fingerprints and address samples are capped per file,
+	 * overflow shares one '*' entry, and a file only ever holds one minute. Families and fingerprints
+	 * the site already knows (in the baseline or under a rule: $reserved_*) always get their own
+	 * entry, so a flood of junk pages cannot push a real one into '*'; that list is bounded by the
+	 * firewall config ({@see \LoyalSecurity\Modules\Firewall\CampaignWatch::known()}).
+	 *
+	 * @param string $family       Page family.
+	 * @param string $fingerprint  Client fingerprint.
+	 * @param bool   $consistent   Whether the headers fit the User-Agent.
+	 * @param string $ip           Client address ('' when unresolved: not sampled).
+	 * @param int    $user         Signed-in user (0 = unproven); distinct users are sampled.
+	 * @param string $rule         Matching rule id ('' = none).
+	 * @param string $action       'none' | 'shadow' | 'limit'.
+	 * @param bool   $reserved_fam The family always gets its own entry.
+	 * @param bool   $reserved_fp  The fingerprint always gets its own entry.
+	 */
+	public function record_campaign( string $family, string $fingerprint, bool $consistent, string $ip, int $user, string $rule = '', string $action = 'none', bool $reserved_fam = false, bool $reserved_fp = false ): void {
+		$proven = $user > 0;
+		$dir = $this->dir . '/stats';
+		if ( ! is_dir( $dir ) ) {
+			// phpcs:ignore WordPress.PHP.NoSilencedErrors, WordPress.WP.AlternativeFunctions.file_system_operations_mkdir -- this WAF kernel class is shared with the pre-WordPress prepend bootstrapper; WP_Filesystem is unavailable there.
+			@mkdir( $dir, 0750, true );
+		}
+		$minute = intdiv( $this->clock ?? time(), 60 );
+		$file   = $dir . '/cm-' . $minute . '-' . mt_rand( 0, self::CM_SHARDS - 1 ) . '.json'; // phpcs:ignore WordPress.WP.AlternativeFunctions.rand_mt_rand
+		$fresh  = ! is_file( $file );
+		$fh     = @fopen( $file, 'c+' ); // phpcs:ignore WordPress.WP.AlternativeFunctions, WordPress.PHP.NoSilencedErrors
+		if ( ! $fh ) {
+			return;
+		}
+		@flock( $fh, LOCK_EX ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
+		$data = json_decode( (string) stream_get_contents( $fh ), true );
+		$data = is_array( $data ) ? $data : array();
+		$fams = isset( $data['f'] ) && is_array( $data['f'] ) ? $data['f'] : array();
+		if ( ! $reserved_fam && ! isset( $fams[ $family ] ) && count( $fams ) >= self::CM_FAMILIES ) {
+			$family = '*';
+		}
+		$f        = isset( $fams[ $family ] ) && is_array( $fams[ $family ] ) ? $fams[ $family ] : array( 'h' => 0, 'u' => 0, 'x' => 0, 'i' => array(), 'p' => array() );
+		$f['h']   = (int) $f['h'] + 1;
+		$f['u']   = (int) $f['u'] + ( $proven ? 0 : 1 );
+		$f['x']   = (int) ( $f['x'] ?? 0 ) + ( $consistent ? 0 : 1 );
+		$ip_hash  = '' === $ip ? '' : substr( sha1( Ip::canonical( $ip ) ), 0, 8 );
+		if ( '' !== $ip_hash && ! in_array( $ip_hash, (array) $f['i'], true ) && count( (array) $f['i'] ) < self::CM_IPS_FAMILY ) {
+			$f['i'][] = $ip_hash;
+		}
+		$fps = isset( $f['p'] ) && is_array( $f['p'] ) ? $f['p'] : array();
+		if ( ! $reserved_fp && ! isset( $fps[ $fingerprint ] ) && count( $fps ) >= self::CM_FPS ) {
+			$fingerprint = '*';
+		}
+		$user_hash = $proven ? substr( sha1( 'u' . $user ), 0, 8 ) : '';
+		$p    = isset( $fps[ $fingerprint ] ) && is_array( $fps[ $fingerprint ] ) ? $fps[ $fingerprint ] : array( 'h' => 0, 'u' => 0, 'x' => 0, 'i' => array() );
+		if ( '' !== $user_hash ) {
+			$p['s'] = isset( $p['s'] ) && is_array( $p['s'] ) ? $p['s'] : array();
+			if ( ! in_array( $user_hash, $p['s'], true ) && count( $p['s'] ) < self::CM_IPS_FP ) {
+				$p['s'][] = $user_hash;
+			}
+		}
+		$p['h'] = (int) $p['h'] + 1;
+		$p['u'] = (int) $p['u'] + ( $proven ? 0 : 1 );
+		$p['x'] = (int) $p['x'] + ( $consistent ? 0 : 1 );
+		if ( '' !== $ip_hash && ! in_array( $ip_hash, (array) $p['i'], true ) && count( (array) $p['i'] ) < self::CM_IPS_FP ) {
+			$p['i'][] = $ip_hash;
+		}
+		$fps[ $fingerprint ] = $p;
+		$f['p']              = $fps;
+		$fams[ $family ]     = $f;
+		$data['f']           = $fams;
+		if ( '' !== $rule ) {
+			$rules          = isset( $data['r'] ) && is_array( $data['r'] ) ? $data['r'] : array();
+			$r              = isset( $rules[ $rule ] ) && is_array( $rules[ $rule ] ) ? $rules[ $rule ] : array( 'm' => 0, 'p' => 0, 'w' => 0, 'l' => 0 );
+			$r['m']         = (int) $r['m'] + 1;
+			$r['p']         = (int) $r['p'] + ( $proven ? 1 : 0 );
+			if ( '' !== $user_hash ) {
+				$r['s'] = isset( $r['s'] ) && is_array( $r['s'] ) ? $r['s'] : array();
+				if ( ! in_array( $user_hash, $r['s'], true ) && count( $r['s'] ) < self::CM_IPS_FP ) {
+					$r['s'][] = $user_hash;
+				}
+			}
+			$r['w']         = (int) $r['w'] + ( 'shadow' === $action ? 1 : 0 );
+			$r['l']         = (int) $r['l'] + ( 'limit' === $action ? 1 : 0 );
+			$rules[ $rule ] = $r;
+			if ( count( $rules ) <= 64 ) {
+				$data['r'] = $rules;
+			}
+		}
+		ftruncate( $fh, 0 );
+		rewind( $fh );
+		// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite, WordPress.WP.AlternativeFunctions.json_encode_json_encode -- this WAF kernel class is shared with the pre-WordPress prepend bootstrapper; WP_Filesystem and wp_json_encode() are unavailable there.
+		fwrite( $fh, (string) json_encode( $data ) );
+		@flock( $fh, LOCK_UN ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
+		// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose -- this WAF kernel class is shared with the pre-WordPress prepend bootstrapper; WP_Filesystem is unavailable there.
+		fclose( $fh );
+		if ( $fresh ) {
+			$this->gc_campaign( $minute );
+		}
+	}
+
+	/**
+	 * Remove campaign files older than CM_MINUTES (and anything unparseable by name).
+	 *
+	 * @param int $minute Current minute number.
+	 */
+	private function gc_campaign( int $minute ): void {
+		foreach ( (array) glob( $this->dir . '/stats/cm-*.json' ) as $file ) {
+			if ( ! preg_match( '/cm-(\d+)-\d+\.json$/', (string) $file, $m ) || (int) $m[1] < $minute - self::CM_MINUTES ) {
+				@unlink( (string) $file ); // phpcs:ignore WordPress.PHP.NoSilencedErrors, WordPress.WP.AlternativeFunctions.unlink_unlink
+			}
+		}
+	}
+
+	/**
+	 * The campaign view of the last $minutes minutes (the current one included), merged:
+	 * array{ families: array<string, array{h:int,u:int,x:int,ips:int,fps:array<string,array{h:int,u:int,x:int,ips:int}>}>,
+	 * rules: array<string, array{m:int,p:int,w:int,l:int}>, minutes:int }.
+	 * `ips` is a lower bound of distinct addresses (the samples are capped).
+	 *
+	 * @param int $minutes Minutes to merge.
+	 * @return array<string,mixed>
+	 */
+	public function campaign_window( int $minutes = 15 ): array {
+		$now      = intdiv( $this->clock ?? time(), 60 );
+		$from     = $now - max( 1, $minutes ) + 1;
+		$families = array();
+		$ipsets   = array();
+		$usersets = array();
+		$rules    = array();
+		foreach ( (array) glob( $this->dir . '/stats/cm-*.json' ) as $file ) {
+			if ( ! preg_match( '/cm-(\d+)-\d+\.json$/', (string) $file, $m ) || (int) $m[1] < $from || (int) $m[1] > $now ) {
+				continue;
+			}
+			$data = json_decode( (string) @file_get_contents( (string) $file ), true ); // phpcs:ignore WordPress.WP.AlternativeFunctions, WordPress.PHP.NoSilencedErrors
+			if ( ! is_array( $data ) ) {
+				continue;
+			}
+			foreach ( (array) ( $data['f'] ?? array() ) as $fam => $f ) {
+				if ( ! is_array( $f ) ) {
+					continue;
+				}
+				$fam = (string) $fam;
+				$cur = $families[ $fam ] ?? array( 'h' => 0, 'u' => 0, 'x' => 0, 'fps' => array() );
+				foreach ( array( 'h', 'u', 'x' ) as $k ) {
+					$cur[ $k ] += (int) ( $f[ $k ] ?? 0 );
+				}
+				foreach ( (array) ( $f['i'] ?? array() ) as $hash ) {
+					$ipsets[ $fam ][ (string) $hash ] = true;
+				}
+				foreach ( (array) ( $f['p'] ?? array() ) as $fp => $p ) {
+					if ( ! is_array( $p ) ) {
+						continue;
+					}
+					$fp  = (string) $fp;
+					$fpc = $cur['fps'][ $fp ] ?? array( 'h' => 0, 'u' => 0, 'x' => 0 );
+					foreach ( array( 'h', 'u', 'x' ) as $k ) {
+						$fpc[ $k ] += (int) ( $p[ $k ] ?? 0 );
+					}
+					foreach ( (array) ( $p['i'] ?? array() ) as $hash ) {
+						$ipsets[ $fam . "\0" . $fp ][ (string) $hash ] = true;
+					}
+					foreach ( (array) ( $p['s'] ?? array() ) as $hash ) {
+						$usersets[ $fam . "\0" . $fp ][ (string) $hash ] = true;
+					}
+					$cur['fps'][ $fp ] = $fpc;
+				}
+				$families[ $fam ] = $cur;
+			}
+			foreach ( (array) ( $data['r'] ?? array() ) as $id => $r ) {
+				$cur = $rules[ (string) $id ] ?? array( 'm' => 0, 'p' => 0, 'w' => 0, 'l' => 0 );
+				foreach ( array( 'm', 'p', 'w', 'l' ) as $k ) {
+					$cur[ $k ] += (int) ( is_array( $r ) ? ( $r[ $k ] ?? 0 ) : 0 );
+				}
+				foreach ( (array) ( is_array( $r ) ? ( $r['s'] ?? array() ) : array() ) as $hash ) {
+					$usersets[ "\1" . (string) $id ][ (string) $hash ] = true;
+				}
+				$rules[ (string) $id ] = $cur;
+			}
+		}
+		foreach ( $families as $fam => &$f ) {
+			$f['ips'] = count( $ipsets[ $fam ] ?? array() );
+			foreach ( $f['fps'] as $fp => &$p ) {
+				$p['ips']   = count( $ipsets[ $fam . "\0" . $fp ] ?? array() );
+				$p['users'] = count( $usersets[ $fam . "\0" . $fp ] ?? array() );
+			}
+			unset( $p );
+			uasort( $f['fps'], static fn( $a, $b ) => $b['h'] <=> $a['h'] );
+		}
+		unset( $f );
+		uasort( $families, static fn( $a, $b ) => $b['h'] <=> $a['h'] );
+		foreach ( $rules as $id => &$r ) {
+			$r['users'] = count( $usersets[ "\1" . (string) $id ] ?? array() );
+		}
+		unset( $r );
+		return array(
+			'families' => $families,
+			'rules'    => $rules,
+			'minutes'  => $minutes,
+		);
 	}
 
 	/**

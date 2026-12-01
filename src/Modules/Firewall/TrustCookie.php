@@ -25,6 +25,9 @@ class TrustCookie {
 	/** Longest a token stays valid. */
 	private const LIFETIME = 2 * DAY_IN_SECONDS;
 
+	/** Longest a proven-visitor pass stays valid (renewed while the user is active). */
+	private const PASS_LIFETIME = 12 * HOUR_IN_SECONDS;
+
 	private Settings $settings;
 
 	public function __construct( Settings $settings ) {
@@ -63,6 +66,9 @@ class TrustCookie {
 		if ( $user_id > 0 && $this->enabled() && $this->trusted( $user_id ) ) {
 			$this->send( $user_id, min( (int) $expiration, time() + self::LIFETIME ) );
 		}
+		if ( $user_id > 0 ) {
+			$this->send_pass( $user_id, min( (int) $expiration, time() + self::PASS_LIFETIME ) );
+		}
 	}
 
 	/**
@@ -75,6 +81,7 @@ class TrustCookie {
 		}
 		$have    = isset( $_COOKIE[ TrustToken::COOKIE ] ) ? sanitize_text_field( wp_unslash( (string) $_COOKIE[ TrustToken::COOKIE ] ) ) : '';
 		$user_id = get_current_user_id();
+		$this->refresh_pass( $user_id );
 		if ( $user_id > 0 && $this->enabled() && $this->trusted( $user_id ) ) {
 			$now = time();
 			$uid = '' === $have ? 0 : TrustToken::verify( $have, self::key(), $now + DAY_IN_SECONDS );
@@ -83,8 +90,9 @@ class TrustCookie {
 			}
 			return;
 		}
-		if ( '' !== $have ) {
-			$this->clear();
+		if ( '' !== $have && ! headers_sent() ) {
+			// Only the trusted-user cookie: a signed-in user who lost the role keeps the pass.
+			setcookie( TrustToken::COOKIE, '', array( 'expires' => time() - YEAR_IN_SECONDS ) + $this->cookie_options() );
 		}
 	}
 
@@ -96,6 +104,51 @@ class TrustCookie {
 			return;
 		}
 		setcookie( TrustToken::COOKIE, '', array( 'expires' => time() - YEAR_IN_SECONDS ) + $this->cookie_options() );
+		setcookie( \LoyalSecurity\Waf\Campaign::PASS_COOKIE, '', array( 'expires' => time() - YEAR_IN_SECONDS ) + $this->cookie_options() );
+	}
+
+	/**
+	 * Proven-visitor pass (KAN-206): every signed-in user carries one naming them, so campaign rules
+	 * (which limit a shared budget for unproven visitors) give them a budget of their own instead, in
+	 * Optimized Mode too where the firewall cannot ask WordPress who is signed in. The budget is per
+	 * USER, so passes minted from one account and handed to a botnet are still one budget. Short-lived
+	 * (PASS_LIFETIME), renewed while the user is active, removed at sign-out. It grants nothing else:
+	 * every other firewall check still applies.
+	 *
+	 * @param int $user_id Current user (0 = signed out).
+	 */
+	private function refresh_pass( int $user_id ): void {
+		$have = isset( $_COOKIE[ \LoyalSecurity\Waf\Campaign::PASS_COOKIE ] ) ? sanitize_text_field( wp_unslash( (string) $_COOKIE[ \LoyalSecurity\Waf\Campaign::PASS_COOKIE ] ) ) : '';
+		if ( $user_id > 0 ) {
+			// Renew when missing, for someone else, or within the last third of its life.
+			if ( \LoyalSecurity\Waf\Campaign::pass_token_user( $have, self::key(), time() + intdiv( self::PASS_LIFETIME, 3 ) ) !== $user_id ) {
+				$this->send_pass( $user_id, time() + self::PASS_LIFETIME );
+			}
+			return;
+		}
+		if ( '' !== $have ) {
+			setcookie( \LoyalSecurity\Waf\Campaign::PASS_COOKIE, '', array( 'expires' => time() - YEAR_IN_SECONDS ) + $this->cookie_options() );
+		}
+	}
+
+	/**
+	 * Set the proven-visitor pass.
+	 *
+	 * @param int $user_id User it names.
+	 * @param int $expires Unix time it ends.
+	 */
+	private function send_pass( int $user_id, int $expires ): void {
+		if ( headers_sent() || $user_id < 1 ) {
+			return;
+		}
+		setcookie( \LoyalSecurity\Waf\Campaign::PASS_COOKIE, \LoyalSecurity\Waf\Campaign::make_pass( $user_id, $expires, self::key() ), array( 'expires' => $expires ) + $this->cookie_options() );
+		/**
+		 * Fires when a signed-in user is given or renewed their proven-visitor pass (at most every few hours per user). Used to
+		 * remember that a signed-in user was seen from this address.
+		 *
+		 * @param int $user_id The user.
+		 */
+		do_action( 'loyalsec_pass_issued', $user_id );
 	}
 
 	private function send( int $user_id, int $expires ): void {

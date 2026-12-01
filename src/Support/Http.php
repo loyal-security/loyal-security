@@ -50,7 +50,7 @@ final class Http {
 	 */
 	public static function local_sslverify(): bool {
 		/** This filter is documented in wp-includes/class-wp-http-streams.php */
-		return (bool) apply_filters( 'https_local_ssl_verify', false );
+		return (bool) apply_filters( 'https_local_ssl_verify', false ); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- core's own filter, followed exactly as core's loopback requests do.
 	}
 
 	/**

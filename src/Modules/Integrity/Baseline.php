@@ -91,6 +91,7 @@ class Baseline {
 		$hashes = '';
 		foreach ( $walker->walk( $root ) as $path ) {
 			$hash = hash_file( 'sha256', $path, true );
+			IntegrityJob::tick(); // Keeps a long job's lock fresh (KAN-119).
 			if ( false === $hash ) {
 				continue;
 			}
@@ -155,6 +156,7 @@ class Baseline {
 			$rel             = $this->relative( $path, $root );
 			$current[ $rel ] = true;
 			$hash            = hash_file( 'sha256', $path );
+			IntegrityJob::tick(); // Keeps a long job's lock fresh (KAN-119).
 			if ( ! isset( $baseline[ $rel ] ) ) {
 				$added[] = $rel;
 			} elseif ( $baseline[ $rel ] !== $hash ) {
@@ -197,6 +199,7 @@ class Baseline {
 				continue;
 			}
 			$hash = hash_file( 'sha256', $path, true );
+			IntegrityJob::tick(); // Keeps a long job's lock fresh (KAN-119).
 			if ( false === $hash ) {
 				continue;
 			}
@@ -239,6 +242,7 @@ class Baseline {
 			$current[ $rel ] = true;
 			$path            = $base . '/' . $rel;
 			$hash            = is_file( $path ) ? hash_file( 'sha256', $path ) : false;
+			IntegrityJob::tick(); // Keeps a long job's lock fresh (KAN-119).
 			if ( ! isset( $baseline[ $rel ] ) ) {
 				$added[] = $rel;
 			} elseif ( $baseline[ $rel ] !== $hash ) {

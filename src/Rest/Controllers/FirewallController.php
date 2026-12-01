@@ -19,6 +19,7 @@ use LoyalSecurity\Modules\Firewall\CustomBotRules;
 use LoyalSecurity\Modules\Firewall\CustomVirtualPatches;
 use LoyalSecurity\Modules\Firewall\DdosCapacity;
 use LoyalSecurity\Modules\Firewall\FirewallModule;
+use LoyalSecurity\Modules\Firewall\FirewallLimits;
 use LoyalSecurity\Modules\Firewall\WebServerBan;
 use LoyalSecurity\Waf\BotSignatures;
 use LoyalSecurity\Modules\Audit\Logger;
@@ -36,6 +37,45 @@ class FirewallController extends AbstractController {
 
 	public function register_routes(): void {
 		$ns = $this->namespace();
+
+		// Filter campaigns (KAN-206): the busiest filtered pages with their client fingerprints, and
+		// the campaign rules (add, change mode or renew, remove).
+		register_rest_route(
+			$ns,
+			'/firewall/campaigns',
+			array(
+				'methods'             => 'GET',
+				'callback'            => array( $this, 'campaigns' ),
+				'permission_callback' => array( $this, 'permission_check' ),
+			)
+		);
+		register_rest_route(
+			$ns,
+			'/firewall/campaign-rules',
+			array(
+				'methods'             => 'POST',
+				'callback'            => array( $this, 'add_campaign_rule' ),
+				'permission_callback' => array( $this, 'permission_check' ),
+			)
+		);
+		register_rest_route(
+			$ns,
+			'/firewall/campaign-rules/update',
+			array(
+				'methods'             => 'POST',
+				'callback'            => array( $this, 'update_campaign_rule' ),
+				'permission_callback' => array( $this, 'permission_check' ),
+			)
+		);
+		register_rest_route(
+			$ns,
+			'/firewall/campaign-rules/delete',
+			array(
+				'methods'             => 'POST',
+				'callback'            => array( $this, 'delete_campaign_rule' ),
+				'permission_callback' => array( $this, 'permission_check' ),
+			)
+		);
 
 		register_rest_route(
 			$ns,
@@ -278,9 +318,9 @@ class FirewallController extends AbstractController {
 	public function ddos_advice( WP_REST_Request $request ) { // phpcs:ignore Generic.CodeAnalysis.UnusedFunctionParameter
 		$capacity  = new DdosCapacity();
 		$s         = $this->settings();
-		$burst     = (int) $s->get( 'firewall', 'ddos_burst', 60 );
-		$window    = (int) $s->get( 'firewall', 'ddos_window', 10 );
-		$ban       = (int) $s->get( 'firewall', 'ddos_ban', 900 );
+		$burst     = FirewallLimits::get( $s, 'ddos_burst' );
+		$window    = FirewallLimits::get( $s, 'ddos_window' );
+		$ban       = FirewallLimits::get( $s, 'ddos_ban' );
 
 		return $this->ok(
 			array(
@@ -310,9 +350,9 @@ class FirewallController extends AbstractController {
 			'firewall',
 			array(
 				'ddos_enabled'               => true,
-				'ddos_burst'                 => (int) $rec['burst'],
-				'ddos_window'                => (int) $rec['window'],
-				'ddos_ban'                   => (int) $rec['ban'],
+				'ddos_burst'                 => FirewallLimits::clamp( 'ddos_burst', $rec['burst'] ),
+				'ddos_window'                => FirewallLimits::clamp( 'ddos_window', $rec['window'] ),
+				'ddos_ban'                   => FirewallLimits::clamp( 'ddos_ban', $rec['ban'] ),
 				'ddos_escalation_enabled'    => (bool) $rec['escalation_enabled'],
 				'ddos_escalation_multiplier' => (int) $rec['escalation_multiplier'],
 				'ddos_escalation_cap'        => (int) $rec['escalation_cap'],
@@ -464,6 +504,40 @@ class FirewallController extends AbstractController {
 			}
 		}
 
+		// What visitors really ask for in filters (KAN-206), for the filter-cap setting. Guarded:
+		// the stats must never fail over a missing or unreadable history.
+		$filter_usage = null;
+		try {
+			$filter_usage = \LoyalSecurity\Modules\Firewall\FilterUsage::summary(
+				new \LoyalSecurity\Waf\FileStore( BanStore::storage_dir() ),
+				\LoyalSecurity\Modules\Firewall\FirewallModule::filter_cap_limit( (int) $this->settings()->get( 'firewall', 'filter_cap_max', 24 ) )
+			);
+		} catch ( \Throwable $e ) {
+			$filter_usage = null;
+		}
+
+		// How often the browser check was asked, and how often it would have been (shadow mode), in the last 7 days
+		// (KAN-218). Guarded: the stats never fail over this.
+		$challenge = array( 'asked' => 0, 'would' => 0 );
+		try {
+			$row = $wpdb->get_row( // phpcs:ignore PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+				$wpdb->prepare(
+					"SELECT SUM(context LIKE %s) AS asked, SUM(context LIKE %s) AS would FROM %i WHERE event_type = %s AND created_at > %s",
+					'%"response":"challenge"%',
+					'%"would":"challenge"%',
+					$events,
+					'waf.ddos',
+					$since
+				),
+				ARRAY_A
+			);
+			if ( is_array( $row ) ) {
+				$challenge = array( 'asked' => (int) $row['asked'], 'would' => (int) $row['would'] );
+			}
+		} catch ( \Throwable $e ) {
+			unset( $e );
+		}
+
 		return $this->ok(
 			array(
 				// On a multisite subsite this is the main site's mode: one firewall copy serves the network.
@@ -475,6 +549,8 @@ class FirewallController extends AbstractController {
 				'by_type'    => is_array( $by_type ) ? $by_type : array(),
 				'top_ips'    => is_array( $top_ips ) ? $top_ips : array(),
 				'patch_gap'  => $patch_gap,
+				'filter_usage' => $filter_usage,
+				'challenge'    => $challenge,
 			)
 		);
 	}
@@ -522,6 +598,87 @@ class FirewallController extends AbstractController {
 			return $this->ok( array( 'items' => ( new CustomVirtualPatches() )->all() ) );
 		}
 		return $this->ok( array( 'items' => $firewall->list_virtual_patches() ) );
+	}
+
+	/**
+	 * Filter campaigns (KAN-206): the busiest filtered pages of the last 15 minutes with their client
+	 * fingerprints, and every campaign rule with what it matched.
+	 *
+	 * @param WP_REST_Request $request Request.
+	 * @return \WP_REST_Response|\WP_Error
+	 */
+	public function campaigns( WP_REST_Request $request ) {
+		unset( $request );
+		$dir = BanStore::storage_dir();
+		if ( '' === $dir ) {
+			return $this->ok( array( 'minutes' => 15, 'families' => array(), 'rules' => array(), 'learning' => true, 'watch' => false ) );
+		}
+		$data          = \LoyalSecurity\Modules\Firewall\CampaignWatch::summary( new \LoyalSecurity\Waf\FileStore( $dir ), ( new \LoyalSecurity\Modules\Firewall\CampaignRuleStore() )->all() );
+		$data['watch'] = (bool) $this->settings()->get( 'firewall', 'campaign_watch_enabled', true );
+		return $this->ok( $data );
+	}
+
+	/**
+	 * Add a campaign rule (KAN-206). New rules start in shadow mode unless 'enforce' is asked for.
+	 *
+	 * @param WP_REST_Request $request Request: family, fp, budget, hours, mode, note.
+	 * @return \WP_REST_Response|\WP_Error
+	 */
+	public function add_campaign_rule( WP_REST_Request $request ) {
+		$in = array(
+			'family' => (string) $request->get_param( 'family' ),
+			'fp'     => (string) $request->get_param( 'fp' ),
+			'budget' => (int) ( $request->get_param( 'budget' ) ?? 60 ),
+			'hours'  => (int) ( $request->get_param( 'hours' ) ?? 6 ),
+			'mode'   => (string) ( $request->get_param( 'mode' ) ?? 'shadow' ),
+			'note'   => (string) $request->get_param( 'note' ),
+			'source' => 'owner',
+		);
+		list( $rule, $error ) = \LoyalSecurity\Modules\Firewall\CampaignRuleStore::validate( $in );
+		if ( null === $rule ) {
+			return $this->fail( 'loyalsec_bad_request', $error, 422 );
+		}
+		$id = ( new \LoyalSecurity\Modules\Firewall\CampaignRuleStore() )->add( $in );
+		if ( '' === $id ) {
+			return $this->fail( 'loyalsec_full', __( 'There are already 20 live campaign rules. Remove one first.', 'loyal-security' ), 409 );
+		}
+		$this->logger()->log( EventCatalog::SETTING_CHANGED, array( 'module' => 'firewall', 'keys' => array( 'campaign_rules' ), 'rule' => $id, 'mode' => $rule['mode'] ) );
+		return $this->ok( array( 'id' => $id ) );
+	}
+
+	/**
+	 * Change a campaign rule's mode and/or renew it.
+	 *
+	 * @param WP_REST_Request $request Request: id, mode, hours.
+	 * @return \WP_REST_Response|\WP_Error
+	 */
+	public function update_campaign_rule( WP_REST_Request $request ) {
+		$id    = (string) $request->get_param( 'id' );
+		$mode  = (string) $request->get_param( 'mode' );
+		$hours = $request->get_param( 'hours' );
+		if ( '' === $id || ( '' !== $mode && ! in_array( $mode, \LoyalSecurity\Modules\Firewall\CampaignRuleStore::MODES, true ) ) ) {
+			return $this->fail( 'loyalsec_bad_request', __( 'Missing rule id or unknown mode.', 'loyal-security' ), 422 );
+		}
+		if ( ! ( new \LoyalSecurity\Modules\Firewall\CampaignRuleStore() )->update( $id, $mode, null === $hours ? null : (int) $hours ) ) {
+			return $this->fail( 'loyalsec_not_found', __( 'Campaign rule not found.', 'loyal-security' ), 404 );
+		}
+		$this->logger()->log( EventCatalog::SETTING_CHANGED, array( 'module' => 'firewall', 'keys' => array( 'campaign_rules' ), 'rule' => $id, 'mode' => $mode ) );
+		return $this->ok( array( 'id' => $id ) );
+	}
+
+	/**
+	 * Remove a campaign rule.
+	 *
+	 * @param WP_REST_Request $request Request: id.
+	 * @return \WP_REST_Response|\WP_Error
+	 */
+	public function delete_campaign_rule( WP_REST_Request $request ) {
+		$id = (string) $request->get_param( 'id' );
+		if ( '' === $id || ! ( new \LoyalSecurity\Modules\Firewall\CampaignRuleStore() )->delete( $id ) ) {
+			return $this->fail( 'loyalsec_not_found', __( 'Campaign rule not found.', 'loyal-security' ), 404 );
+		}
+		$this->logger()->log( EventCatalog::SETTING_CHANGED, array( 'module' => 'firewall', 'keys' => array( 'campaign_rules' ), 'rule' => $id, 'removed' => true ) );
+		return $this->ok( array( 'id' => $id ) );
 	}
 
 	/**

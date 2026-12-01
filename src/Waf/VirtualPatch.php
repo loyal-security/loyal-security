@@ -34,6 +34,18 @@ class VirtualPatch {
 	/** Above this many bytes a URI is only checked raw and fully decoded, to bound cost. */
 	const LONG_URI_BYTES = 16 * 1024;
 
+	/**
+	 * The `methods` value a rate-limit rule is stored with. A rate-limit rule keeps its real methods
+	 * in `rate.methods`; a firewall older than these rules reads every stored rule as a block rule,
+	 * and this value never equals a real request method, so such a firewall never matches the rule
+	 * (instead of blocking everything it covers).
+	 */
+	const RATE_METHOD = 'RATE-LIMIT';
+
+	/** Largest budget and window a rate-limit rule may carry. */
+	const RATE_MAX_LIMIT  = 100000;
+	const RATE_MAX_WINDOW = 86400;
+
 	/** @var array<int, array<string, mixed>> */
 	private array $rules;
 
@@ -70,11 +82,46 @@ class VirtualPatch {
 			if ( ! empty( $rule['require_auth'] ) ) {
 				continue;
 			}
+			// Rate-limit rules never block on a match; see match_rates().
+			if ( ! empty( $rule['rate'] ) ) {
+				continue;
+			}
 			if ( $this->matches( $rule, $req ) ) {
 				return (string) $rule['id'];
 			}
 		}
 		return null;
+	}
+
+	/**
+	 * Rate-limit rules (`rate` => {limit, window, methods}) whose scope and content match this
+	 * request. The caller counts the request against each rule, per address, and answers 429 once a
+	 * rule's budget for the window is spent. Pure matching, so it runs in the prepend too.
+	 *
+	 * @return array<int, array{id:string, limit:int, window:int}>
+	 */
+	public function match_rates( RequestContext $req ): array {
+		$out = array();
+		foreach ( $this->rules as $rule ) {
+			$rate = $rule['rate'] ?? null;
+			if ( ! is_array( $rate ) || ! empty( $rule['require_auth'] ) ) {
+				continue;
+			}
+			$limit  = (int) ( $rate['limit'] ?? 0 );
+			$window = (int) ( $rate['window'] ?? 0 );
+			if ( $limit < 1 || $window < 1 ) {
+				continue;
+			}
+			$rule['methods'] = array_values( array_map( 'strval', (array) ( $rate['methods'] ?? array() ) ) );
+			if ( $this->matches( $rule, $req ) ) {
+				$out[] = array(
+					'id'     => (string) ( $rule['id'] ?? '' ),
+					'limit'  => min( $limit, self::RATE_MAX_LIMIT ),
+					'window' => min( $window, self::RATE_MAX_WINDOW ),
+				);
+			}
+		}
+		return $out;
 	}
 
 	/**

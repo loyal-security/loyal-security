@@ -90,7 +90,7 @@ class RestApiGuard {
 		// challenge, leaving registration/management protected by the API and route checks.
 		// Use the same parsed route as core dispatch so pretty and ?rest_route URLs agree.
 		$route  = $GLOBALS['wp']->query_vars['rest_route'] ?? null;
-		$method = $_SERVER['REQUEST_METHOD'] ?? '';
+		$method = isset( $_SERVER['REQUEST_METHOD'] ) ? sanitize_text_field( wp_unslash( (string) $_SERVER['REQUEST_METHOD'] ) ) : '';
 		if ( defined( 'REST_REQUEST' ) && REST_REQUEST && is_string( $route )
 			&& '/' . LOYALSEC_REST_NAMESPACE . '/auth/passkey/login-options' === untrailingslashit( $route )
 			&& in_array( $method, array( 'GET', 'HEAD' ), true ) ) {

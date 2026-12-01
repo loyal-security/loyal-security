@@ -758,8 +758,9 @@ body.admin-color-midnight #loyalsec-app {
   /* Toasts. */
   .ts-toasts {
     position: fixed;
-    right: 24px;
+    inset-inline-end: 24px;
     bottom: 24px;
+    max-width: calc(100vw - 48px);
     display: flex;
     flex-direction: column;
     gap: 8px;
@@ -4612,5 +4613,130 @@ body.admin-color-midnight #loyalsec-app {
   }
   .ts-ddos__actions .ts-muted {
     margin-right: auto;
+  }
+}
+
+/* Phone layout (KAN-127). Under 782px, WordPress's own phone breakpoint, the 232px sidebar would leave the content a
+   sliver, so it becomes a drawer: the topbar's Menu button opens it, and choosing a screen, Escape or the backdrop
+   closes it. Wider than that nothing here applies (the button and the backdrop stay hidden). Option rows wrap and
+   their controls shrink to the screen, so no screen scrolls sideways. */
+#loyalsec-app {
+  .ts-nav-toggle,
+  .ts-nav-backdrop {
+    display: none;
+  }
+  @media (max-width: 782px) {
+    .ts-app {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .ts-main {
+      min-width: 0;
+    }
+    .ts-topbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 12px;
+      padding: 12px 16px;
+    }
+    .ts-topbar h1 {
+      flex: 1 1 0;
+      min-width: 0;
+      font-size: 18px;
+      overflow-wrap: anywhere;
+    }
+    /* WordPress moves admin notices to just after the first heading, which is in the topbar: on a full row of their own. */
+    .ts-topbar > :not(.ts-nav-toggle):not(h1) {
+      flex: 1 1 100%;
+      min-width: 0;
+      margin: 0;
+    }
+    .ts-nav-toggle {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      flex-shrink: 0;
+      min-height: 40px;
+      padding: 6px 12px;
+      border: 1px solid var(--ts-line);
+      border-radius: 8px;
+      background: var(--ts-surface);
+      color: var(--ts-ink);
+      font: inherit;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .ts-sidebar {
+      display: none;
+    }
+    .ts-app.is-nav-open .ts-sidebar {
+      display: flex;
+      position: fixed;
+      z-index: 9999;
+      top: var(--wp-admin--admin-bar--height, 46px);
+      bottom: 0;
+      inset-inline-start: 0;
+      width: min(300px, 86vw);
+      overflow-y: auto;
+      box-shadow: 0 0 40px rgba(16, 24, 40, 0.5);
+    }
+    .ts-app.is-nav-open .ts-nav-backdrop {
+      display: block;
+      position: fixed;
+      z-index: 9998;
+      inset: var(--wp-admin--admin-bar--height, 46px) 0 0 0;
+      border: 0;
+      padding: 0;
+      background: rgba(16, 24, 40, 0.5);
+      cursor: pointer;
+    }
+    .ts-content {
+      padding: 16px 12px;
+      min-width: 0;
+    }
+    .ts-row {
+      flex-wrap: wrap;
+      gap: 8px 16px;
+    }
+    .ts-row__label {
+      flex: 1 1 200px;
+      min-width: 0;
+    }
+    .ts-row__control {
+      max-width: 100%;
+    }
+    .ts-row__control input[type='text'],
+    .ts-row__control input[type='number'],
+    .ts-row__control input[type='password'],
+    .ts-row__control select,
+    .ts-row__control textarea {
+      min-width: 0;
+      max-width: 100%;
+      box-sizing: border-box;
+    }
+    .ts-row__control textarea {
+      width: 100%;
+    }
+    /* A select sizes to its longest option (min-width: max-content); on a phone it may be narrower and cut the text. */
+    .ts-select {
+      min-width: 0;
+      max-width: 100%;
+    }
+    .ts-modal {
+      padding: 12px;
+    }
+    /* Filter bars and list searches: their desktop minimum widths would push a narrow screen sideways. */
+    .ts-filters input[type='text'],
+    .ts-filters select,
+    .ts-listsearch {
+      flex: 1 1 140px; /* Wrap to the next line instead of squeezing to nothing. */
+      min-width: 0;
+      max-width: 100%;
+    }
+    .ts-toasts {
+      inset-inline: 12px;
+      bottom: 12px;
+      max-width: none;
+    }
   }
 }

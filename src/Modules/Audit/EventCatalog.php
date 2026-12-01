@@ -51,6 +51,8 @@ final class EventCatalog {
 	public const WAF_BOT_BLOCK    = 'waf.bot.block';
 	public const WAF_DDOS         = 'waf.ddos';
 	public const WAF_QUERY_CARDINALITY = 'waf.query_cardinality';
+	public const WAF_FILTER_CAP   = 'waf.filter_cap';
+	public const WAF_CAMPAIGN_LIMIT = 'waf.campaign_limit';
 	public const WAF_VIRTUAL_PATCH = 'waf.vpatch';
 	public const PATCH_GAP_PROTECTED = 'waf.patchgap.protected';
 
@@ -248,6 +250,8 @@ final class EventCatalog {
 			self::BREACHED_PASSWORD_DETECTED,
 			self::WAF_RATE_LIMIT,
 			self::WAF_QUERY_CARDINALITY,
+			self::WAF_FILTER_CAP,
+			self::WAF_CAMPAIGN_LIMIT,
 			self::WAF_GEO_BLOCK,
 			self::GEO_BLOCK_ADDED,
 			self::WAF_BOT_BLOCK,

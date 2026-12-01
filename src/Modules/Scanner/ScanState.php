@@ -229,19 +229,38 @@ class ScanState {
 
 	public function finish( string $scan_id, string $status = 'completed' ): void {
 		global $wpdb;
+		$data = array(
+			'status'      => $status,
+			'finished_at' => gmdate( 'Y-m-d H:i:s' ),
+			'updated_at'  => gmdate( 'Y-m-d H:i:s' ),
+		);
+		if ( 'completed' === $status ) {
+			// A finished scan keeps no position: the byte offset into its (by now deleted) file list would only
+			// mislead a later read. What the audit-row cap still needs, the number already logged, stays (KAN-118).
+			$cursor         = $this->get_cursor( $scan_id );
+			$data['cursor'] = (string) wp_json_encode( array( 'logged' => (int) ( $cursor['logged'] ?? 0 ) ) );
+		}
 		$wpdb->update( // phpcs:ignore WordPress.DB
 			$this->table(),
-			array(
-				'status'      => $status,
-				'finished_at' => gmdate( 'Y-m-d H:i:s' ),
-				'updated_at'  => gmdate( 'Y-m-d H:i:s' ),
-			),
+			$data,
 			array( 'scan_id' => $scan_id )
 		);
 
 		if ( 'completed' === $status ) {
 			$this->record_history( $scan_id );
 		}
+	}
+
+	/**
+	 * How many findings the scan really recorded: the rows carrying its id. The `findings` counter is kept by whoever
+	 * drives the scan and can fall behind when a stolen lock lets a second driver pick the scan up mid-way (each
+	 * driver adds only what it stored itself), so the total a finished scan reports is this count (KAN-118).
+	 */
+	public function count_findings( string $scan_id ): int {
+		global $wpdb;
+		return (int) $wpdb->get_var( // phpcs:ignore WordPress.DB, PluginCheck.Security.DirectDB.UnescapedDBParameter -- table name built from $wpdb->prefix, not user input.
+			$wpdb->prepare( 'SELECT COUNT(*) FROM %i WHERE scan_id = %s', $wpdb->prefix . 'loyalsec_scan_findings', $scan_id )
+		);
 	}
 
 	/**

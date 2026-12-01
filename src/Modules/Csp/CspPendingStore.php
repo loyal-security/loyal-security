@@ -21,8 +21,8 @@ class CspPendingStore {
 	/** Option key for the pending domain store. */
 	public const OPTION_KEY = 'loyalsec_csp_pending';
 
-	/** Hard cap on stored entries to prevent unbounded growth. */
-	private const MAX_ENTRIES = 500;
+	/** Default of the hard cap on stored entries (the owner's value is the `limit_pending_max` setting, see {@see CspLimits}). */
+	public const MAX_ENTRIES = 500;
 
 	/**
 	 * An already-known domain/directive pair refreshes its `last_seen`/`count` at most this often
@@ -55,8 +55,8 @@ class CspPendingStore {
 		$is_new = false;
 
 		if ( ! isset( $domains[ $domain ] ) ) {
-			if ( count( $domains ) >= self::MAX_ENTRIES ) {
-				return false; // cap reached
+			if ( count( $domains ) >= CspLimits::get( 'limit_pending_max' ) && ! self::make_room( $domains ) ) {
+				return false; // cap reached, and nothing in the list may be given up
 			}
 			$domains[ $domain ] = array(
 				'directives' => array( $directive ),
@@ -94,6 +94,54 @@ class CspPendingStore {
 
 		$this->save( $data );
 		return $is_new;
+	}
+
+	/**
+	 * Whether the store already holds an entry for a domain (any status), without writing anything.
+	 *
+	 * @param string $domain Hostname or synthetic key.
+	 */
+	public function knows( string $domain ): bool {
+		$data = $this->load();
+		return isset( $data['domains'][ $domain ] );
+	}
+
+	/**
+	 * Free one slot when the list is full, so that a NEW domain is never turned away because of the ones already held
+	 * (KAN-120): the endpoint is public, so invented domains can fill the list, and refusing newcomers would then hide
+	 * every real one. What is given up, in this order:
+	 *  1. the oldest APPROVED entry: the policy holds that domain already, and if it is ever reported again it is
+	 *     simply approved again (see CspController::process_report());
+	 *  2. the PENDING entry with the least evidence: the lowest count, then the one seen longest ago.
+	 * A DISMISSED entry is never given up: it is what keeps a domain the owner refused from coming back.
+	 *
+	 * @param array<string, array<string, mixed>> $domains Entries (modified).
+	 * @return bool Whether a slot was freed.
+	 */
+	private static function make_room( array &$domains ): bool {
+		$victim = null;
+		$rank   = null;
+		foreach ( $domains as $name => $entry ) {
+			$status = (string) ( $entry['status'] ?? 'pending' );
+			if ( 'dismissed' === $status ) {
+				continue;
+			}
+			// Approved first (tier 0), pending after (tier 1); within a tier the least evidence, then the oldest.
+			$candidate = array(
+				'approved' === $status ? 0 : 1,
+				'approved' === $status ? 0 : (int) ( $entry['count'] ?? 0 ),
+				(int) ( $entry['last_seen'] ?? 0 ),
+			);
+			if ( null === $rank || $candidate < $rank ) {
+				$rank   = $candidate;
+				$victim = $name;
+			}
+		}
+		if ( null === $victim ) {
+			return false;
+		}
+		unset( $domains[ $victim ] );
+		return true;
 	}
 
 	/**

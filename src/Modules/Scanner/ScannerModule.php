@@ -654,10 +654,29 @@ class ScannerModule extends AbstractModule {
 		$scanner = $this->make_scanner();
 		$max     = (int) $this->setting( 'max_file_size', 3145728 );
 
+		$this->announce_leftovers( $logged );
 		$new_findings = 0;
+		$failed       = 0;
 		foreach ( $paths as $path ) {
 			$findings = $scanner->scan_file( $path, $max );
-			$new_findings += $this->store_findings( $scan_id, $findings, $logged );
+			$new_findings += $this->store_findings( $scan_id, $findings, $logged, $failed );
+			if ( $failed > 0 ) {
+				break;
+			}
+		}
+		if ( $failed > 0 ) {
+			// A finding could not be saved (a database error): the result would be a clean-looking scan that missed it.
+			$this->end_unfinished( $state, $scan_id, $row, 'failed', 'save_failed', array( 'failed' => $failed ) );
+			return $this->progress_array(
+				array(
+					'scan_id'       => $scan_id,
+					'status'        => 'failed',
+					'total_files'   => $total,
+					'scanned_files' => $offset,
+					'findings'      => (int) $row['findings'] + $new_findings,
+					'cursor'        => (string) ( $row['cursor'] ?? '' ),
+				)
+			);
 		}
 
 		$scanned        = min( $total, $offset + count( $paths ) );
@@ -680,6 +699,11 @@ class ScannerModule extends AbstractModule {
 				$done        = false;
 			}
 		}
+		if ( $done ) {
+			// The total a finished scan reports is what it stored, not this driver's running sum, which misses what
+			// another driver stored before a stolen lock handed the scan over (KAN-118).
+			$total_findings = $state->count_findings( $scan_id );
+		}
 		$state->progress( $scan_id, $scanned, $total_findings, $next_cursor );
 
 		if ( $done ) {
@@ -687,6 +711,7 @@ class ScannerModule extends AbstractModule {
 			Filesystem::delete( $this->list_file( $scan_id ) );
 			$this->resolve_missing_file_findings();
 			$this->logger()->log( EventCatalog::SCAN_COMPLETED, array( 'scan_id' => $scan_id, 'findings' => $total_findings ) );
+			$next_cursor = array( 'logged' => $logged ); // What a finished scan keeps (see ScanState::finish()).
 		}
 
 		return $this->progress_array(
@@ -720,6 +745,7 @@ class ScannerModule extends AbstractModule {
 		$logged   = (int) ( $cursor['logged'] ?? 0 );
 		$raw      = (string) ( $row['cursor'] ?? '' );
 		$scanner  = $this->database_scanner();
+		$this->announce_leftovers( $logged );
 
 		/**
 		 * Filters how many seconds one scan call spends on the database phase before it hands back
@@ -744,7 +770,22 @@ class ScannerModule extends AbstractModule {
 
 		while ( null !== $source ) {
 			$step      = $scanner->scan_step( $source, $db, $deadline );
-			$findings += $this->store_findings( $scan_id, $step['findings'], $logged );
+			$failed    = 0;
+			$findings += $this->store_findings( $scan_id, $step['findings'], $logged, $failed );
+			if ( $failed > 0 ) {
+				// A finding could not be saved (a database error): do not finish as if the database were clean.
+				$this->end_unfinished( $state, $scan_id, $row, 'failed', 'save_failed', array( 'failed' => $failed ) );
+				return $this->progress_array(
+					array(
+						'scan_id'       => $scan_id,
+						'status'        => 'failed',
+						'total_files'   => $total,
+						'scanned_files' => $scanned,
+						'findings'      => $findings,
+						'cursor'        => $raw,
+					)
+				);
+			}
 			if ( $step['done'] ) {
 				$source = $scanner->next_source( $source );
 				$db     = array();
@@ -775,7 +816,8 @@ class ScannerModule extends AbstractModule {
 			}
 		}
 
-		// Every source is read: finish exactly once.
+		// Every source is read: finish exactly once. The total is what the scan stored (see ScanState::count_findings()).
+		$findings = $state->count_findings( $scan_id );
 		if ( ! $state->complete( $scan_id, $scanned, $findings, array( 'logged' => $logged ), $raw ) ) {
 			$current = $state->get( $scan_id );
 			return $current ? $this->progress_array( $current ) : array( 'status' => 'unknown' );
@@ -977,8 +1019,9 @@ class ScannerModule extends AbstractModule {
 	 *
 	 * @param Finding[] $findings Findings.
 	 * @param int       $logged   Audit rows already written for this scan; updated.
+	 * @param int       $failed   Findings that could not be stored (a database error), counted here; the caller ends the scan.
 	 */
-	private function store_findings( string $scan_id, array $findings, int &$logged = 0 ): int {
+	private function store_findings( string $scan_id, array $findings, int &$logged = 0, int &$failed = 0 ): int {
 		global $wpdb;
 		$table     = $this->findings_table();
 		$whitelist = $this->whitelist();
@@ -1031,37 +1074,150 @@ class ScannerModule extends AbstractModule {
 				continue;
 			}
 			$f->suggested_patch = $this->suggest_for( $f );
-			$wpdb->insert( $table, $f->to_row( $scan_id ) ); // phpcs:ignore WordPress.DB
-			$f->id = (int) $wpdb->insert_id;
-			if ( $f->severity >= EventCatalog::SEV_CRITICAL || $f->score >= 30 || $logged < $audit_cap ) {
-				$this->logger()->log(
-					EventCatalog::SCAN_FINDING,
-					array( 'path' => $f->path, 'rule' => $f->rule, 'score' => $f->score, 'line' => $f->line ),
-					$f->severity
-				);
-				++$logged;
+			// The intent is written BEFORE the row: a process killed between the INSERT and the announcement below
+			// leaves it behind, and the next scan announces the finding then (see announce_leftovers(), KAN-118).
+			$this->intent_add( $f );
+			$inserted = $wpdb->insert( $table, $f->to_row( $scan_id ) ); // phpcs:ignore WordPress.DB
+			$f->id    = (int) $wpdb->insert_id;
+			if ( false === $inserted || $f->id < 1 ) {
+				// Nothing was stored (a database error): there is nothing to announce, and the id the hooks would be
+				// given would be 0 or the previous finding's. The scan ends as failed (the caller), not as clean.
+				$this->intent_clear( $f );
+				++$failed;
+				\LoyalSecurity\Support\Debug::log( 'scan: a finding was not stored: ' . ( isset( $wpdb->last_error ) ? (string) $wpdb->last_error : '' ) );
+				continue;
 			}
-
-			/**
-			 * Fires once for each newly-recorded scan finding.
-			 *
-			 * @since 1.0.0
-			 *
-			 * @param Finding $f The persisted finding (its `id` is populated).
-			 */
-			do_action( 'loyalsec_scan_finding', $f );
-
-			/**
-			 * Fires alongside `loyalsec_scan_finding` for each newly recorded finding.
-			 *
-			 * @since 1.2.0
-			 *
-			 * @param Finding $f The persisted finding.
-			 */
-			do_action( 'loyalsec_cloud_reputation_scanner', $f );
+			$this->announce_finding( $f, $logged, $audit_cap );
+			$this->intent_clear( $f );
 			$n++;
 		}
 		return $n;
+	}
+
+	/** Option holding the findings whose row is about to be (or was just) written and that are not announced yet. */
+	private const UNANNOUNCED_OPTION = 'loyalsec_scan_unannounced';
+
+	/** Most findings remembered as not announced yet (a crash leaves at most one; the cap only bounds a damaged option). */
+	private const UNANNOUNCED_MAX = 200;
+
+	/**
+	 * The audit row and the two actions of one stored finding: what "the scan found this" means to the rest of the
+	 * plugin (the log, auto-quarantine, the cloud reputation report). The audit log gets a `scan.finding` row for the
+	 * first findings of a scan and for every critical one, see {@see store_findings()}.
+	 *
+	 * @param Finding $f         The stored finding (its `id` is set).
+	 * @param int     $logged    Audit rows already written for the scan; updated.
+	 * @param int     $audit_cap Rows allowed per scan.
+	 */
+	private function announce_finding( Finding $f, int &$logged, int $audit_cap ): void {
+		if ( $f->severity >= EventCatalog::SEV_CRITICAL || $f->score >= 30 || $logged < $audit_cap ) {
+			$this->logger()->log(
+				EventCatalog::SCAN_FINDING,
+				array( 'path' => $f->path, 'rule' => $f->rule, 'score' => $f->score, 'line' => $f->line ),
+				$f->severity
+			);
+			++$logged;
+		}
+
+		/**
+		 * Fires once for each newly-recorded scan finding.
+		 *
+		 * @since 1.0.0
+		 *
+		 * @param Finding $f The persisted finding (its `id` is populated).
+		 */
+		do_action( 'loyalsec_scan_finding', $f );
+
+		/**
+		 * Fires alongside `loyalsec_scan_finding` for each newly recorded finding.
+		 *
+		 * @since 1.2.0
+		 *
+		 * @param Finding $f The persisted finding.
+		 */
+		do_action( 'loyalsec_cloud_reputation_scanner', $f );
+	}
+
+	/**
+	 * Key of a finding in the not-announced list: the same triple that makes a finding a duplicate of an open one.
+	 */
+	private static function intent_key( Finding $f ): string {
+		return substr( sha1( $f->path . '|' . $f->rule . '|' . (int) $f->line ), 0, 16 );
+	}
+
+	/**
+	 * Remember that a finding is about to be stored and announced. Written before the row, removed once announced.
+	 */
+	private function intent_add( Finding $f ): void {
+		$list = get_option( self::UNANNOUNCED_OPTION, array() );
+		$list = is_array( $list ) ? $list : array();
+		if ( count( $list ) >= self::UNANNOUNCED_MAX ) {
+			$list = array_slice( $list, -( self::UNANNOUNCED_MAX - 1 ), null, true );
+		}
+		$list[ self::intent_key( $f ) ] = array( 'p' => $f->path, 'r' => $f->rule, 'l' => (int) $f->line, 't' => time() );
+		update_option( self::UNANNOUNCED_OPTION, $list, false );
+	}
+
+	/**
+	 * Forget a finding once it is announced (or was never stored).
+	 */
+	private function intent_clear( Finding $f ): void {
+		$list = get_option( self::UNANNOUNCED_OPTION, array() );
+		if ( ! is_array( $list ) || ! isset( $list[ self::intent_key( $f ) ] ) ) {
+			return;
+		}
+		unset( $list[ self::intent_key( $f ) ] );
+		if ( $list ) {
+			update_option( self::UNANNOUNCED_OPTION, $list, false );
+		} else {
+			delete_option( self::UNANNOUNCED_OPTION );
+		}
+	}
+
+	/**
+	 * Announce the findings an earlier run stored but was stopped before it could announce (the process was killed
+	 * between the INSERT and the audit row / actions). Runs at the start of every batch: with nothing left over it is
+	 * one cached option read. A finding is announced at least once: one stopped after announcing but before clearing
+	 * its entry is announced again. An entry whose row does not exist (the INSERT never happened) is dropped. An entry
+	 * younger than the scan lock's life is left alone: another scan (a scheduled one next to a manual one) may be about
+	 * to announce it itself. Filter `loyalsec_scan_unannounced_grace` (seconds, default 120).
+	 *
+	 * @param int $logged Audit rows already written for the running scan; updated.
+	 */
+	private function announce_leftovers( int &$logged ): void {
+		$list = get_option( self::UNANNOUNCED_OPTION, array() );
+		if ( ! is_array( $list ) || ! $list ) {
+			return;
+		}
+		global $wpdb;
+		$table     = $this->findings_table();
+		$audit_cap = max( 0, (int) apply_filters( 'loyalsec_scan_audit_rows_per_scan', self::AUDIT_ROWS_PER_SCAN ) );
+		$grace     = max( 0, (int) apply_filters( 'loyalsec_scan_unannounced_grace', self::LOCK_STALE_SECONDS ) );
+		foreach ( $list as $key => $i ) {
+			if ( is_array( $i ) && time() - (int) ( $i['t'] ?? 0 ) < $grace ) {
+				continue; // Too fresh: its own scan is most likely still on it.
+			}
+			$row = is_array( $i ) ? $wpdb->get_row( // phpcs:ignore WordPress.DB, PluginCheck.Security.DirectDB.UnescapedDBParameter -- table name built from $wpdb->prefix, not user input.
+				$wpdb->prepare(
+					"SELECT * FROM %i WHERE status = 'open' AND path = %s AND rule = %s AND line = %d ORDER BY id DESC LIMIT 1", $table,
+					(string) ( $i['p'] ?? '' ),
+					(string) ( $i['r'] ?? '' ),
+					(int) ( $i['l'] ?? 0 )
+				),
+				ARRAY_A
+			) : null;
+			if ( $row ) {
+				$f     = new Finding( (string) $row['path'], (string) $row['rule'], (string) $row['category'], (int) $row['score'], (int) $row['line'], (string) $row['snippet'], (int) $row['severity'] );
+				$f->id = (int) $row['id'];
+				$this->announce_finding( $f, $logged, $audit_cap );
+			}
+			unset( $list[ $key ] );
+			if ( $list ) {
+				update_option( self::UNANNOUNCED_OPTION, $list, false );
+			} else {
+				delete_option( self::UNANNOUNCED_OPTION );
+			}
+		}
 	}
 
 	/**

@@ -11,6 +11,7 @@ import { ProGate, useIsPro } from './ProGate.js';
 import { BotRulesPanel } from './BotRulesPanel.js';
 import { BansPanel } from './BansPanel.js';
 import { DdosPanel } from './DdosPanel.js';
+import { CampaignsCard } from './CampaignsCard.js';
 import { __, _n, sprintf, interpolate } from '../i18n.js';
 
 export function FirewallPanel() {
@@ -641,9 +642,99 @@ export function FirewallPanel() {
 							suffix: __( 'seconds', 'loyal-security' ),
 							onCommit: ( v ) => toggleSetting( 'query_cardinality_window', v ),
 						} )
+					),
+					h( 'h4', { style: { margin: '18px 0 4px' } }, __( 'Filter cap', 'loyal-security' ) ),
+					h( 'p', { className: 'ts-hint', style: { marginTop: 0 } },
+						__( 'Refuses a page view that asks for more filters at once than the number below, whatever address it comes from — so it still works against a bot that spreads a filter walk over thousands of addresses. The visitor sees a short page linking back to the page without filters.', 'loyal-security' )
+					),
+					settingRow(
+						__( 'Enable the filter cap', 'loyal-security' ),
+						__( 'Signed-in users, cart and checkout actions, AJAX and the REST API are never capped.', 'loyal-security' ),
+						settings.filter_cap_enabled !== false,
+						( v ) => toggleSetting( 'filter_cap_enabled', v )
+					),
+					settings.filter_cap_enabled !== false && h( NumberRow, {
+						id: 'firewall.filter_cap_max',
+						label: __( 'Most filters per page view', 'loyal-security' ),
+						hint: __( 'Each value counts: ?filter_color=red,blue&filter_size=m is 3 filters. Between 4 and 500.', 'loyal-security' ),
+						value: settings.filter_cap_max ?? 24,
+						suffix: __( 'filters', 'loyal-security' ),
+						onCommit: ( v ) => toggleSetting( 'filter_cap_max', v ),
+					} ),
+					filterUsageNote( stats && stats.filter_usage, settings.filter_cap_max ?? 24, ( v ) => toggleSetting( 'filter_cap_max', v ) ),
+					h( 'h4', { style: { margin: '18px 0 4px' } }, __( 'Protect real customers', 'loyal-security' ) ),
+					h( 'p', { className: 'ts-hint', style: { marginTop: 0 } },
+						__( 'A busy address (an office, a mobile network, a shop’s own customers) can trip the burst shield without being an attack. When a signed-in visit, an order or a verified crawler is seen behind the address, the burst shield slows it down for a while instead of banning it. A burst far beyond the limit is still banned.', 'loyal-security' )
+					),
+					settingRow(
+						__( 'Slow down instead of banning when real customers are behind an address', 'loyal-security' ),
+						__( 'Only the burst shield is affected. Nothing is remembered about a visitor except a short-lived, hashed note that an address had a signed-in visit or an order.', 'loyal-security' ),
+						settings.response_scaling_enabled !== false,
+						( v ) => toggleSetting( 'response_scaling_enabled', v )
+					),
+					settings.response_scaling_enabled !== false && h( Fragment, null,
+						h( NumberRow, {
+							id: 'firewall.throttle_requests',
+							label: __( 'Requests a minute while slowed down', 'loyal-security' ),
+							hint: __( 'The rate an address gets while it is slowed down. Between 5 and 240.', 'loyal-security' ),
+							value: settings.throttle_requests ?? 30,
+							suffix: __( 'requests', 'loyal-security' ),
+							onCommit: ( v ) => toggleSetting( 'throttle_requests', v ),
+						} ),
+						h( NumberRow, {
+							id: 'firewall.throttle_minutes',
+							label: __( 'How long it lasts', 'loyal-security' ),
+							hint: __( 'Between 1 and 240 minutes.', 'loyal-security' ),
+							value: settings.throttle_minutes ?? 15,
+							suffix: __( 'minutes', 'loyal-security' ),
+							onCommit: ( v ) => toggleSetting( 'throttle_minutes', v ),
+						} ),
+						h( NumberRow, {
+							id: 'firewall.ddos_hard_multiplier',
+							label: __( 'Ban anyway above this many times the burst limit', 'loyal-security' ),
+							hint: __( 'A flood this far past the burst limit is banned whoever is behind it. Between 2 and 10.', 'loyal-security' ),
+							value: settings.ddos_hard_multiplier ?? 3,
+							suffix: __( 'times', 'loyal-security' ),
+							onCommit: ( v ) => toggleSetting( 'ddos_hard_multiplier', v ),
+						} ),
+						h( SelectRow, {
+							id: 'firewall.challenge_mode',
+							label: __( 'Browser check for a busy address', 'loyal-security' ),
+							hint: __( 'When the burst shield trips for an address that real visitors may be behind, but it is not clear enough to slow it down, the next page view can ask the browser to prove itself for a second instead of banning the address. “Count only” changes nothing: it records what the check would have done, so you can see its effect first.', 'loyal-security' ),
+							value: settings.challenge_mode || 'shadow',
+							options: [
+								[ 'off', __( 'Off', 'loyal-security' ) ],
+								[ 'shadow', __( 'Count only', 'loyal-security' ) ],
+								[ 'on', __( 'On', 'loyal-security' ) ],
+							],
+							onCommit: ( v ) => toggleSetting( 'challenge_mode', v ),
+						} ),
+						settings.challenge_mode !== 'off' && h( NumberRow, {
+							id: 'firewall.impact_medium',
+							label: __( 'Score from which an address is asked the browser check', 'loyal-security' ),
+							hint: __( 'Between 10 and 90, and below the score from which an address is slowed down (50). Below this an address is banned for a burst as before; from here up to that score it is asked the check.', 'loyal-security' ),
+							value: settings.impact_medium ?? 35,
+							suffix: __( 'points', 'loyal-security' ),
+							onCommit: ( v ) => toggleSetting( 'impact_medium', v ),
+						} ),
+						settings.challenge_mode !== 'off' && stats && stats.challenge && h( 'p', { className: 'ts-hint', style: { margin: '4px 0 0' } },
+							( stats.challenge.asked > 0 || stats.challenge.would > 0 )
+								? sprintf(
+									/* translators: 1: how many times the browser check was asked in 7 days, 2: how many times it would have been asked (count-only mode). */
+									__( 'Last 7 days: asked %1$d times, would have been asked %2$d times (count-only mode).', 'loyal-security' ),
+									stats.challenge.asked,
+									stats.challenge.would
+								)
+								: __( 'Last 7 days: no burst came from an address like that.', 'loyal-security' )
+						)
 					)
 				)
 		)
+		,
+		settings !== null && h( CampaignsCard, {
+			watchEnabled: settings.campaign_watch_enabled !== false,
+			onToggleWatch: ( v ) => toggleSetting( 'campaign_watch_enabled', v ),
+		} )
 		),
 
 		h(
@@ -712,6 +803,18 @@ export function FirewallPanel() {
 			patchTab === 'dismissed' && renderPatchList( suggestions, dismissedOnly, suggestionItem,
 				{ icon: '🌿', title: __( 'Nothing dismissed', 'loyal-security' ), hint: __( 'Suggestions you dismiss from the Suggested tab appear here.', 'loyal-security' ) } )
 		),
+		// The Pro rule builder: your own block, login or rate-limit rules. Its rules land in the
+		// Virtual Patches list above.
+		h( ProGate, {
+			feature: 'firewall.rule_builder',
+			title: __( 'Firewall rule builder', 'loyal-security' ),
+			bullets: [
+				__( 'Block a kind of request, require a login for a path, or rate-limit a form or endpoint, without writing regular expressions.', 'loyal-security' ),
+				__( 'Start from a request you saw in your logs, or from a ready-made rule such as limiting login attempts.', 'loyal-security' ),
+				__( 'Every rule is tested against everyday requests before it is saved.', 'loyal-security' ),
+			],
+			proProps: { onSaved: loadVirtualPatches },
+		} ),
 		consentPromptFor && h( ConsentModal, {
 			onResolved: ( accepted ) => {
 				const target = consentPromptFor;
@@ -886,8 +989,11 @@ export function FirewallPanel() {
 	function virtualPatchItem( rule ) {
 		const where = rule.path_regex
 			|| ( rule.slug ? sprintf( /* translators: %s: plugin slug. */ __( '%s (plugin-wide)', 'loyal-security' ), rule.slug ) : __( 'every request', 'loyal-security' ) );
+		const rate = rule.rate && ! rule.require_auth ? rule.rate : null;
 		const scope = rule.require_auth
 			? sprintf( /* translators: 1: capability such as "login", 2: URL pattern, or plugin slug followed by "(plugin-wide)". */ __( 'Requires %1$s on %2$s', 'loyal-security' ), rule.require_cap || 'login', where )
+			: rate
+				? sprintf( /* translators: 1: number of requests, 2: a length of time, e.g. "1 minute", 3: URL pattern, or plugin slug followed by "(plugin-wide)". */ __( 'Allows %1$s requests per %2$s from one address on %3$s, then answers “Too many requests”', 'loyal-security' ), Number( rate.limit ) || 0, rateWindow( rate.window ), where )
 			: rule.param
 				? sprintf( /* translators: 1: request parameter name, 2: URL pattern, or plugin slug followed by "(plugin-wide)". */ __( 'Blocks param %1$s on %2$s', 'loyal-security' ), rule.param, where )
 				: sprintf( /* translators: %s: URL pattern, or plugin slug followed by "(plugin-wide)". */ __( 'Blocks requests on %s', 'loyal-security' ), where );
@@ -907,6 +1013,7 @@ export function FirewallPanel() {
 				' ',
 				h( Badge, { tone: 'neutral' }, originLabel ),
 				rule.require_auth && h( Fragment, null, ' ', h( Badge, { tone: 'info' }, __( 'Auth gate', 'loyal-security' ) ) ),
+				rate && h( Fragment, null, ' ', h( Badge, { tone: 'info' }, __( 'Rate limit', 'loyal-security' ) ) ),
 				' ',
 				h( 'span', { className: 'ts-muted' }, rule.slug ),
 				h( 'div', { style: { margin: '4px 0' } }, scope ),
@@ -966,6 +1073,18 @@ function patchTabs( suggestions, virtualPatches ) {
 	];
 }
 
+/** "1 minute", "10 minutes", "1 hour": a rate-limit rule's window in words. */
+function rateWindow( seconds ) {
+	const s = Math.max( 1, Number( seconds ) || 60 );
+	if ( 0 === s % 3600 ) {
+		return sprintf( /* translators: %d: number of hours. */ _n( '%d hour', '%d hours', s / 3600, 'loyal-security' ), s / 3600 );
+	}
+	if ( 0 === s % 60 ) {
+		return sprintf( /* translators: %d: number of minutes. */ _n( '%d minute', '%d minutes', s / 60, 'loyal-security' ), s / 60 );
+	}
+	return sprintf( /* translators: %d: number of seconds. */ _n( '%d second', '%d seconds', s, 'loyal-security' ), s );
+}
+
 /** Shared loading/empty/list rendering for each Virtual Patches tab. */
 function renderPatchList( items, predicate, renderItem, empty ) {
 	if ( ! items ) {
@@ -982,6 +1101,39 @@ function field( label, control, id ) {
 	return h( 'div', { className: 'ts-field' }, h( 'label', { htmlFor: id }, label ), control );
 }
 
+/**
+ * What this site's visitors really asked for in filters (last 14 days), and a suggested cap once
+ * there is enough history (KAN-206). Advice only: nothing changes until the owner applies it.
+ */
+function filterUsageNote( usage, cap, apply ) {
+	if ( ! usage ) {
+		return null;
+	}
+	if ( ! usage.total ) {
+		return h( 'p', { className: 'ts-hint' }, __( 'No filtered page views recorded yet. Once visitors use your filters, this shows how many they really ask for.', 'loyal-security' ) );
+	}
+	const top = ( n ) => ( n > usage.top ? sprintf( /* translators: %s: a number of filters. */ __( 'more than %s', 'loyal-security' ), usage.top ) : String( n ) );
+	return h( 'div', { className: 'ts-hint', style: { marginTop: 8 } },
+		h( 'p', { style: { margin: '0 0 4px' } },
+			sprintf(
+				/* translators: 1: number of filtered page views, 2: days, 3: filters 99% stayed within, 4: filters 99.9% stayed within, 5: the largest. */
+				__( 'Last %2$s days: %1$s filtered page views. 99%% asked for %3$s filters or fewer, 99.9%% for %4$s or fewer; the largest asked for %5$s.', 'loyal-security' ),
+				usage.total, usage.days, top( usage.p99 ), top( usage.p999 ), top( usage.max )
+			)
+		),
+		usage.over_cap > 0 && h( 'p', { style: { margin: '0 0 4px' } },
+			sprintf( /* translators: %s: number of page views. */ _n( '%s page view asked for more than the current cap.', '%s page views asked for more than the current cap.', Number( usage.over_cap ), 'loyal-security' ), usage.over_cap )
+		),
+		usage.suggested
+			? h( 'p', { style: { margin: 0 } },
+				sprintf( /* translators: %s: suggested number of filters. */ __( 'Suggested cap for this site: %s.', 'loyal-security' ), usage.suggested ),
+				' ',
+				Number( usage.suggested ) !== Number( cap ) && h( Button, { variant: 'secondary', onClick: () => apply( usage.suggested ) }, __( 'Use the suggestion', 'loyal-security' ) )
+			)
+			: h( 'p', { style: { margin: 0 } }, __( 'A suggested cap appears after 200 filtered page views.', 'loyal-security' ) )
+	);
+}
+
 function settingRow( label, hint, checked, onChange ) {
 	return h(
 		'div',
@@ -993,6 +1145,27 @@ function settingRow( label, hint, checked, onChange ) {
 			h( 'span', { className: 'ts-hint' }, hint )
 		),
 		h( 'div', { className: 'ts-row__control' }, h( Toggle, { checked, onChange } ) )
+	);
+}
+
+/**
+ * A row with a drop-down: the value is applied as soon as it is chosen.
+ */
+function SelectRow( { id, label, hint, value, options, onCommit } ) {
+	return h(
+		'div',
+		{ className: 'ts-row' },
+		h(
+			'div',
+			{ className: 'ts-row__label' },
+			h( 'label', { htmlFor: id }, h( 'span', { className: 'ts-row__name' }, h( 'strong', null, label ) ) ),
+			h( 'span', { className: 'ts-hint' }, hint )
+		),
+		h( 'div', { className: 'ts-row__control' },
+			h( 'select', { id, name: id, value, style: { minWidth: '140px' }, onChange: ( e ) => onCommit( e.target.value ) },
+				options.map( ( o ) => h( 'option', { key: o[ 0 ], value: o[ 0 ] }, o[ 1 ] ) )
+			)
+		)
 	);
 }
 

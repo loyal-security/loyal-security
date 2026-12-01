@@ -165,7 +165,7 @@ class LoginUrlGuard {
 			// Match auth_redirect()'s cookie check, rather than is_user_logged_in(): a valid
 			// front-end logged_in cookie alone cannot authenticate an admin request. Otherwise
 			// an expired/missing admin cookie would still trigger the revealing redirect.
-			$scheme = apply_filters( 'auth_redirect_scheme', '' );
+			$scheme = apply_filters( 'auth_redirect_scheme', '' ); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- core's own filter, applied exactly as auth_redirect() does.
 			if ( ! wp_validate_auth_cookie( '', $scheme ) ) {
 				$this->block_request( 'admin' );
 			}
@@ -181,7 +181,7 @@ class LoginUrlGuard {
 		// Match core's routing exactly: normalizing POSTPASS to postpass here would allow a
 		// request that core treats as its default login form. Core also overrides the action
 		// when key/checkemail is present, regardless of an otherwise allowed action value.
-		$action = isset( $_REQUEST['action'] ) && is_string( $_REQUEST['action'] ) ? $_REQUEST['action'] : ''; // phpcs:ignore WordPress.Security.NonceVerification.Recommended,WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- only exact fixed action strings below are allowed.
+		$action = isset( $_REQUEST['action'] ) && is_string( $_REQUEST['action'] ) ? $_REQUEST['action'] : ''; // phpcs:ignore WordPress.Security.NonceVerification.Recommended,WordPress.Security.ValidatedSanitizedInput.MissingUnslash,WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- compared as sent, exactly as core's own routing does (a sanitised copy would route differently).
 		if ( isset( $_GET['key'] ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended
 			$action = 'resetpass';
 		}
@@ -191,7 +191,7 @@ class LoginUrlGuard {
 		if ( in_array( $action, array( 'postpass', 'confirmaction' ), true ) ) {
 			return;
 		}
-		if ( 'logout' === $action && is_user_logged_in() && isset( $_REQUEST['_wpnonce'] ) && is_string( $_REQUEST['_wpnonce'] ) && wp_verify_nonce( wp_unslash( $_REQUEST['_wpnonce'] ), 'log-out' ) ) {
+		if ( 'logout' === $action && is_user_logged_in() && isset( $_REQUEST['_wpnonce'] ) && is_string( $_REQUEST['_wpnonce'] ) && wp_verify_nonce( sanitize_text_field( wp_unslash( $_REQUEST['_wpnonce'] ) ), 'log-out' ) ) {
 			return;
 		}
 		if ( in_array( $action, array( 'rp', 'resetpass' ), true ) && $this->valid_reset_request() ) {
@@ -207,10 +207,10 @@ class LoginUrlGuard {
 		$key   = '';
 		// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- the reset key authenticates this request.
 		if ( isset( $_GET['key'], $_GET['login'] ) && is_string( $_GET['key'] ) && is_string( $_GET['login'] ) ) {
-			$key   = wp_unslash( $_GET['key'] ); // phpcs:ignore WordPress.Security.NonceVerification.Recommended
-			$login = wp_unslash( $_GET['login'] ); // phpcs:ignore WordPress.Security.NonceVerification.Recommended
+			$key   = sanitize_text_field( wp_unslash( $_GET['key'] ) ); // phpcs:ignore WordPress.Security.NonceVerification.Recommended
+			$login = sanitize_text_field( wp_unslash( $_GET['login'] ) ); // phpcs:ignore WordPress.Security.NonceVerification.Recommended
 		} elseif ( isset( $_COOKIE[ 'wp-resetpass-' . COOKIEHASH ] ) && is_string( $_COOKIE[ 'wp-resetpass-' . COOKIEHASH ] ) ) {
-			$parts = explode( ':', wp_unslash( $_COOKIE[ 'wp-resetpass-' . COOKIEHASH ] ), 2 );
+			$parts = explode( ':', sanitize_text_field( wp_unslash( $_COOKIE[ 'wp-resetpass-' . COOKIEHASH ] ) ), 2 );
 			$login = $parts[0];
 			$key   = $parts[1] ?? '';
 		}

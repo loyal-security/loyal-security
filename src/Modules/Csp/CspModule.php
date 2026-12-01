@@ -96,7 +96,7 @@ class CspModule extends AbstractModule {
 			// CspPolicy::build()) — a real behavior change for anything that calls eval(), so
 			// it's opt-in same as the nonce setting, independently of it.
 			'strict_eval'          => false,
-		);
+		) + CspLimits::defaults(); // The report endpoint's limits (KAN-213), each with a range: see CspLimits.
 	}
 
 	public function boot(): void {

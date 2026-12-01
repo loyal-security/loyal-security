@@ -137,7 +137,7 @@ export function Sidebar( { active, score } ) {
 
 	return h(
 		'nav',
-		{ className: 'ts-sidebar' },
+		{ className: 'ts-sidebar', id: 'ts-sidebar', 'aria-label': __( 'Plugin menu', 'loyal-security' ) },
 		h(
 			'div',
 			{ className: 'ts-brand' },

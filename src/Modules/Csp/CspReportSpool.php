@@ -185,7 +185,9 @@ class CspReportSpool {
 			'body'   => $body,
 			// One entry stands for this many reports (the endpoint sample); never trusted beyond the largest choice.
 			'factor' => min( 100, max( 1, (int) ( $e['n'] ?? 1 ) ) ),
-			'ip'     => is_string( $e['ip'] ?? null ) ? $e['ip'] : '',
+			// An entry the firewall step marked as coming from an unresolved address or an untrusted proxy (`sh`) shares one
+			// bucket (KAN-126 item 5) instead of spending the proxy's own address.
+			'ip'     => ! empty( $e['sh'] ) ? CspReportThrottle::SHARED : ( is_string( $e['ip'] ?? null ) ? $e['ip'] : '' ),
 		);
 	}
 }

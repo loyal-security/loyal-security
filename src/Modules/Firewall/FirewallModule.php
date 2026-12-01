@@ -11,6 +11,7 @@ defined( 'ABSPATH' ) || exit;
 
 use LoyalSecurity\Core\AbstractModule;
 use LoyalSecurity\Modules\Audit\EventCatalog;
+use LoyalSecurity\Modules\Csp\CspLimits;
 use LoyalSecurity\Modules\Csp\CspModule;
 use LoyalSecurity\Modules\Csp\CspReportSpool;
 use LoyalSecurity\Waf\BotSignatures;
@@ -113,6 +114,20 @@ class FirewallModule extends AbstractModule {
 			'query_cardinality_max'     => 120,
 			'query_cardinality_window'  => 600,
 
+			// Filter cap (KAN-206) — refuses a page view that asks for more filter terms at once
+			// than a person ticking boxes would (`?filter_color=red,blue&filter_size=m` asks for
+			// 3). It does not care how many addresses a bot spreads over, which is what the
+			// per-address limits above cannot see. The default is far above what shoppers use; the
+			// settings page shows this site's own usage so the owner can tighten it with data.
+			'filter_cap_enabled' => true,
+			'filter_cap_max'     => 24,
+
+			// Campaign watch (KAN-206) — counts filtered page views per page and per client
+			// fingerprint (what an HTTP library sets, not the address or User-Agent), so the owner
+			// (and Sentinel) can see a filter walk spread over many addresses and limit it with a
+			// campaign rule. Counting only; nothing is limited until a rule exists.
+			'campaign_watch_enabled' => true,
+
 			// Brute force.
 			'bruteforce_max'                   => 5,
 			'bruteforce_window'                => 600,
@@ -128,6 +143,11 @@ class FirewallModule extends AbstractModule {
 			// hosts so the ban fires before the pool collapses, and never loosens them on large
 			// ones (a big machine is not a licence to absorb a flood). Enforced in both modes.
 			'ddos_enabled'                     => true,
+			// Real customers behind a busy address are throttled, not banned, for a burst (KAN-217); see Waf\Impact.
+			'response_scaling_enabled'         => true,
+			// The browser check a busy address with medium impact is asked instead of being banned (KAN-218): off, shadow
+			// (only counted: the event says what it would have done) or on.
+			'challenge_mode'                   => 'shadow',
 			'ddos_burst'                       => 60,
 			'ddos_window'                      => 10,
 			'ddos_ban'                         => 900,
@@ -199,13 +219,34 @@ class FirewallModule extends AbstractModule {
 			// AJAX actions the admin has confirmed as legitimate (false-positive suppression).
 			'ajax_action_whitelist' => array(),
 
-		);
+		) + self::limit_defaults();
+	}
+
+	/**
+	 * The default of every limit in {@see FirewallLimits}. The settings route only saves a key that exists in the module's
+	 * defaults, so a limit missing here cannot be changed from the screen (the save is refused). The ones above that were
+	 * always in the array keep their own line; the rest (the customer-protection limits, KAN-217 and KAN-218) come from here,
+	 * so a new limit can never be added to the class and forgotten here.
+	 *
+	 * @return array<string, int>
+	 */
+	private static function limit_defaults(): array {
+		$out = array();
+		foreach ( FirewallLimits::FIELDS as $key => $field ) {
+			$out[ $key ] = $field[0];
+		}
+		return $out;
 	}
 
 	public function register_hooks(): void {
 		// Public "Protected by" trust badge shortcode — always registered (not license/settings
 		// gated), same reasoning as BotVerifier's cron: a lightweight, always-available utility.
 		( new TrustBadge() )->register_hooks();
+
+		// Which addresses real customers have been seen behind (signed-in visits, orders), so the burst shield can throttle
+		// such an address instead of banning it (KAN-217).
+		ImpactSignals::register_hooks();
+		PrivacyText::register_hooks();
 
 		// Keep the WAF config file in sync whenever settings change.
 		add_action( 'update_option_' . LOYALSEC_OPTION_SETTINGS, array( $this, 'write_waf_config' ) );
@@ -252,6 +293,9 @@ class FirewallModule extends AbstractModule {
 
 		// Rate-file GC piggybacks on the ban GC cron.
 		add_action( \LoyalSecurity\Core\Cron::GC_BANS, array( $this, 'gc' ) );
+
+		// Campaign rules live in the firewall config (Optimized Mode reads nothing else).
+		add_action( 'loyalsec_campaign_rules_changed', array( $this, 'write_waf_config' ) );
 
 		// Web-server ban block (opt-in): mirror the active ban list into .htaccess / an nginx
 		// snippet so a banned address is refused before PHP runs. Rebuilt on every ban change and
@@ -390,7 +434,7 @@ class FirewallModule extends AbstractModule {
 		// tests). Cheap and unconditional — independent of the whitelist bookkeeping below.
 		$bans = new BanStore();
 		if ( $bans->is_banned( $ip ) ) {
-			$bans->remove( $ip );
+			$bans->remove( $ip, false ); // The plugin's own lift, not the owner's: no evidence about the limit that banned it.
 		}
 
 		// Auto-whitelist bookkeeping, gated so the common case (a returning admin from the same
@@ -586,6 +630,31 @@ class FirewallModule extends AbstractModule {
 		return array_values( array_unique( array_filter( array_map( 'strval', $ips ), array( \LoyalSecurity\Support\Ip::class, 'is_valid' ) ) ) );
 	}
 
+	/**
+	 * The filter cap actually enforced: the stored value kept between 4 and 500, so a mistyped
+	 * setting can neither block ordinary shopping nor switch the cap off by accident.
+	 *
+	 * @param int $value Stored `filter_cap_max`.
+	 */
+	public static function filter_cap_limit( int $value ): int {
+		return max( 4, min( 500, $value ) );
+	}
+
+	/**
+	 * The campaign part of the firewall config: watch on/off, the pass key, the live rules.
+	 *
+	 * @return array{watch:bool,key:string,rules:array<int,array<string,mixed>>,known:array<string,string[]>}
+	 */
+	public function campaign_config(): array {
+		$rules = ( new CampaignRuleStore() )->active();
+		return array(
+			'watch' => (bool) $this->setting( 'campaign_watch_enabled', true ),
+			'key'   => TrustCookie::key(),
+			'rules' => $rules,
+			'known' => CampaignWatch::known( $rules ),
+		);
+	}
+
 	/* -------------------------- Standard-Mode pipeline -------------------------- */
 
 	/**
@@ -727,9 +796,37 @@ class FirewallModule extends AbstractModule {
 
 			// 4) DDoS burst.
 			$ddos   = new DdosShield( $this->settings(), new RateLimiter(), $this->bans );
-			$reason = $ddos->evaluate( $ip );
+			$reason = $ddos->evaluate( $ip, array( 'verified_bot' => (bool) $verified_bot, 'pass' => is_user_logged_in(), 'request' => $req ) );
 			if ( $reason ) {
-				$this->maybe_block( $audit, EventCatalog::WAF_DDOS, array( 'reason' => $reason, 'ip' => $ip ), 429 );
+				$ddos_ctx = array( 'reason' => $reason, 'ip' => $ip );
+				if ( 0 === strpos( $reason, 'ddos_throttle' ) ) {
+					$ddos_ctx['response'] = 'throttle';
+				} elseif ( 0 === strpos( $reason, 'ddos_challenge' ) ) {
+					$ddos_ctx['response'] = 'challenge';
+				}
+				if ( isset( $ddos->info['impact'] ) ) {
+					$ddos_ctx['impact'] = (int) $ddos->info['impact'];
+				}
+				if ( ! empty( $ddos->info['would'] ) ) {
+					// Shadow mode: the burst was answered as it always was, and this says what the browser check would have done.
+					$ddos_ctx['would'] = (string) $ddos->info['would'];
+				}
+				if ( 0 === strpos( $reason, 'ddos_challenge' ) && ! $audit ) {
+					$this->challenge_response( $req, $ddos_ctx );
+				}
+				$this->maybe_block( $audit, EventCatalog::WAF_DDOS, $ddos_ctx, 429 );
+			}
+
+			// 4b) An address the burst shield throttled instead of banning (real customers are probably behind it, KAN-217)
+			//     gets a much tighter rate for a while. The option says whether any throttle is running, so a request pays
+			//     nothing for this while none is.
+			if ( $this->setting( 'response_scaling_enabled', true ) && (int) get_option( DdosShield::THROTTLE_UNTIL_OPTION, 0 ) > time() ) {
+				if ( ( new \LoyalSecurity\Waf\FileStore( BanStore::storage_dir() ) )->is_throttled( $ip ) ) {
+					$thr = ( new RateLimiter() )->hit( \LoyalSecurity\Support\Ip::canonical( $ip ) . '|thr', FirewallLimits::get( $this->settings(), 'throttle_requests' ), 60 );
+					if ( ! empty( $thr['exceeded'] ) ) {
+						$this->maybe_block( $audit, EventCatalog::WAF_RATE_LIMIT, array( 'count' => $thr['count'], 'ip' => $ip, 'throttled' => true ), 429 );
+					}
+				}
 			}
 
 			// 5) Steady-state rate limit — verified bots get their own, more generous tier
@@ -746,8 +843,8 @@ class FirewallModule extends AbstractModule {
 					// Optimized-Mode config bakes the same answer per token (export_bot_rules()).
 					list( $rl_limit, $rl_window ) = BotBlocker::rate_for( $this->settings(), $verified_bot );
 				} else {
-					$rl_limit  = (int) $this->setting( 'rate_limit_requests', 240 );
-					$rl_window = (int) $this->setting( 'rate_limit_window', 60 );
+					$rl_limit  = FirewallLimits::get( $this->settings(), 'rate_limit_requests' );
+					$rl_window = FirewallLimits::get( $this->settings(), 'rate_limit_window' );
 				}
 				$rl = ( new RateLimiter() )->hit( $ip, $rl_limit, $rl_window );
 				if ( ! empty( $rl['exceeded'] ) ) {
@@ -764,12 +861,40 @@ class FirewallModule extends AbstractModule {
 					$qc = ( new \LoyalSecurity\Waf\FileStore( BanStore::storage_dir() ) )->hit_distinct(
 						$ip,
 						$signature,
-						(int) $this->setting( 'query_cardinality_max', 120 ),
-						(int) $this->setting( 'query_cardinality_window', 600 )
+						FirewallLimits::get( $this->settings(), 'query_cardinality_max' ),
+						FirewallLimits::get( $this->settings(), 'query_cardinality_window' )
 					);
 					if ( ! empty( $qc['exceeded'] ) ) {
 						$this->maybe_block( $audit, EventCatalog::WAF_QUERY_CARDINALITY, array( 'count' => $qc['count'], 'ip' => $ip, 'retry_after' => (int) ( $qc['retry'] ?? 60 ) ), 429 );
 					}
+				}
+			}
+		}
+
+		// 5c) Filter cap (KAN-206) — too many filter terms in one page view, whoever sends it. Not
+		// keyed on the address, so it also runs when the address is unresolved; signed-in users
+		// and this server's own requests are never capped.
+		$terms = $is_loopback ? 0 : \LoyalSecurity\Waf\QueryCardinality::filter_terms( $req, $this->rest_path_prefix() );
+		if ( $terms > 0 ) {
+			$fstore    = new \LoyalSecurity\Waf\FileStore( BanStore::storage_dir() );
+			$signed_in = is_user_logged_in();
+			$fstore->record_filter_terms( $terms );
+			$cap = self::filter_cap_limit( (int) $this->setting( 'filter_cap_max', 24 ) );
+			if ( ! $signed_in && $this->setting( 'filter_cap_enabled', true ) && $terms > $cap ) {
+				$this->maybe_block( $audit, EventCatalog::WAF_FILTER_CAP, array( 'terms' => $terms, 'max' => $cap, 'ip' => $ip, 'path' => \LoyalSecurity\Waf\FilterCapPage::back_path( $req->path ) ), 403 );
+			}
+
+			// 5d) Campaign watch and rules (KAN-206) — filtered page views counted per page and per
+			// client fingerprint; a live rule gives the unproven visitors of one page (and one
+			// fingerprint) ONE shared budget across all addresses. A signed-in user is never in that
+			// budget: each user has a budget of their own (one account shared by a botnet is still one
+			// budget). Shadow rules only count what they would limit. A verified crawler (reverse DNS
+			// or published ranges, step 2) is left out: its own rate tier already applies.
+			$campaign = $this->campaign_config();
+			if ( empty( $verified_bot ) && ( ! empty( $campaign['watch'] ) || ! empty( $campaign['rules'] ) ) ) {
+				$verdict = \LoyalSecurity\Waf\CampaignRules::evaluate( $fstore, $req, $campaign, $signed_in ? get_current_user_id() : 0, ! $ip_unresolved );
+				if ( 'limit' === $verdict['action'] ) {
+					$this->maybe_block( $audit, EventCatalog::WAF_CAMPAIGN_LIMIT, array( 'rule' => (string) ( $verdict['rule']['id'] ?? '' ), 'family' => $verdict['family'], 'fingerprint' => $verdict['fingerprint'], 'ip' => $ip, 'retry_after' => 60 ), 429 );
 				}
 			}
 		}
@@ -780,6 +905,20 @@ class FirewallModule extends AbstractModule {
 			$rule = $vp->evaluate( $req );
 			if ( $rule ) {
 				$this->maybe_block( $audit, EventCatalog::WAF_VIRTUAL_PATCH, array( 'rule' => $rule, 'ip' => $ip ), 403 );
+			}
+			// Rate-limit rules: the requests a rule covers are counted per address, and over the rule's
+			// budget the address is answered 429 until its window frees up. Not for an unresolved address
+			// (every such request would share one counter).
+			if ( ! $ip_unresolved ) {
+				$rstore = null;
+				foreach ( $vp->match_rates( $req ) as $rr ) {
+					$rstore = $rstore ?? new \LoyalSecurity\Waf\FileStore( BanStore::storage_dir() );
+					$hit    = $rstore->hit_rule_rate( $rr['id'], $ip, $rr['limit'], $rr['window'] );
+					if ( $hit['exceeded'] ) {
+						$this->maybe_block( $audit, EventCatalog::WAF_RATE_LIMIT, array( 'rule' => $rr['id'], 'count' => $hit['count'], 'limit' => $rr['limit'], 'ip' => $ip, 'retry_after' => min( $rr['window'], 3600 ) ), 429 );
+						break;
+					}
+				}
 			}
 		}
 
@@ -1299,6 +1438,69 @@ class FirewallModule extends AbstractModule {
 	}
 
 	/**
+	 * Answer a burst with the browser-check page and end the request (slice D of docs/42, KAN-218). The page asks nothing of
+	 * a script's fetch: only a page view gets here (see the shield), and a visitor who answers it is served at the tight rate.
+	 *
+	 * @param \LoyalSecurity\Waf\RequestContext $req     Request.
+	 * @param array<string,mixed>                  $context Event context.
+	 */
+	private function challenge_response( \LoyalSecurity\Waf\RequestContext $req, array $context ): void {
+		$this->logger()->log( EventCatalog::WAF_DDOS, $context );
+		$page = \LoyalSecurity\Waf\Challenge::page(
+			\LoyalSecurity\Waf\Challenge::make_challenge( time(), \LoyalSecurity\Waf\Challenge::bind( $req ), TrustCookie::key() ),
+			\LoyalSecurity\Waf\Challenge::is_https( $req ),
+			self::challenge_words()
+		);
+		// A page-cache plugin must not store the check and show it to the next visitor.
+		if ( ! defined( 'DONOTCACHEPAGE' ) ) {
+			define( 'DONOTCACHEPAGE', true ); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedConstantFound -- the constant the page-cache plugins read.
+		}
+		if ( ! headers_sent() ) {
+			// The site's own Content-Security-Policy would block the page's script; the page sets its own.
+			header_remove( 'Content-Security-Policy' );
+			header_remove( 'Content-Security-Policy-Report-Only' );
+			status_header( 503 );
+			foreach ( array_slice( $page['headers'], 1 ) as $line ) {
+				header( $line );
+			}
+		}
+		echo $page['body']; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- Challenge::page() escapes every value it prints.
+		exit;
+	}
+
+	/**
+	 * A WordPress locale as an HTML language tag (`de_DE_formal` is `de-DE`, `fr` is `fr`).
+	 *
+	 * @param string $locale Locale.
+	 */
+	public static function language_tag( string $locale ): string {
+		$parts = explode( '_', $locale );
+		$tag   = strtolower( $parts[0] );
+		if ( isset( $parts[1] ) && 2 === strlen( $parts[1] ) ) {
+			$tag .= '-' . strtoupper( $parts[1] );
+		}
+		return 1 === preg_match( '/^[a-z]{2,3}(-[A-Z]{2})?$/', $tag ) ? $tag : 'en';
+	}
+
+	/**
+	 * The words of the browser-check page, in the site's language (also baked into the Optimized-Mode config, where
+	 * WordPress is not loaded to translate them).
+	 *
+	 * @return array<string,string>
+	 */
+	public static function challenge_words(): array {
+		return array(
+			'title'    => __( 'Checking your browser', 'loyal-security' ),
+			'lead'     => __( 'This site is very busy right now, so your browser is being checked. It takes a second and the page loads on its own.', 'loyal-security' ),
+			'nojs'     => __( 'Please enable JavaScript to continue to this site.', 'loyal-security' ),
+			'nocookie' => __( 'Your browser is not keeping cookies, so the check cannot finish. Please allow cookies for this site and reload the page.', 'loyal-security' ),
+			'slow'     => __( 'This is taking longer than expected. Please reload the page.', 'loyal-security' ),
+			// The site's language (not the signed-in user's), as a language tag: de_DE_formal becomes de-DE.
+			'lang'     => self::language_tag( (string) get_locale() ),
+		);
+	}
+
+	/**
 	 * Log a block, emit a response, and terminate.
 	 *
 	 * @param string               $type    Event type.
@@ -1317,6 +1519,40 @@ class FirewallModule extends AbstractModule {
 				$retry = isset( $context['retry_after'] ) ? (int) $context['retry_after'] : 60;
 				header( 'Retry-After: ' . ( $retry >= 1 && $retry <= 86400 ? $retry : 60 ) );
 			}
+		}
+
+		if ( EventCatalog::WAF_CAMPAIGN_LIMIT === $type ) {
+			wp_die(
+				wp_kses_post(
+					\LoyalSecurity\Waf\Campaign::busy_page(
+						array(
+							'title' => __( 'This page is very busy', 'loyal-security' ),
+							'intro' => __( 'Too many visitors are asking for this page with filters right now. Please wait a minute and try again.', 'loyal-security' ),
+						)
+					)
+				),
+				esc_html__( 'This page is very busy', 'loyal-security' ),
+				array( 'response' => absint( $status ) )
+			);
+		}
+		if ( EventCatalog::WAF_FILTER_CAP === $type ) {
+			// A shopper can land here by ticking too many boxes: say so and offer the way back.
+			wp_die(
+				wp_kses_post(
+					\LoyalSecurity\Waf\FilterCapPage::body(
+						(string) ( $context['path'] ?? '/' ),
+						(int) ( $context['max'] ?? 0 ),
+						array(
+							'title' => __( 'Too many filters', 'loyal-security' ),
+							/* translators: %d: the most filters this site allows in one page view. */
+							'intro' => __( 'This page was asked for with more filters than this site allows at once (%d). Please remove some filters and try again.', 'loyal-security' ),
+							'back'  => __( 'Show the page without filters', 'loyal-security' ),
+						)
+					)
+				),
+				esc_html__( 'Too many filters', 'loyal-security' ),
+				array( 'response' => absint( $status ) )
+			);
 		}
 
 		$ref    = isset( $context['rule'] ) ? (string) $context['rule'] : ( isset( $context['reason'] ) ? (string) $context['reason'] : 'policy' );
@@ -1450,6 +1686,16 @@ class FirewallModule extends AbstractModule {
 		$dir = BanStore::storage_dir();
 		if ( '' !== $dir ) {
 			( new \LoyalSecurity\Waf\FileStore( $dir ) )->gc_bot_verdicts( DAY_IN_SECONDS * max( 1, (int) $this->setting( 'bot_verify_ttl_days', 30 ) ) );
+			// What each fingerprint normally sends to each filtered page (KAN-206), so the campaign
+			// view can tell a new or jumping one from everyday shoppers.
+			try {
+				if ( CampaignWatch::update_baseline( new \LoyalSecurity\Waf\FileStore( $dir ), ( new CampaignRuleStore() )->active() ) ) {
+					// Optimized Mode reads the reserved pages from the config only.
+					$this->write_waf_config();
+				}
+			} catch ( \Throwable $e ) {
+				unset( $e );
+			}
 		}
 		// Expired bans leave the web-server block here (the PHP-layer check already ignores them).
 		$this->refresh_webserver_bans();
@@ -1532,8 +1778,8 @@ class FirewallModule extends AbstractModule {
 			'ip_whitelist'         => $this->effective_ip_whitelist(),
 			'rate_limit'           => array(
 				'enabled' => (bool) $s->get( 'firewall', 'rate_limit_enabled', true ),
-				'limit'   => (int) $s->get( 'firewall', 'rate_limit_requests', 240 ),
-				'window'  => (int) $s->get( 'firewall', 'rate_limit_window', 60 ),
+				'limit'   => FirewallLimits::get( $s, 'rate_limit_requests' ),
+				'window'  => FirewallLimits::get( $s, 'rate_limit_window' ),
 			),
 			// DDoS burst shield (Optimized Mode): short-window volume spike -> temporary,
 			// escalating ban, enforced before WordPress loads. Mirrors Standard Mode's DdosShield
@@ -1541,9 +1787,9 @@ class FirewallModule extends AbstractModule {
 			// import_prepend_events() then records it in the BanStore (DB) so it survives re-sync.
 			'ddos'                 => array(
 				'enabled'               => (bool) $s->get( 'firewall', 'ddos_enabled', true ),
-				'burst'                 => (int) $s->get( 'firewall', 'ddos_burst', 60 ),
-				'window'                => (int) $s->get( 'firewall', 'ddos_window', 10 ),
-				'ban'                   => (int) $s->get( 'firewall', 'ddos_ban', 900 ),
+				'burst'                 => FirewallLimits::get( $s, 'ddos_burst' ),
+				'window'                => FirewallLimits::get( $s, 'ddos_window' ),
+				'ban'                   => FirewallLimits::get( $s, 'ddos_ban' ),
 				'escalation_enabled'    => (bool) $s->get( 'firewall', 'ddos_escalation_enabled', true ),
 				'escalation_multiplier' => (int) $s->get( 'firewall', 'ddos_escalation_multiplier', 2 ),
 				'escalation_cap'        => (int) $s->get( 'firewall', 'ddos_escalation_cap', DAY_IN_SECONDS ),
@@ -1575,6 +1821,20 @@ class FirewallModule extends AbstractModule {
 			'rest_prefix'          => $this->rest_path_prefix(),
 			// CSP violation reports answered by the prepend before WordPress loads (KAN-121).
 			'csp_report'           => $this->export_csp_report( $storage_dir ),
+			// How the burst shield answers an address real customers are probably behind (KAN-217): the settings, and the key
+			// the impact sets are hashed with (empty = the sets are not read, so a burst is banned as before).
+			'response'             => array(
+				'enabled'         => (bool) $s->get( 'firewall', 'response_scaling_enabled', true ),
+				'impact_high'     => FirewallLimits::get( $s, 'impact_high' ),
+				'throttle'        => FirewallLimits::get( $s, 'throttle_requests' ),
+				'throttle_ttl'    => FirewallLimits::get( $s, 'throttle_minutes' ) * 60,
+				'hard_multiplier' => FirewallLimits::get( $s, 'ddos_hard_multiplier' ),
+				'key'             => TrustCookie::key(),
+				// The browser check (KAN-218): the mode, the medium bar and the page's words.
+				'challenge'       => \LoyalSecurity\Waf\Challenge::mode( $s->get( 'firewall', 'challenge_mode', 'shadow' ) ),
+				'impact_medium'   => FirewallLimits::get( $s, 'impact_medium' ),
+				'challenge_text'  => self::challenge_words(),
+			),
 			// Built-in attack-tool signatures plus the opt-in groups and the admin's own list (the union an
 			// older firewall copy reads), and the admin's own list again on its own: the prepend never lets
 			// a good bot excuse an entry of it, nor an attack tool (see BotBlocker::evaluate()).
@@ -1590,8 +1850,15 @@ class FirewallModule extends AbstractModule {
 			)['bad_agents'],
 			'query_cardinality'    => array(
 				'enabled' => (bool) $s->get( 'firewall', 'query_cardinality_enabled', true ),
-				'max'     => (int) $s->get( 'firewall', 'query_cardinality_max', 120 ),
-				'window'  => (int) $s->get( 'firewall', 'query_cardinality_window', 600 ),
+				'max'     => FirewallLimits::get( $s, 'query_cardinality_max' ),
+				'window'  => FirewallLimits::get( $s, 'query_cardinality_window' ),
+			),
+			// Campaign watch and the live campaign rules (KAN-206); the key checks the proven-visitor
+			// cookie of signed-in users (see TrustCookie).
+			'campaign'             => $this->campaign_config(),
+			'filter_cap'           => array(
+				'enabled' => (bool) $s->get( 'firewall', 'filter_cap_enabled', true ),
+				'max'     => self::filter_cap_limit( (int) $s->get( 'firewall', 'filter_cap_max', 24 ) ),
 			),
 			// Virtual patching (Optimized Mode): get_plugins() is WordPress-only, so the
 			// installed slug => version map is snapshotted here (Standard Mode context) and
@@ -1640,7 +1907,7 @@ class FirewallModule extends AbstractModule {
 	 * CspModule::early_report_active()), so Standard Mode never sees a changed header or endpoint.
 	 *
 	 * @param string $storage_dir The private storage folder.
-	 * @return array{enabled:bool, sample:int, spool_dir:string, max_bytes:int}
+	 * @return array{enabled:bool, sample:int, spool_dir:string, max_bytes:int, rate:int, scale:int, keep:int}
 	 */
 	private function export_csp_report( string $storage_dir ): array {
 		$s      = $this->settings();
@@ -1651,7 +1918,11 @@ class FirewallModule extends AbstractModule {
 			'enabled'   => '' !== $spool && (bool) $s->get( 'csp', 'enabled', false ) && (bool) $s->get( 'csp', 'violations_log', true ) && $sample > 0,
 			'sample'    => max( 1, $sample ),
 			'spool_dir' => $spool,
-			'max_bytes' => \LoyalSecurity\Rest\Controllers\CspController::MAX_REPORT_BYTES,
+			'max_bytes' => CspLimits::get( 'limit_report_bytes' ),
+			// The report limits the prepend applies (KAN-213): reports per address per minute, and the shared allowance.
+			'rate'      => CspLimits::get( 'limit_reports_per_minute' ),
+			'scale'     => CspLimits::get( 'limit_shared_scale' ),
+			'keep'      => CspLimits::get( 'limit_kept_per_5min' ),
 		);
 	}
 

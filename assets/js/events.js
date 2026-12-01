@@ -69,6 +69,8 @@ const EVENT_META = {
 	'waf.ddos':        { icon: '🌊', label: __( 'Traffic flood blocked', 'loyal-security' ) },
 	'waf.ratelimit':   { icon: '🚦', label: __( 'Rate limit triggered', 'loyal-security' ) },
 	'waf.query_cardinality': { icon: '🧩', label: __( 'Filter-combination abuse blocked', 'loyal-security' ) },
+	'waf.filter_cap': { icon: '🧮', label: __( 'Too many filters refused', 'loyal-security' ) },
+	'waf.campaign_limit': { icon: '🕸️', label: __( 'Filter campaign limited', 'loyal-security' ) },
 	'waf.geo.block':   { icon: '🌍', label: __( 'Request from blocked country', 'loyal-security' ) },
 	'waf.bot.block':   { icon: '🤖', label: __( 'Malicious bot blocked', 'loyal-security' ) },
 	'waf.ban.added':   { icon: '⛔', label: __( 'IP address banned', 'loyal-security' ) },
@@ -380,6 +382,11 @@ export function describeEvent( ev ) {
 			break;
 		case 'waf.ddos':
 			title = __( 'Traffic flood blocked', 'loyal-security' );
+			if ( 'challenge' === ctx.response ) {
+				title = __( 'Traffic flood: browser check shown', 'loyal-security' );
+				summary = __( 'A burst of requests came from an address real visitors may be behind, so instead of banning it the next page view asked the browser to prove itself for a second.', 'loyal-security' );
+				break;
+			}
 			summary = ctx.reason
 				? sprintf( /* translators: %s: technical reason. */ __( 'An abnormal burst of requests from this address was throttled to keep the site responsive (%s).', 'loyal-security' ), ctx.reason )
 				: __( 'An abnormal burst of requests from this address was throttled to keep the site responsive.', 'loyal-security' );
@@ -395,6 +402,16 @@ export function describeEvent( ev ) {
 			summary = ctx.count
 				? sprintf( /* translators: %s: number of filter/search combinations. */ _n( 'This address requested an unusually high number of distinct filter/search combinations in a short window (%s combination) — a pattern typical of a bot enumerating a faceted-search or archive page rather than a real visitor browsing.', 'This address requested an unusually high number of distinct filter/search combinations in a short window (%s combinations) — a pattern typical of a bot enumerating a faceted-search or archive page rather than a real visitor browsing.', Number( ctx.count ), 'loyal-security' ), ctx.count )
 				: __( 'This address requested an unusually high number of distinct filter/search combinations in a short window — a pattern typical of a bot enumerating a faceted-search or archive page rather than a real visitor browsing.', 'loyal-security' );
+			break;
+		case 'waf.campaign_limit':
+			title = __( 'Filter campaign limited', 'loyal-security' );
+			summary = __( 'A campaign rule gives the visitors of this page who are not signed in one shared budget, whatever address they use. This request was over that budget and was asked to try again in a minute.', 'loyal-security' );
+			break;
+		case 'waf.filter_cap':
+			title = __( 'Too many filters refused', 'loyal-security' );
+			summary = ctx.terms && ctx.max
+				? sprintf( /* translators: 1: filter terms the page view asked for, 2: the filter cap. */ __( 'A page view asked for %1$s filters at once; this site allows %2$s. Bots walking a shop’s filters ask for far more than people ticking boxes, whatever address they come from. The visitor was shown a page linking back to the page without filters.', 'loyal-security' ), ctx.terms, ctx.max )
+				: __( 'A page view asked for more filters at once than this site allows. The visitor was shown a page linking back to the page without filters.', 'loyal-security' );
 			break;
 		case 'waf.geo.block':
 			title = __( 'Request from a blocked country', 'loyal-security' );

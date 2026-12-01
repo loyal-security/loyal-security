@@ -78,6 +78,17 @@ export function ScanPanel( { defaultTab } ) {
 			}
 		} ).catch( () => {} );
 
+		// An integrity check or snapshot still running (started in another tab, or left when this one was closed with
+		// WP-Cron off, when nothing else continues it): pick it up and carry it on from here.
+		api.get( '/integrity/active' ).then( ( d ) => {
+			const job = d && d.job;
+			if ( job && job.job_id && alive.current && ! window.__loyalsecIntegrityFollowing ) {
+				window.__loyalsecIntegrityFollowing = job.job_id;
+				runIntegrityJob( 'snapshot' === job.kind ? 'snapshot' : 'run', { job_id: job.job_id, kind: job.kind, existing: true, job } )
+					.finally( () => { window.__loyalsecIntegrityFollowing = ''; } );
+			}
+		} ).catch( () => {} );
+
 		alive.current = true;
 		return () => { alive.current = false; };
 	}, [] );
@@ -262,11 +273,12 @@ export function ScanPanel( { defaultTab } ) {
 		refresh();
 	};
 
-	const runIntegrityJob = async ( kind ) => {
+	// `resume` is a job found running when the panel opened (see the mount effect): follow it instead of starting one.
+	const runIntegrityJob = async ( kind, resume ) => {
 		setBusy( kind === 'snapshot' ? 'snapshot' : 'integrity' );
 		setIntegrityNotice( null );
 		try {
-			const started = await api.post( kind === 'snapshot' ? '/integrity/snapshot' : '/integrity/run', {} );
+			const started = resume || await api.post( kind === 'snapshot' ? '/integrity/snapshot' : '/integrity/run', {} );
 			if ( started.existing && started.kind !== kind ) {
 				store.toast( __( 'Another integrity task is already running — showing its progress.', 'loyal-security' ), 'warning' );
 			}

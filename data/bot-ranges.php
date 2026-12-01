@@ -8,70 +8,70 @@
  * list. A request is verified for a bot when its user agent names the bot AND its address is inside
  * that bot's blocks below (or its forward-confirmed reverse DNS ends in the bot's trusted suffix).
  *
- * Generated: 2026-11-14 (UTC). Per group: official source, the source's own timestamp where it gives one,
+ * Generated: 2026-12-01 (UTC). Per group: official source, the source's own timestamp where it gives one,
  * number of prefixes it listed. Blocks below are merged, sorted and disjoint.
  *
  * google (Google, crawler): 37 IPv4 + 22 IPv6 blocks
- *     source https://developers.google.com/static/crawling/ipranges/common-crawlers.json | fetched 2026-11-14 | published 2026-11-13T15:45:58.000000 | 317 prefixes
+ *     source https://developers.google.com/static/crawling/ipranges/common-crawlers.json | fetched 2026-12-01 | published 2026-11-27T15:45:56.000000 | 317 prefixes
  * google-special (Google, crawler): 15 IPv4 + 21 IPv6 blocks
- *     source https://developers.google.com/static/crawling/ipranges/special-crawlers.json | fetched 2026-11-14 | published 2026-11-13T15:46:09.000000 | 272 prefixes
+ *     source https://developers.google.com/static/crawling/ipranges/special-crawlers.json | fetched 2026-12-01 | published 2026-11-27T15:45:54.000000 | 272 prefixes
  * google-user (Google, user-triggered): 39 IPv4 + 48 IPv6 blocks
- *     source https://developers.google.com/static/crawling/ipranges/user-triggered-fetchers-google.json | fetched 2026-11-14 | published 2026-11-13T15:46:01.000000 | 504 prefixes
+ *     source https://developers.google.com/static/crawling/ipranges/user-triggered-fetchers-google.json | fetched 2026-12-01 | published 2026-11-30T15:45:50.000000 | 504 prefixes
  * google-agent (Google, user-triggered): 5 IPv4 + 1 IPv6 blocks
- *     source https://developers.google.com/static/crawling/ipranges/user-triggered-agents.json | fetched 2026-11-14 | published 2026-11-13T15:45:59.000000 | 20 prefixes
+ *     source https://developers.google.com/static/crawling/ipranges/user-triggered-agents.json | fetched 2026-12-01 | published 2026-11-30T15:45:55.000000 | 20 prefixes
  * bing (Microsoft Bing, crawler): 29 IPv4 + 0 IPv6 blocks
- *     source https://www.bing.com/toolbox/bingbot.json | fetched 2026-11-14 | published 2024-01-03T10:00:00.121331 | 29 prefixes
+ *     source https://www.bing.com/toolbox/bingbot.json | fetched 2026-12-01 | published 2024-01-03T10:00:00.121331 | 29 prefixes
  * apple (Apple, crawler): 12 IPv4 + 0 IPv6 blocks
- *     source https://search.developer.apple.com/applebot.json | fetched 2026-11-14 | published 2026-09-15T10:00:00.000000 | 24 prefixes
+ *     source https://search.developer.apple.com/applebot.json | fetched 2026-12-01 | published 2026-09-15T10:00:00.000000 | 24 prefixes
  * duckduckgo (DuckDuckGo, crawler): 484 IPv4 + 0 IPv6 blocks
- *     source https://duckduckgo.com/duckduckbot.json | fetched 2026-11-14 | published 2026-09-01T12:44:58.000000 | 486 prefixes
+ *     source https://duckduckgo.com/duckduckbot.json | fetched 2026-12-01 | published 2026-09-01T12:44:58.000000 | 486 prefixes
  * duckduckgo-assist (DuckDuckGo, user-triggered): 484 IPv4 + 0 IPv6 blocks
- *     source https://duckduckgo.com/duckassistbot.json | fetched 2026-11-14 | published 2026-09-01T12:44:58.000000 | 486 prefixes
- * meta (Meta, crawler): 24 IPv4 + 6 IPv6 blocks
- *     source whois://whois.radb.net/-i origin AS32934 | fetched 2026-11-14 | published n/a | 1094 prefixes
- * meta-preview (Meta, preview): 24 IPv4 + 6 IPv6 blocks
- *     source whois://whois.radb.net/-i origin AS32934 | fetched 2026-11-14 | published n/a | 1094 prefixes
- * meta-user (Meta, user-triggered): 24 IPv4 + 6 IPv6 blocks
- *     source whois://whois.radb.net/-i origin AS32934 | fetched 2026-11-14 | published n/a | 1094 prefixes
+ *     source https://duckduckgo.com/duckassistbot.json | fetched 2026-12-01 | published 2026-09-01T12:44:58.000000 | 486 prefixes
+ * meta (Meta, crawler): 22 IPv4 + 6 IPv6 blocks
+ *     source whois://whois.radb.net/-i origin AS32934 | fetched 2026-12-01 | published n/a | 1113 prefixes
+ * meta-preview (Meta, preview): 22 IPv4 + 6 IPv6 blocks
+ *     source whois://whois.radb.net/-i origin AS32934 | fetched 2026-12-01 | published n/a | 1113 prefixes
+ * meta-user (Meta, user-triggered): 22 IPv4 + 6 IPv6 blocks
+ *     source whois://whois.radb.net/-i origin AS32934 | fetched 2026-12-01 | published n/a | 1113 prefixes
  * openai (OpenAI, crawler): 15 IPv4 + 0 IPv6 blocks
- *     source https://openai.com/gptbot.json | fetched 2026-11-14 | published 2026-09-22T02:00:07.000000 | 18 prefixes
+ *     source https://openai.com/gptbot.json | fetched 2026-12-01 | published 2026-09-22T02:00:07.000000 | 18 prefixes
  * openai-search (OpenAI, crawler): 36 IPv4 + 0 IPv6 blocks
- *     source https://openai.com/searchbot.json | fetched 2026-11-14 | published 2026-01-02T11:00:00.000000 | 39 prefixes
+ *     source https://openai.com/searchbot.json | fetched 2026-12-01 | published 2026-01-02T11:00:00.000000 | 39 prefixes
  * openai-ads (OpenAI, crawler): 2 IPv4 + 0 IPv6 blocks
- *     source https://openai.com/adsbot.json | fetched 2026-11-14 | published 2026-05-12T03:00:00.000000 | 2 prefixes
- * openai-user (OpenAI, user-triggered): 225 IPv4 + 0 IPv6 blocks
- *     source https://openai.com/chatgpt-user.json | fetched 2026-11-14 | published 2026-11-06T18:12:14.689393 | 237 prefixes
- * perplexity (Perplexity, crawler): 6 IPv4 + 0 IPv6 blocks
- *     source https://www.perplexity.com/perplexitybot.json | fetched 2026-11-14 | published 2026-10-28T16:48:51.000000 | 13 prefixes
+ *     source https://openai.com/adsbot.json | fetched 2026-12-01 | published 2026-05-12T03:00:00.000000 | 2 prefixes
+ * openai-user (OpenAI, user-triggered): 340 IPv4 + 0 IPv6 blocks
+ *     source https://openai.com/chatgpt-user.json | fetched 2026-12-01 | published 2026-11-25T07:18:51.504798 | 367 prefixes
+ * perplexity (Perplexity, crawler): 7 IPv4 + 0 IPv6 blocks
+ *     source https://www.perplexity.com/perplexitybot.json | fetched 2026-12-01 | published 2026-11-18T16:30:18.000000 | 21 prefixes
  * perplexity-user (Perplexity, user-triggered): 3 IPv4 + 0 IPv6 blocks
- *     source https://www.perplexity.com/perplexity-user.json | fetched 2026-11-14 | published 2026-10-28T16:48:51.000000 | 10 prefixes
+ *     source https://www.perplexity.com/perplexity-user.json | fetched 2026-12-01 | published 2026-10-28T16:48:51.000000 | 10 prefixes
  * anthropic (Anthropic, crawler): 14 IPv4 + 0 IPv6 blocks
- *     source https://claude.com/crawling/bots.json | fetched 2026-11-14 | published 2026-10-20T00:00:00Z | 14 prefixes
+ *     source https://claude.com/crawling/bots.json | fetched 2026-12-01 | published 2026-10-20T00:00:00Z | 14 prefixes
  * anthropic-user (Anthropic, user-triggered): 14 IPv4 + 0 IPv6 blocks
- *     source https://claude.com/crawling/bots.json | fetched 2026-11-14 | published 2026-10-20T00:00:00Z | 14 prefixes
+ *     source https://claude.com/crawling/bots.json | fetched 2026-12-01 | published 2026-10-20T00:00:00Z | 14 prefixes
  * commoncrawl (Common Crawl, crawler): 4 IPv4 + 1 IPv6 blocks
- *     source https://index.commoncrawl.org/ccbot.json | fetched 2026-11-14 | published 2026-08-11T13:40:00Z | 5 prefixes
+ *     source https://index.commoncrawl.org/ccbot.json | fetched 2026-12-01 | published 2026-08-11T13:40:00Z | 5 prefixes
  * amazon (Amazon, crawler): 1292 IPv4 + 0 IPv6 blocks
- *     source https://developer.amazon.com/amazonbot/ip-addresses/ | fetched 2026-11-14 | published 2026-09-08T05:24:10.610952+00:00 | 1292 prefixes
+ *     source https://developer.amazon.com/amazonbot/ip-addresses/ | fetched 2026-12-01 | published 2026-09-08T05:24:10.610952+00:00 | 1292 prefixes
  * amazon-search (Amazon, crawler): 816 IPv4 + 0 IPv6 blocks
- *     source https://developer.amazon.com/amazonbot/searchbot-ip-addresses/ | fetched 2026-11-14 | published 2026-09-08T05:24:10.610952+00:00 | 816 prefixes
+ *     source https://developer.amazon.com/amazonbot/searchbot-ip-addresses/ | fetched 2026-12-01 | published 2026-09-08T05:24:10.610952+00:00 | 816 prefixes
  * amazon-user (Amazon, user-triggered): 1023 IPv4 + 0 IPv6 blocks
- *     source https://developer.amazon.com/amazonbot/live-ip-addresses/ | fetched 2026-11-14 | published 2025-11-04T15:57:38.092840+00:00 | 1023 prefixes
+ *     source https://developer.amazon.com/amazonbot/live-ip-addresses/ | fetched 2026-12-01 | published 2025-11-04T15:57:38.092840+00:00 | 1023 prefixes
  * telegram (Telegram, preview): 7 IPv4 + 4 IPv6 blocks
- *     source https://core.telegram.org/resources/cidr.txt | fetched 2026-11-14 | published n/a | 14 prefixes
+ *     source https://core.telegram.org/resources/cidr.txt | fetched 2026-12-01 | published n/a | 14 prefixes
  * uptimerobot (UptimeRobot, monitor): 102 IPv4 + 103 IPv6 blocks
- *     source https://uptimerobot.com/inc/files/ips/IPv4andIPv6.txt | fetched 2026-11-14 | published n/a | 206 prefixes
+ *     source https://uptimerobot.com/inc/files/ips/IPv4andIPv6.txt | fetched 2026-12-01 | published n/a | 206 prefixes
  * pingdom (Pingdom, monitor): 152 IPv4 + 56 IPv6 blocks
- *     source https://my.pingdom.com/probes/ipv4 | fetched 2026-11-14 | published n/a | 153 prefixes
- *     source https://my.pingdom.com/probes/ipv6 | fetched 2026-11-14 | published n/a | 57 prefixes
+ *     source https://my.pingdom.com/probes/ipv4 | fetched 2026-12-01 | published n/a | 153 prefixes
+ *     source https://my.pingdom.com/probes/ipv6 | fetched 2026-12-01 | published n/a | 57 prefixes
  * naver (Naver, crawler): 36 IPv4 + 0 IPv6 blocks
- *     source https://searchadvisor.naver.com/doc/naverbot.json | fetched 2026-11-14 | published 2024-07-12T16:03:31.700176 | 36 prefixes
+ *     source https://searchadvisor.naver.com/doc/naverbot.json | fetched 2026-12-01 | published 2024-07-12T16:03:31.700176 | 36 prefixes
  * seznam (Seznam, crawler): 26 IPv4 + 10 IPv6 blocks
- *     source https://search.seznam.cz/ipranges/seznambot.json | fetched 2026-11-14 | published 2026-07-13T07:56:26.172234 | 92 prefixes
+ *     source https://search.seznam.cz/ipranges/seznambot.json | fetched 2026-12-01 | published 2026-07-13T07:56:26.172234 | 92 prefixes
  * pinterest (Pinterest, crawler): 1 IPv4 + 0 IPv6 blocks
- *     source https://help.pinterest.com/en/business/article/pinterest-crawler | fetched 2026-11-14 | published n/a | 1 prefixes
+ *     source https://help.pinterest.com/en/business/article/pinterest-crawler | fetched 2026-12-01 | published n/a | 1 prefixes
  * pinterest-preview (Pinterest, preview): 1 IPv4 + 0 IPv6 blocks
- *     source https://help.pinterest.com/en/business/article/pinterest-crawler | fetched 2026-11-14 | published n/a | 1 prefixes
+ *     source https://help.pinterest.com/en/business/article/pinterest-crawler | fetched 2026-12-01 | published n/a | 1 prefixes
  *
  * meta: Meta publishes no list; only IRR route objects of Meta's own maintainers (or the RPKI
  * mirror) are kept, 1 other object(s) naming its origin AS were dropped (IRR_TRUSTED_MAINTAINERS
@@ -92,12 +92,12 @@
 defined( 'ABSPATH' ) || exit;
 
 return array(
-	'generated' => '2026-11-14',
+	'generated' => '2026-12-01',
 	'groups'    => array(
 		'google' => array(
 			'kind' => 'crawler',
 			'sources' => array( 'https://developers.google.com/static/crawling/ipranges/common-crawlers.json' ),
-			'published' => '2026-11-13',
+			'published' => '2026-11-27',
 			'v4' => '
 22165500 2216551f 27
 22405240 2240524f 28
@@ -165,7 +165,7 @@ c0b20600 c0b207ff 23
 		'google-special' => array(
 			'kind' => 'crawler',
 			'sources' => array( 'https://developers.google.com/static/crawling/ipranges/special-crawlers.json' ),
-			'published' => '2026-11-13',
+			'published' => '2026-11-27',
 			'v4' => '
 42f95700 42f957ff 24
 42f95900 42f959ff 24
@@ -210,7 +210,7 @@ d155ee00 d155eeff 24
 		'google-user' => array(
 			'kind' => 'user-triggered',
 			'sources' => array( 'https://developers.google.com/static/crawling/ipranges/user-triggered-fetchers-google.json' ),
-			'published' => '2026-11-13',
+			'published' => '2026-11-30',
 			'v4' => '
 40e9ac00 40e9adff 23
 42660600 426607ff 23
@@ -306,7 +306,7 @@ c0b20f00 c0b20fff 24
 		'google-agent' => array(
 			'kind' => 'user-triggered',
 			'sources' => array( 'https://developers.google.com/static/crawling/ipranges/user-triggered-agents.json' ),
-			'published' => '2026-11-13',
+			'published' => '2026-11-30',
 			'tier' => 'normal',
 			'v4' => '
 4a7de800 4a7de87f 25
@@ -1369,10 +1369,8 @@ bfebca30 bfebca30 32
 1f0d1800 1f0d1fff 21
 1f0d4000 1f0d7fff 18
 2d402800 2d402bff 22
-398d0000 398d0fff 20
-398d1000 398d17ff 21
-398d1800 398d1bff 22
-398d1c00 398d1dff 23
+398d0000 398d1fff 19
+398d2000 398d21ff 23
 39900000 3993ffff 14
 42dc9000 42dc9fff 20
 453fb000 453fbfff 20
@@ -1397,7 +1395,7 @@ cc0f1400 cc0f17ff 22
 28036080000000000000000000000000 28036087ffffffffffffffffffffffff 029
 2a032880000000000000000000000000 2a032881ffffffffffffffffffffffff 031
 2a032887ff2c00000000000000000000 2a032887ff2dffffffffffffffffffff 047
-2a0383e0000000000000000000000000 2a0383e0ffffffffffffffffffffffff 032
+2a0383e0000000000000000000000000 2a0383e3ffffffffffffffffffffffff 030
 ',
 		),
 		'meta-preview' => array(
@@ -1408,10 +1406,8 @@ cc0f1400 cc0f17ff 22
 1f0d1800 1f0d1fff 21
 1f0d4000 1f0d7fff 18
 2d402800 2d402bff 22
-398d0000 398d0fff 20
-398d1000 398d17ff 21
-398d1800 398d1bff 22
-398d1c00 398d1dff 23
+398d0000 398d1fff 19
+398d2000 398d21ff 23
 39900000 3993ffff 14
 42dc9000 42dc9fff 20
 453fb000 453fbfff 20
@@ -1436,7 +1432,7 @@ cc0f1400 cc0f17ff 22
 28036080000000000000000000000000 28036087ffffffffffffffffffffffff 029
 2a032880000000000000000000000000 2a032881ffffffffffffffffffffffff 031
 2a032887ff2c00000000000000000000 2a032887ff2dffffffffffffffffffff 047
-2a0383e0000000000000000000000000 2a0383e0ffffffffffffffffffffffff 032
+2a0383e0000000000000000000000000 2a0383e3ffffffffffffffffffffffff 030
 ',
 		),
 		'meta-user' => array(
@@ -1447,10 +1443,8 @@ cc0f1400 cc0f17ff 22
 1f0d1800 1f0d1fff 21
 1f0d4000 1f0d7fff 18
 2d402800 2d402bff 22
-398d0000 398d0fff 20
-398d1000 398d17ff 21
-398d1800 398d1bff 22
-398d1c00 398d1dff 23
+398d0000 398d1fff 19
+398d2000 398d21ff 23
 39900000 3993ffff 14
 42dc9000 42dc9fff 20
 453fb000 453fbfff 20
@@ -1475,7 +1469,7 @@ cc0f1400 cc0f17ff 22
 28036080000000000000000000000000 28036087ffffffffffffffffffffffff 029
 2a032880000000000000000000000000 2a032881ffffffffffffffffffffffff 031
 2a032887ff2c00000000000000000000 2a032887ff2dffffffffffffffffffff 047
-2a0383e0000000000000000000000000 2a0383e0ffffffffffffffffffffffff 032
+2a0383e0000000000000000000000000 2a0383e3ffffffffffffffffffffffff 030
 ',
 		),
 		'openai' => array(
@@ -1561,27 +1555,40 @@ accbbe80 accbbe8f 28
 		'openai-user' => array(
 			'kind' => 'user-triggered',
 			'sources' => array( 'https://openai.com/chatgpt-user.json' ),
-			'published' => '2026-11-06',
+			'published' => '2026-11-25',
 			'tier' => 'normal',
 			'v4' => '
 049747b0 049747bf 28
 04977730 0497773f 28
+04b83dc0 04b83dcf 28
 04bd76d0 04bd76df 28
 04bd7730 04bd773f 28
+04c12dc0 04c12dcf 28
 04c51670 04c5167f 28
 04c54000 04c5401f 27
 04c54030 04c5403f 28
 04c54040 04c5404f 28
 04c57370 04c5737f 28
+04c93430 04c9343f 28
+04c93a90 04c93a9f 28
+04c94320 04c9432f 28
+04c94390 04c9439f 28
+04c96620 04c9663f 27
+04c96660 04c9666f 28
 04c9e840 04c9e84f 28
+04cd1b80 04cd1b8f 28
 04cd80b0 04cd80bf 28
 04da1840 04da184f 28
 04e2c810 04e2c81f 28
 04e2e220 04e2e22f 28
+04e46570 04e4657f 28
+04e85ed0 04e85edf 28
 09810000 0981ffff 16
 09a02290 09a0229f 28
 09a02410 09a0241f 28
 09a06010 09a0601f 28
+09a06b30 09a06b3f 28
+09a06b70 09a06b7f 28
 09a08010 09a0801f 28
 09a08040 09a0804f 28
 09a0a380 09a0a38f 28
@@ -1591,6 +1598,9 @@ accbbe80 accbbe8f 28
 09cd1980 09cd198f 28
 09cd1e80 09cd1e9f 27
 09cd1eb0 09cd1ebf 28
+09cd5de0 09cd5dff 27
+09cd5e00 09cd5e0f 28
+09cd5e90 09cd5e9f 28
 09cd8020 09cd803f 27
 09dfb5d0 09dfb5df 28
 09ea60c0 09ea60cf 28
@@ -1600,22 +1610,43 @@ accbbe80 accbbe8f 28
 0d4702d0 0d4702df 28
 0d4c20d0 0d4c20df 28
 0d4c7450 0d4c745f 28
+0d4e4c70 0d4e4c7f 28
 0d53a780 0d53a78f 28
 0d53edb0 0d53edbf 28
+140fedd0 140feddf 28
+14116cc0 14116ccf 28
+14181290 1418129f 28
+1418bdb0 1418bdbf 28
+1429e2a0 1429e2af 28
 142db290 142db29f 28
+14347600 1434760f 28
 1437e590 1437e59f 28
+143826a0 143826af 28
 1439c7c0 1439c7cf 28
+143be520 143be52f 28
 143fb460 143fb46f 28
 143fdd40 143fdd4f 28
+14419c50 14419c5f 28
+1441aa90 1441aa9f 28
+144497e0 144497ef 28
+14463020 1446302f 28
+144e64f0 144e64ff 28
 144e8230 144e823f 28
+144e8430 144e843f 28
+144ec560 144ec56f 28
+14504d90 14504d9f 28
+145327a0 145327af 28
 1453f3b0 1453f3bf 28
+1459dc40 1459dc4f 28
 14621250 1462125f 28
 1466d490 1466d49f 28
 1471d370 1471d37f 28
 1471e170 1471e17f 28
+1476fec0 1476feff 26
 147d70e0 147d70ef 28
 147d9090 147d909f 28
 14a14bd0 14a14bdf 28
+14a56d20 14a56d2f 28
 14a807c0 14a807cf 28
 14a94920 14a9492f 28
 14a94940 14a9494f 28
@@ -1625,14 +1656,27 @@ accbbe80 accbbe8f 28
 14a94ea0 14a94eaf 28
 14a94ec0 14a94ecf 28
 14a956e0 14a956ff 27
+14a97610 14a9761f 28
 14aab810 14aab81f 28
 14aab820 14aab83f 27
 14aab840 14aab85f 27
 14ac1d20 14ac1d2f 28
+14bdce70 14bdce7f 28
+14c005b0 14c005bf 28
+14c20100 14c2010f 28
+14c3cee0 14c3ceff 27
+14c45cb0 14c45cbf 28
+14c4d5a0 14c4d5af 28
+14c5fb90 14c5fb9f 28
 14c7d3a0 14c7d3af 28
 14c7f200 14c7f20f 28
+14c7f3c0 14c7f3cf 28
 14c8d4f0 14c8d4ff 28
+14cbbed0 14cbbedf 28
+14cc7040 14cc704f 28
 14ce65c0 14ce65cf 28
+14ce6750 14ce675f 28
+14d0c450 14d0c45f 28
 14d2d3c0 14d2d3cf 28
 14d43ed0 14d43edf 28
 14d7bbd0 14d7bbdf 28
@@ -1640,13 +1684,22 @@ accbbe80 accbbe8f 28
 14d7dba0 14d7dbaf 28
 14d7dbd0 14d7dbdf 28
 14da1ef0 14da1eff 28
+14da1f80 14da1f8f 28
+14da2fc0 14da2fff 26
+14db1dd0 14db1ddf 28
+14db1e70 14db1e7f 28
 14db47c0 14db47cf 28
 14dba1c0 14dba1cf 28
 14dbb860 14dbb86f 28
+14dd4e50 14dd4e5f 28
+14de1c60 14de1c6f 28
 14de24c0 14de24cf 28
+14de3be0 14de3bef 28
+14e26cb0 14e26cbf 28
 14e38c20 14e38c2f 28
 14e46ab0 14e46abf 28
 14eb57e0 14eb57ef 28
+14eba730 14eba73f 28
 14f93fd0 14f93fdf 28
 14fa0680 14fa068f 28
 14fa8840 14fa884f 28
@@ -1659,14 +1712,26 @@ accbbe80 accbbe8f 28
 1765d9b0 1765d9bf 28
 17668c90 17668c9f 28
 17668d20 17668d2f 28
+2843a490 2843a49f 28
 284ac8d0 284ac8df 28
+284aca50 284aca5f 28
 28514360 2851436f 28
 2851ea90 2851ea9f 28
 2854ddd0 2854dddf 28
 2854dde0 2854ddef 28
 287449d0 287449df 28
 287724f0 287724ff 28
+287c9ba0 287c9baf 28
 287ca100 287ca10f 28
+287ca420 287ca42f 28
+287cdad0 287cdadf 28
+287cdae0 287cdaef 28
+287ce3d0 287ce3df 28
+287ceab0 287ceabf 28
+287cf9a0 287cf9bf 27
+30d2ee00 30d2ee0f 28
+30d780b0 30d780bf 28
+30d780c0 30d780cf 28
 30dd28b0 30dd28bf 28
 30ddb850 30ddb85f 28
 30ddb860 30ddb86f 28
@@ -1674,10 +1739,20 @@ accbbe80 accbbe8f 28
 33089b70 33089b7f 28
 33390060 3339006f 28
 33399e60 33399e7f 27
+33399e80 33399e9f 27
+3339a310 3339a31f 28
+3339a320 3339a32f 28
 333b1840 333b185f 27
 333b3050 333b305f 28
+336b49b0 336b49bf 28
 33740250 3374025f 28
 3374dd60 3374dd6f 28
+338e5410 338e541f 28
+348d0100 348d010f 28
+348d01d0 348d01df 28
+348d1410 348d141f 28
+34933490 3493349f 28
+34940410 3494041f 28
 34948120 3494812f 28
 349c4d90 349c4d9f 28
 349fe320 349fe32f 28
@@ -1691,6 +1766,8 @@ accbbe80 accbbe8f 28
 34adddd0 34addddf 28
 34adea10 34adea1f 28
 34adea50 34adea5f 28
+34adeb00 34adeb0f 28
+34b08b40 34b08b4f 28
 34b7d9f0 34b7d9ff 28
 34be8910 34be891f 28
 34be8990 34be899f 28
@@ -1706,16 +1783,21 @@ accbbe80 accbbe8f 28
 34ec5e90 34ec5e9f 28
 34f192d0 34f192df 28
 34f284e0 34f284ff 27
+34f82ee0 34f82eef 28
+34fd8c40 34fd8c4f 28
 34ff6d50 34ff6d5f 28
 34ff6d60 34ff6d6f 28
 34ff6d90 34ff6d9f 28
 34ff6f00 34ff6f0f 28
 34ff6f50 34ff6f5f 28
+3999d540 3999d54f 28
 399aae70 399aae7f 28
 399aaf00 399aaf0f 28
 399abb20 399abb2f 28
 449a1c60 449a1c6f 28
 44dc3940 44dc394f 28
+44dd4db0 44dd4dbf 28
+44ddb460 44ddb46f 28
 46992010 4699201f 28
 46992020 4699202f 28
 469957e0 469957ef 28
@@ -1725,15 +1807,27 @@ accbbe80 accbbe8f 28
 4a072370 4a07237f 28
 4a072440 4a07245f 27
 4a072460 4a07246f 28
+4a072480 4a07249f 27
+4a0724e0 4a0724ef 28
+4a0768f0 4a0768ff 28
+4a076c60 4a076c6f 28
+4a9833e0 4a9833ef 28
+4a984190 4a98419f 28
+4a9843b0 4a9843bf 28
+4a9f0810 4a9f081f 28
+4a9f3360 4a9f336f 28
+4a9f7f80 4a9f7f8f 28
 4aa1c860 4aa1c86f 28
 4ae0d940 4ae0d94f 28
 4ae2fda0 4ae2fdaf 28
 4af825a0 4af825af 28
 55d38010 55d3801f 28
 55d38020 55d3802f 28
+682c80f0 682c80ff 28
 68d0b8c0 68d0b8cf 28
 68d28bc0 68d28bcf 28
 68d28be0 68d28bef 28
+68d28c10 68d28c1f 28
 8055c620 8055c62f 28
 84c45230 84c4523f 28
 862166c0 862166cf 28
@@ -1746,17 +1840,24 @@ accbbe80 accbbe8f 28
 868a3a20 868a3a2f 28
 8695e950 8695e95f 28
 870d40f0 870d40ff 28
+87745470 8774547f 28
 877488a0 877488af 28
+87776270 8777627f 28
 87dc49d0 87dc49df 28
 87dc49f0 87dc49ff 28
 87de6320 87de632f 28
+87e9b510 87e9b51f 28
 87ed83d0 87ed83df 28
 87ed8530 87ed853f 28
 8987bfb0 8987bfbf 28
 8a5b2e60 8a5b2e6f 28
 91848860 9184886f 28
 9e9e0520 9e9e052f 28
+9e9e0720 9e9e072f 28
+9e9e6720 9e9e672f 28
 a83ffcf0 a83ffcff 28
+ac844360 ac84436f 28
+ac86f800 ac86f81f 27
 aca2f840 aca2f84f 28
 acaa0150 acaa015f 28
 acaae100 acaae10f 28
@@ -1770,18 +1871,26 @@ acb78fe0 acb78fef 28
 acb7de80 acb7de8f 28
 acc070d0 acc070df 28
 acc5a0c0 acc5a0cf 28
+acc5a320 acc5a32f 28
+acc5cab0 acc5cabf 28
 acc5cb10 acc5cb1f 28
+acc634e0 acc634ff 27
 acc63ab0 acc63abf 28
 acc64ec0 acc64ecf 28
 acc64f70 acc64f7f 28
 acc6a180 acc6a18f 28
 acc78950 acc7895f 28
+acca3460 acca346f 28
+accc1230 accc123f 28
 accc1ce0 accc1cef 28
+accc1db0 accc1dbf 28
+accc1dc0 accc1dcf 28
 accc6050 accc605f 28
 accdbdc0 accdbdcf 28
 acce26f0 acce26ff 28
 accf0120 accf012f 28
 acd4aca0 acd4acaf 28
+acd4e760 acd4e77f 27
 acd7d720 acd7d72f 28
 bfe8ee60 bfe8ee6f 28
 bfe9c500 bfe9c50f 28
@@ -1795,9 +1904,10 @@ bfedf940 bfedf94f 28
 		'perplexity' => array(
 			'kind' => 'crawler',
 			'sources' => array( 'https://www.perplexity.com/perplexitybot.json' ),
-			'published' => '2026-10-28',
+			'published' => '2026-11-18',
 			'tier' => 'normal',
 			'v4' => '
+0329daa0 0329daa7 29
 03dee8ef 03dee8ef 32
 03e03e2d 03e03e2d 32
 126101e4 126101e4 32
