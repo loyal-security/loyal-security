@@ -4,8 +4,8 @@ Tags: security, firewall, malware scanner, waf, two factor authentication
 Requires at least: 6.6
 Tested up to: 7.2
 Requires PHP: 8.0
-Stable tag: 1.6.1
-License: GPLv2 or later
+Stable tag: 1.6.2
+License: GPL-2.0-or-later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
 Free, lightweight WordPress security: firewall, malware scanner, two-factor login, backups and activity log in one plugin.
@@ -174,6 +174,10 @@ Your logs, scan history and settings are kept in case you reinstall. Firewall an
 
 From Cloudflare or your trusted proxy when available. Otherwise from a table bundled with the plugin: [IP Geolocation by DB-IP](https://db-ip.com), licensed [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Looking up an address never contacts an outside service. Admin screens and emails that show a country link to DB-IP; the visitor-facing block page only does if you turn on "Show the DB-IP credit on the block page" in Firewall settings.
 
+= How does the plugin know which domain endings are shared? =
+
+It uses the [Public Suffix List](https://publicsuffix.org) by Mozilla, bundled unchanged as `data/public_suffix_list.dat` under the [Mozilla Public License 2.0](https://mozilla.org/MPL/2.0/). It is only read on your server, when you save a bot rule and in the background check; nothing is sent anywhere.
+
 = My site has WP-Cron turned off. Do integrity checks and snapshots still work? =
 
 Yes. They run in small steps while Scanner & Integrity is open, and a check that is still running carries on when you open the screen again. To let them finish in the background with nobody watching, call `wp-cron.php` from a real system cron every few minutes, as WordPress recommends when WP-Cron is turned off.
@@ -190,6 +194,56 @@ Please report it privately through our [support page](https://loyalsecuritywp.co
 4. Live Traffic monitor — real-time request feed with user-agent classification.
 
 == Changelog ==
+
+= 1.6.2 =
+* Improvement: Visitors who type your address with or without "www" are sent to your main address without a "forged Host header" warning in the activity log.
+* New: Domain aliases. List your other domains under Settings > Hardening and visits on them are sent to your main domain without a warning. If these visits keep reaching WordPress, the dashboard explains how to set the redirect on your server instead.
+* Improvement: Every Attack Surface Scan fix can be undone from the same screen, and each server rule can be switched on and off on its own under Hardening > Server rules.
+* Improvement: The plugin's screens list every proxy or load balancer your visitors come through that is not trusted yet, including services with several addresses such as Azure App Service, and add them to Trusted proxies in one click.
+* Improvement: On Apache servers, ZIP files in your media library can be downloaded again. If you prefer to block them too, switch on "Also block ZIP files in uploads" under Hardening > Server rules.
+* Improvement: Bot rules no longer accept a shared domain ending (such as github.io, duckdns.org or amazonaws.com) as a trusted DNS suffix. If one of your rules used one, enter the exact domain your bot's reverse DNS ends in instead.
+* Improvement: Importing thousands of IP bans now takes seconds.
+* Improvement: The security grade in the admin bar is shown as a letter inside a shield, readable on every admin colour scheme, and always matches the grade on the Dashboard, including after you change settings, activate or deactivate a plugin or update your site.
+* Improvement: In Settings and other switch lists, only the switch itself changes a setting; clicking the name beside it no longer does.
+* Improvement: The counters on the Dashboard (WAF blocks, Active bans, Open findings, Quarantined, Failed logins) open the matching screen when you select them. WAF blocks and Failed logins open the Audit Log for the last 24 hours, and the Audit Log can show any recent time window.
+* New: "Show me what to set" on the notice about redirecting your other addresses on the server: it lists each address and gives ready-to-copy Apache and nginx settings with short Plesk and cPanel steps.
+* Improvement: Bot Management on the Firewall screen shows tiles for trusted crawlers, blocked signatures, verified bots, faceted-search protection, filter campaigns and suggested range bans; each opens a short summary with a link to its settings.
+* Improvement: Removing a ban from the ban list always removes the entry shown, and temporary range bans end on time in both firewall modes.
+* Improvement: A short automatic ban no longer shortens a longer ban that is already in place on the same address.
+* Improvement: Optimized Mode: updates switch the firewall to the new version in one step, so it keeps protecting your site throughout the update, including updates made with WP-CLI or a scheduled task.
+* Improvement: Optimized Mode: firewall settings are saved in one step, so a settings change never lets a request through unchecked.
+* Improvement: Optimized Mode: the firewall copy repairs itself after an update, also when it runs from a moved folder, and still updates on hosts that do not allow new folders in its storage location. When nothing can be written, the previous copy keeps protecting and the dashboard tells you.
+* New: The privacy-policy suggestion (Settings > Privacy > Policy Guide) now covers cookies, the records kept on your site and for how long, firewall working files, allowed administrator addresses, crawler checks, Content-Security-Policy reports, what a bypass report contains and the other services the plugin contacts. It follows your settings.
+* New: WordPress Export Personal Data and Erase Personal Data now cover Loyal Security's records. Erasing anonymises security log entries (including entries that name more than one person) and deletes the person's sign-in attempts, passkeys and trusted devices. Failed sign-in attempts are shown without the sender's IP address.
+* Improvement: Deleting a user also removes their two-factor record.
+* New: Loyal Security and Loyal Security Pro now check each other's version. If Loyal Security Pro is older than 1.11.5, a quiet note on Loyal Security's screens says so. Until Pro is updated, Erase Personal Data leaves the security log entries as they are (when Pro's audit-log chain is on) and says so; everything else is erased at once, and a new erasure request for the same address after the update finishes the log entries.
+* Improvement: The recovery page's form fields are now labelled for screen readers.
+* Improvement: Sites whose database creates new tables as MyISAM no longer repeat the plugin's database upgrade every 15 minutes.
+* Improvement: An upgrade that cannot create one of the plugin's tables is no longer marked as finished; it is retried automatically.
+* Improvement: The plugin no longer sends no-op column changes to the database on every schema check (MariaDB and older MySQL), and a database upgrade that is interrupted or runs in several requests at once is handled more robustly.
+* New: A notice on the Loyal Security screen when the scan results table upgrade has not finished after several days. It explains how to run wp-cron.php from a system cron and where to find details in the debug log.
+* Improvement: CSP violation reports are recorded only while the CSP Manager and violation logging are on.
+* Improvement: CSP: in Optimized Mode, violations show the time they happened, and busy sites no longer fall behind processing them.
+* Improvement: CSP: the pending-review count, the dashboard notice and the hourly email no longer count sources your policy already allows.
+* Improvement: CSP: Google country sites added automatically for the Google Analytics service are removed when you switch that service off and return to Pending Review. Sources you added yourself are kept.
+* Improvement: "Block concurrent sessions" now applies after a successful sign-in, ending the account's other sessions.
+* Improvement: The admin screens in the dark theme meet the 4.5:1 text contrast level, and the light theme's link and warning colours are darker.
+* Improvement: A malware scan that cannot build its file list now reports an error instead of finishing as a clean empty scan.
+* Improvement: The Event Guide explains the Sentinel AI event types.
+* Improvement: The setup wizard reports a failed save instead of saying the settings were applied.
+* Improvement: Dashboard requests that hang now time out with a clear message, and live updates pause while the browser tab is hidden.
+* Improvement: A second two-factor enrolment is refused on an account that already has two-factor on.
+* Improvement: Public REST namespaces in the hardening settings match whole path segments ("wc" no longer also opens "wc-admin"). Add each namespace you want public.
+* Improvement: The trap-page, host-header, REST, CORS and login-address checks read the address exactly as the visitor sent it.
+* Improvement: Known vulnerabilities in the findings list read clearly: the vulnerability's title, the plugin or theme with its installed version, the version to update to, its CVSS score and severity. A plugin with several of them is one row that expands, and entries with the same title are merged. "Ignore all in this group" ignores them together.
+* Improvement: The dashboard recommendation for open findings says "known vulnerabilities in installed plugins or themes" when that is all that is open, instead of "malware".
+* Improvement: The Attack Surface Scan shows how many days ago it last ran and, when the result is more than 7 days old, suggests running it again.
+* New: Sites that block thousands of requests a day in Standard Mode get a dashboard suggestion to switch to Optimized Mode, with a button to the Setup Wizard. It is not shown where Optimized Mode is already on or cannot be set up.
+* New: On the Loyal Security screens, notices from other plugins are collected into one bar ("3 notices from other plugins") that opens on a click or Enter. Loyal Security's own notices and WordPress's update notice stay where they are.
+* Improvement: An address inside the Loyal Security screens that does not exist now shows "Page not found" with a link to the Dashboard.
+* New: If visitors keep arriving under another address of yours, the dashboard and Settings > Hardening suggest it as a domain alias. Nothing is added until you click, and you can dismiss each suggestion.
+* Improvement: The audit log storage card shows how many days the log really covers when the event limit is reached first, and which event types fill it.
+* New: When a bot keeps coming from many addresses of one network, the Firewall screen suggests banning that range for a few days. It shows how many addresses and requests were involved, and offers no ban button if a signed-in visitor, a customer or a search engine was seen on that range.
 
 = 1.6.1 =
 * New: Filter cap. The firewall refuses a page view that asks for more filters at once than you allow (24 by default). Under Firewall > Faceted-Search Abuse Protection you can also see a cap suggested for your site.
@@ -272,6 +326,9 @@ Please report it privately through our [support page](https://loyalsecuritywp.co
 * Initial releases introducing the dual-mode Web Application Firewall, heuristic malware detection, file integrity monitoring, two-factor authentication, database scanning, and live traffic monitoring.
 
 == Upgrade Notice ==
+
+= 1.6.2 =
+Update Loyal Security Pro to 1.11.5 with or before this release. Until then Erase Personal Data leaves log entries as they are; after updating Pro, make a new erasure request. Review the bot-verification domains under Firewall.
 
 = 1.6.1 =
 Adds a filter cap and filter campaign rules that stop bots walking shop filters from many addresses. Check the suggested cap under Firewall > Faceted-Search Abuse Protection.

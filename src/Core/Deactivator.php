@@ -79,7 +79,7 @@ class Deactivator {
 		}
 
 		try {
-			( new ServerRules() )->revert();
+			( new ServerRules() )->revert( true );
 		} catch ( \Throwable $e ) { // phpcs:ignore Generic.CodeAnalysis.EmptyStatement
 		}
 

@@ -379,7 +379,7 @@ class SettingsController extends AbstractController {
 		// The allowed-IP list is checked first for the whole batch: a refused range applies nothing (KAN-159).
 		foreach ( $modules as $module => $values ) {
 			if ( is_string( $module ) && is_array( $values ) ) {
-				$refusal = $this->check_whitelist( $module, $values );
+				$refusal = $this->check_whitelist( $module, $values ) ?? $this->check_domain_aliases( $module, $values );
 				if ( null !== $refusal ) {
 					return $refusal;
 				}
@@ -443,7 +443,7 @@ class SettingsController extends AbstractController {
 		}
 
 		// The firewall's allowed-IP list: ranges are checked and normalised, a refused one is a 400 (KAN-159).
-		$refusal = $this->check_whitelist( $module, $values );
+		$refusal = $this->check_whitelist( $module, $values ) ?? $this->check_domain_aliases( $module, $values );
 		if ( null !== $refusal ) {
 			return $refusal;
 		}
@@ -497,6 +497,38 @@ class SettingsController extends AbstractController {
 			return $this->fail( 'loyalsec_bad_whitelist', $res['message'], 400 );
 		}
 		$values['ip_whitelist'] = $res['list'];
+		return null;
+	}
+
+	/**
+	 * Check the hardening Domain aliases when submitted: each entry must be a host name (optionally
+	 * "*." first) or an IPv4 address; a pasted scheme or trailing slash is dropped, and the cleaned,
+	 * de-duplicated list replaces the submitted one. A refused entry is a 400 naming it.
+	 *
+	 * @param string               $module Module id.
+	 * @param array<string,mixed> &$values Submitted values of that module.
+	 * @return WP_Error|null
+	 */
+	private function check_domain_aliases( string $module, array &$values ) {
+		if ( 'hardening' !== $module || ! array_key_exists( 'domain_aliases', $values ) ) {
+			return null;
+		}
+		if ( ! is_array( $values['domain_aliases'] ) ) {
+			return $this->fail( 'loyalsec_bad_domain_alias', __( 'Domain aliases must be a list of domain names.', 'loyal-security' ), 400 );
+		}
+		$res = \LoyalSecurity\Modules\Hardening\HostHeaderGuard::normalise_aliases( $values['domain_aliases'] );
+		if ( null !== $res['error'] ) {
+			return $this->fail(
+				'loyalsec_bad_domain_alias',
+				sprintf(
+					/* translators: %s: the entry the user typed that is not a domain name. */
+					__( '"%s" is not a domain name. Enter one domain per line, such as old-example.com or *.example.net, without a path.', 'loyal-security' ),
+					$res['error']
+				),
+				400
+			);
+		}
+		$values['domain_aliases'] = $res['list'];
 		return null;
 	}
 

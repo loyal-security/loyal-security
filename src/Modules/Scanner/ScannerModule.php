@@ -241,24 +241,56 @@ class ScannerModule extends AbstractModule {
 	/**
 	 * Begin a new scan: enumerate files and persist the work list.
 	 *
+	 * When the work list cannot be created or written (the storage folder is missing or read-only, or the disk is
+	 * full) no scan is started: the answer carries an empty `scan_id`, an `error` code and a `message`, one
+	 * `scan.incomplete` event says so, and no scan row exists. A scan over an empty list would otherwise finish as
+	 * "completed, 0 files" and read as a clean scan.
+	 *
 	 * @param string $type full | content | uploads | core.
-	 * @return array{scan_id:string,total:int,type:string}
+	 * @return array{scan_id:string,total:int,type:string,error?:string,message?:string}
 	 */
 	public function start( string $type = 'full' ): array {
 		$scan_id = 'scan_' . gmdate( 'YmdHis' ) . '_' . wp_generate_password( 6, false, false );
 		$walker  = new FileWalker( (array) $this->setting( 'extensions', array( 'php' ) ) );
 
-		$list  = $this->list_file( $scan_id );
-		$fh    = '' === $list ? false : fopen( $list, 'w' ); // phpcs:ignore WordPress.WP.AlternativeFunctions
-		$total = 0;
+		$list   = $this->list_file( $scan_id );
+		$fh     = '' === $list ? false : @fopen( $list, 'w' ); // phpcs:ignore WordPress.WP.AlternativeFunctions,WordPress.PHP.NoSilencedErrors -- a folder that cannot be written is reported just below.
+		$total  = 0;
+		$failed = ! $fh;
 		if ( $fh ) {
 			foreach ( $walker->roots_for( $type ) as $root ) {
 				foreach ( $walker->walk( $root ) as $path ) {
-					fwrite( $fh, self::list_line( (string) $path ) . "\n" ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite -- streaming write; loading the whole file-list into memory via WP_Filesystem would defeat the point for a large scan.
+					$line = self::list_line( (string) $path ) . "\n";
+					if ( strlen( $line ) !== @fwrite( $fh, $line ) ) { // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite,WordPress.PHP.NoSilencedErrors -- streaming write; loading the whole file-list into memory via WP_Filesystem would defeat the point for a large scan. A short or failed write (disk full) ends the list.
+						$failed = true;
+						break 2;
+					}
 					$total++;
 				}
 			}
 			fclose( $fh ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose -- matching close for the streaming write above.
+		}
+
+		if ( $failed ) {
+			if ( '' !== $list && is_file( $list ) ) {
+				Filesystem::delete( $list );
+			}
+			$message = __( 'The scan could not start because its list of files could not be written. Check that the storage folder of the plugin exists and is writable, and that the disk is not full.', 'loyal-security' );
+			try {
+				$this->logger()->log(
+					EventCatalog::SCAN_INCOMPLETE,
+					array(
+						'scan_id' => $scan_id,
+						'reason'  => 'list_unavailable',
+						'status'  => 'failed',
+						'scanned' => 0,
+						'total'   => 0,
+					)
+				);
+			} catch ( \Throwable $ignored ) {
+				unset( $ignored ); // The refusal below is the answer either way.
+			}
+			return array( 'scan_id' => '', 'total' => 0, 'type' => $type, 'error' => 'list_unavailable', 'message' => $message );
 		}
 
 		( new ScanState() )->create( $scan_id, $type, $total );

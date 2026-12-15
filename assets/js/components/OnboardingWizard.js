@@ -13,7 +13,7 @@
  * Enable/Skip choice) — both end up calling the same applySettings() with whatever's checked.
  *
  * The wizard is informational + best-effort: it tries to push the chosen settings to a batch
- * endpoint but never blocks if that endpoint is absent. Completion is recorded in localStorage
+ * endpoint; a failed save is reported and the wizard stays where it is. Completion is recorded in localStorage
  * (`loyalsec_onboarding_done`) so the OnboardingBanner stops nagging.
  */
 import { h, useState, useEffect, Fragment } from '../el.js';
@@ -226,20 +226,24 @@ export function OnboardingWizard() {
 		setBusy( true );
 		try {
 			await api.post( '/settings/batch', { settings } );
-			store.toast( __( 'Settings applied.', 'loyal-security' ), 'success' );
 		} catch ( e ) {
-			// Endpoint may not exist yet — never block the wizard on it.
-			store.toast( __( 'Settings applied (reload to see changes).', 'loyal-security' ), 'info' );
-		} finally {
-			// Reaching the end of onboarding IS "initial setup done" — shares the same
-			// loyalsec_setup_complete flag the technical Setup Wizard's own "Mark complete"
-			// step sets, so the "Finish setup" admin notice stops nagging either way. Fire this
-			// after the toast above and let the success screen render immediately regardless of
-			// outcome — never worth blocking on.
-			api.post( '/wizard/complete' ).catch( () => {} );
+			// A save that failed (the server refused it, or did not answer) is reported as that: no "applied" message,
+			// the setup is not marked complete, and the wizard stays on this screen so the choices can be tried again.
+			store.toast(
+				/* translators: %s: the reason the server gave. */
+				sprintf( __( 'The settings were not saved: %s', 'loyal-security' ), e && e.message ? e.message : __( 'unknown error', 'loyal-security' ) ),
+				'error'
+			);
 			setBusy( false );
-			setScreen( 'success' );
+			return;
 		}
+		store.toast( __( 'Settings applied.', 'loyal-security' ), 'success' );
+		// Reaching the end of onboarding IS "initial setup done" — shares the same loyalsec_setup_complete flag the
+		// technical Setup Wizard's own "Mark complete" step sets, so the "Finish setup" admin notice stops nagging
+		// either way. Never worth blocking the success screen on.
+		api.post( '/wizard/complete' ).catch( () => {} );
+		setBusy( false );
+		setScreen( 'success' );
 	};
 
 	const goHash = ( hash ) => { window.location.hash = hash; };

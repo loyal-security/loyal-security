@@ -79,18 +79,142 @@ class BanStore {
 
 	/**
 	 * Add or update many bans and rewrite the prepend's ban file once, instead of once per ban.
-	 * For bulk imports such as IP-reputation lists.
+	 * For bulk imports such as IP-reputation lists. The same rules as {@see add()} for every ban, but
+	 * written with a few set-based statements in one transaction (KAN-164): thousands of bans take
+	 * seconds, not minutes.
 	 *
 	 * @param array<int, array<string, mixed>> $bans Each: ip, and optionally reason, type, ttl, source, cidr (as for {@see add()}).
-	 * @return int Number of bans written (a feed ban for an address the site banned itself is skipped, not counted).
+	 * @return int Number of bans in force as asked: written, or already stored exactly so (a feed ban for an
+	 *             address the site banned itself is skipped, not counted).
 	 */
 	public function add_many( array $bans ): int {
-		$written = array();
+		$listed = array();
+		$result = $this->bulk_write( $bans, $listed );
+		$this->finish_bulk( $result['changed'], 0 );
+		return $result['written'];
+	}
+
+	/**
+	 * Make the stored bans of one source exactly this list (KAN-163/164): new entries are added, entries still
+	 * listed are kept as they are (their ban date stays the day they were first banned), and the source's bans
+	 * that are no longer listed are removed. Same rules as {@see add_many()} for each entry: the reputation
+	 * feed never overwrites the site's own ban, and an entry the owner allowed stays out.
+	 *
+	 * @param string                           $source The source every ban in $bans carries (for example {@see FEED_SOURCE}).
+	 * @param array<int, array<string, mixed>> $bans   As for {@see add_many()}; the source of each is set to $source.
+	 * @return int Number of listed bans in force from this source after the call.
+	 */
+	public function sync_source( string $source, array $bans ): int {
+		global $wpdb;
+		if ( '' === $source ) {
+			return 0;
+		}
+		foreach ( $bans as $i => $ban ) {
+			if ( is_array( $ban ) ) {
+				$bans[ $i ]['source'] = $source;
+			}
+		}
+		$listed = array();
+		$result = $this->bulk_write( $bans, $listed );
+
+		// Remove the source's bans that are no longer listed (and any of its rows on the allowed list). Each
+		// delete names the source again, so a row the owner took over since the read is never touched.
+		$exceptions = self::FEED_SOURCE === $source ? array_flip( self::feed_exceptions() ) : array();
+		$rows       = $wpdb->get_results( $wpdb->prepare( 'SELECT id, ip FROM %i WHERE source = %s', $this->table(), $source ), ARRAY_A ); // phpcs:ignore WordPress.DB
+		$gone       = array();
+		foreach ( (array) $rows as $row ) {
+			$key = strtolower( (string) $row['ip'] );
+			if ( ! isset( $listed[ $key ] ) || isset( $exceptions[ $key ] ) ) {
+				$gone[] = (int) $row['id'];
+			}
+		}
+		$removed = 0;
+		foreach ( array_chunk( $gone, self::BULK_CHUNK ) as $chunk ) {
+			$removed += (int) $wpdb->query( // phpcs:ignore WordPress.DB
+				$wpdb->prepare( // phpcs:ignore WordPress.DB.PreparedSQLPlaceholders -- one %d per id, built from the count of $chunk.
+					'DELETE FROM %i WHERE source = %s AND id IN (' . implode( ',', array_fill( 0, count( $chunk ), '%d' ) ) . ')',
+					array_merge( array( $this->table(), $source ), $chunk )
+				)
+			);
+		}
+		$this->finish_bulk( $result['changed'], $removed );
+		return $result['written'];
+	}
+
+	/** Most rows read, inserted or deleted by one statement of a bulk write. */
+	private const BULK_CHUNK = 500;
+
+	/** Bulk writes running in this request ({@see in_bulk()}). */
+	private static int $bulk_depth = 0;
+
+	/**
+	 * Whether a bulk write is announcing its bans right now. A listener that rebuilds something from the whole
+	 * ban list (the web-server block) waits for `loyalsec_bans_bulk_written` instead of rebuilding per ban.
+	 */
+	public static function in_bulk(): bool {
+		return self::$bulk_depth > 0;
+	}
+
+	/**
+	 * After a bulk write: one ban-file sync, the ban-added action for every ban that changed (with
+	 * {@see in_bulk()} true), one ban-removed action for a bulk removal, then `loyalsec_bans_bulk_written`.
+	 *
+	 * @param array<int, array<string, mixed>> $changed Bans written or changed.
+	 * @param int                              $removed Rows removed.
+	 */
+	private function finish_bulk( array $changed, int $removed ): void {
+		if ( ! $changed && ! $removed ) {
+			return;
+		}
+		$this->sync_to_file();
+		++self::$bulk_depth;
+		try {
+			foreach ( $changed as $ban ) {
+				$this->announce( $ban );
+			}
+			if ( $removed ) {
+				/** This action is documented in src/Modules/Firewall/BanStore.php */
+				do_action( 'loyalsec_ban_removed', '' );
+			}
+		} finally {
+			--self::$bulk_depth;
+		}
+		/**
+		 * Fires once after a bulk ban write ({@see add_many()}, {@see sync_source()}), after the per-ban actions.
+		 *
+		 * @since 1.6.2
+		 *
+		 * @param int $changed Bans added or changed.
+		 * @param int $removed Bans removed.
+		 */
+		do_action( 'loyalsec_bans_bulk_written', count( $changed ), $removed );
+	}
+
+	/**
+	 * Write many bans with a few statements (no file sync, no action). Each ban follows exactly the rules of
+	 * {@see write_row()}: new entries go in with multi-row inserts, existing rows get the
+	 * {@see merged_update()} only when it changes something, and anything unusual (an entry listed twice, a
+	 * range stored the old way, a row gone since the read) is handed to write_row() one at a time. The
+	 * set-based statements run in one transaction, so the database does not flush to disk once per row. A
+	 * failed statement (another request inserted one of the entries, a deadlock) rolls the whole
+	 * transaction back, because a deadlock already undid all of it: the write is planned again from what is
+	 * stored now and tried once more, and when that fails too, every entry is written on its own. The count
+	 * and the announced bans are only ever what was really stored.
+	 *
+	 * @param array<int, array<string, mixed>> $bans   Raw bans (as for {@see add_many()}).
+	 * @param array<string, bool>              $listed Filled with the row key of every valid entry, written or not.
+	 * @return array{written: int, changed: array<int, array<string, mixed>>}
+	 */
+	private function bulk_write( array $bans, array &$listed ): array {
+		$proxies    = self::proxy_ranges();
+		$exceptions = array_flip( self::feed_exceptions() );
+		$fresh      = array(); // Row key => ban, the first write of each entry.
+		$again      = array(); // Second writes of an entry, written one by one through write_row() after the first.
 		foreach ( $bans as $ban ) {
 			if ( ! is_array( $ban ) ) {
 				continue;
 			}
-			$ban = self::canonical_ban(
+			$ban  = self::canonical_ban(
 				array(
 					'ip'     => (string) ( $ban['ip'] ?? '' ),
 					'reason' => (string) ( $ban['reason'] ?? '' ),
@@ -100,25 +224,258 @@ class BanStore {
 					'cidr'   => (string) ( $ban['cidr'] ?? '' ),
 				)
 			);
+			$ip   = (string) $ban['ip'];
+			$cidr = (string) $ban['cidr'];
+			if ( ( '' === $cidr && ! Ip::is_valid( $ip ) ) || self::is_proxy_address( $ip, $cidr, $proxies ) ) {
+				continue;
+			}
+			$key            = self::row_key( $ip, $cidr );
+			$listed[ $key ] = true;
+			if ( self::FEED_SOURCE === (string) $ban['source'] && isset( $exceptions[ $key ] ) ) {
+				continue; // An entry the owner allowed stays out of the feed's bans (KAN-156).
+			}
+			if ( isset( $fresh[ $key ] ) ) {
+				$again[] = $ban; // A second write of the same entry merges with the first, as two add() calls would.
+				continue;
+			}
+			$fresh[ $key ] = $ban;
+		}
+
+		$written = 0;
+		$changed = array();
+		$plan    = null;
+		$slow    = array();
+		for ( $attempt = 0; $attempt < 2; $attempt++ ) {
+			$plan = $this->bulk_plan( $fresh );
+			$done = $this->bulk_apply( $plan['inserts'], $plan['updates'] );
+			if ( null !== $done ) {
+				$written = $plan['unchanged'] + $done['written'];
+				$changed = $done['changed'];
+				$slow    = array_merge( $plan['slow'], $done['slow'] );
+				$plan    = null;
+				break;
+			}
+		}
+		if ( null !== $plan ) {
+			// Both tries failed and nothing of them stayed: every entry that needs a write goes on its own.
+			$written = $plan['unchanged'];
+			$slow    = array_merge( $plan['slow'], array_column( $plan['inserts'], 1 ), array_column( $plan['updates'], 2 ) );
+		}
+		foreach ( array_merge( $slow, $again ) as $ban ) {
 			if ( self::ROW_WRITTEN === $this->write_row( $ban ) ) {
-				$written[] = $ban;
+				++$written;
+				$changed[] = $ban;
 			}
 		}
-		if ( $written ) {
-			$this->sync_to_file();
-			foreach ( $written as $ban ) {
-				$this->announce( $ban );
-			}
-		}
-		return count( $written );
+		return array(
+			'written' => $written,
+			'changed' => $changed,
+		);
 	}
 
 	/**
-	 * Whether an address or range belongs to a proxy in front of the site (Cloudflare's edge or a
-	 * configured trusted proxy). Those addresses carry many visitors' traffic, so banning one
-	 * would block real visitors instead of the attacker.
+	 * What a bulk write has to do, from the rows stored now: which entries are new (inserts), which stored rows
+	 * change (updates), which are already stored exactly so (counted, not written), and which go through
+	 * write_row() one by one.
+	 *
+	 * @param array<string, array<string, mixed>> $fresh Row key => canonical ban, each entry once.
+	 * @return array{unchanged: int, inserts: array<int, array>, updates: array<int, array>, slow: array<int, array<string, mixed>>}
 	 */
-	public static function is_proxy_address( string $ip, string $cidr = '' ): bool {
+	private function bulk_plan( array $fresh ): array {
+		global $wpdb;
+		// The stored rows of these entries, and of the base address of every range (a range stored the old way).
+		$lookup = array();
+		foreach ( $fresh as $key => $ban ) {
+			$lookup[ $key ] = true;
+			if ( '' !== (string) $ban['cidr'] ) {
+				$lookup[ explode( '/', (string) $key, 2 )[0] ] = true;
+			}
+		}
+		$existing = array();
+		foreach ( array_chunk( array_keys( $lookup ), self::BULK_CHUNK ) as $chunk ) {
+			$rows = $wpdb->get_results( // phpcs:ignore WordPress.DB
+				$wpdb->prepare( // phpcs:ignore WordPress.DB.PreparedSQLPlaceholders -- one %s per key, built from the count of $chunk.
+					'SELECT id, ip, cidr, reason, created_at, type, source, expires_at, hits FROM %i WHERE ip IN (' . implode( ',', array_fill( 0, count( $chunk ), '%s' ) ) . ')',
+					array_merge( array( $this->table() ), array_map( 'strval', $chunk ) )
+				),
+				ARRAY_A
+			);
+			foreach ( (array) $rows as $row ) {
+				$existing[ strtolower( (string) $row['ip'] ) ] = $row;
+			}
+		}
+
+		$now       = time();
+		$unchanged = 0;
+		$inserts   = array();
+		$updates   = array();
+		$slow      = array();
+		foreach ( $fresh as $key => $ban ) {
+			$key  = (string) $key;
+			$row  = $existing[ $key ] ?? null;
+			$cidr = (string) $ban['cidr'];
+			if ( '' === $cidr && $row && ! empty( $row['cidr'] ) ) {
+				$slow[] = $ban; // A range stored the old way sits on this address: write_row() moves it first.
+				continue;
+			}
+			if ( '' !== $cidr && ! $row ) {
+				$base = $existing[ explode( '/', $key, 2 )[0] ] ?? null;
+				if ( $base && strtolower( (string) $base['cidr'] ) === $key ) {
+					$slow[] = $ban; // This range, stored the old way: write_row() moves it to its own key.
+					continue;
+				}
+			}
+			$expires = ( 'permanent' !== (string) $ban['type'] && $ban['ttl'] ) ? gmdate( 'Y-m-d H:i:s', $now + (int) $ban['ttl'] ) : null;
+			if ( ! $row ) {
+				$inserts[] = array( $key, $ban, $expires );
+				continue;
+			}
+			if ( self::FEED_SOURCE === (string) $ban['source'] && self::FEED_SOURCE !== (string) $row['source'] && self::row_in_force( $row ) ) {
+				continue; // The site's own ban in force stays (see write_row()).
+			}
+			$update = $this->merged_update( $row, $ban, $expires );
+			if ( (string) $row['ip'] !== $key ) {
+				$update['ip'] = $key;
+			}
+			if ( self::row_has( $row, $update ) ) {
+				++$unchanged; // Already stored exactly so (a feed entry listed again): nothing to write or announce.
+				continue;
+			}
+			$updates[] = array( (int) $row['id'], $update, $ban, $row );
+		}
+		return compact( 'unchanged', 'inserts', 'updates', 'slow' );
+	}
+
+	/**
+	 * Run the inserts and updates of a {@see bulk_plan()} in one transaction.
+	 *
+	 * @param array<int, array> $inserts Each: row key, ban, expiry.
+	 * @param array<int, array> $updates Each: row id, columns, ban, the row as the plan read it.
+	 * @return array{written: int, changed: array<int, array<string, mixed>>, slow: array<int, array<string, mixed>>}|null
+	 *         Null when a statement failed inside the transaction and all of it was rolled back.
+	 */
+	private function bulk_apply( array $inserts, array $updates ): ?array {
+		global $wpdb;
+		$written = 0;
+		$changed = array();
+		$slow    = array();
+		if ( ! $inserts && ! $updates ) {
+			return compact( 'written', 'changed', 'slow' );
+		}
+		$quiet = $wpdb->suppress_errors( true );
+		// Only a transactional table can undo a failed statement. On any other (MyISAM) every statement stands as it
+		// ran, so the plain path below runs: a failed statement's entries go one by one through write_row().
+		$started   = $this->transactional() && false !== $wpdb->query( 'START TRANSACTION' ); // phpcs:ignore WordPress.DB
+		$committed = false;
+		try {
+			$created = gmdate( 'Y-m-d H:i:s' );
+			foreach ( array_chunk( $inserts, self::BULK_CHUNK ) as $chunk ) {
+				// The same seven placeholders per row; an empty cidr or expiry is stored as NULL, as add() stores it.
+				$args = array( $this->table() );
+				foreach ( $chunk as $one ) {
+					list( $key, $ban, $expires ) = $one;
+					array_push( $args, $key, (string) $ban['cidr'], mb_substr( (string) $ban['reason'], 0, 191 ), (string) $ban['type'], (string) $ban['source'], $created, (string) $expires );
+				}
+				$done = $wpdb->query( // phpcs:ignore WordPress.DB
+					$wpdb->prepare( // phpcs:ignore WordPress.DB.PreparedSQLPlaceholders -- one group of seven placeholders per row of $chunk, seven values each in $args.
+						'INSERT INTO %i (ip, cidr, reason, type, source, created_at, expires_at) VALUES ' . implode( ', ', array_fill( 0, count( $chunk ), "(%s, NULLIF(%s, ''), %s, %s, %s, %s, NULLIF(%s, ''))" ) ),
+						$args
+					)
+				);
+				if ( false === $done || (int) $done !== count( $chunk ) ) {
+					if ( $started ) {
+						return null; // Most likely another request inserted one of these entries just now; rolled back below.
+					}
+					foreach ( $chunk as $one ) {
+						$slow[] = $one[1]; // No transaction: the statement wrote nothing (or part), each entry goes again on its own.
+					}
+					continue;
+				}
+				foreach ( $chunk as $one ) {
+					++$written;
+					$changed[] = $one[1];
+				}
+			}
+			foreach ( $updates as $one ) {
+				list( $id, $update, $ban, $seen ) = $one;
+				// Only the row as it was planned: the plan read it without a lock, so the owner may have banned the
+				// address in between (or the row ran out and was cleaned up). Then 0 rows change, and write_row()
+				// decides again from what is stored now, never overwriting the owner's ban with the feed's.
+				$where = array(
+					'id'         => $id,
+					'source'     => (string) $seen['source'],
+					'type'       => (string) $seen['type'],
+					'expires_at' => $seen['expires_at'],
+				);
+				$done  = $wpdb->update( $this->table(), $update, $where ); // phpcs:ignore WordPress.DB
+				if ( false === $done && $started ) {
+					return null;
+				}
+				if ( ! $done ) {
+					$slow[] = $ban; // Changed or gone since the read (or, without a transaction, the update failed).
+					continue;
+				}
+				++$written;
+				$changed[] = $ban;
+			}
+			if ( $started && false === $wpdb->query( 'COMMIT' ) ) { // phpcs:ignore WordPress.DB
+				return null;
+			}
+			$committed = true;
+			return compact( 'written', 'changed', 'slow' );
+		} finally {
+			// Anything but a commit (a failed statement, an exception) rolls the whole transaction back.
+			if ( $started && ! $committed ) {
+				$wpdb->query( 'ROLLBACK' ); // phpcs:ignore WordPress.DB
+			}
+			$wpdb->suppress_errors( $quiet );
+		}
+	}
+
+	/** @var array<string, bool> Per table: whether it can roll back ({@see transactional()}), read once per request. */
+	private static array $transactional = array();
+
+	/** Engines that can undo a transaction (as {@see \LoyalSecurity\Modules\Integrity\Baseline} lists them). */
+	private const TRANSACTIONAL_ENGINES = array( 'innodb', 'xtradb', 'tokudb', 'rocksdb', 'ndbcluster', 'ndb' );
+
+	/**
+	 * Whether the ban table can roll a transaction back (InnoDB and the like; not MyISAM, which ignores ROLLBACK).
+	 * Unknown counts as no: the plain path is always correct, only slower.
+	 */
+	private function transactional(): bool {
+		global $wpdb;
+		$table = $this->table();
+		if ( ! isset( self::$transactional[ $table ] ) ) {
+			$engine                        = $wpdb->get_var( $wpdb->prepare( 'SELECT ENGINE FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = %s', $table ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- schema inspection, once per request.
+			self::$transactional[ $table ] = in_array( strtolower( (string) $engine ), self::TRANSACTIONAL_ENGINES, true );
+		}
+		return self::$transactional[ $table ];
+	}
+
+	/**
+	 * Whether a stored row already holds every column of an update (so writing it would change nothing).
+	 *
+	 * @param array<string, mixed> $row    The stored row.
+	 * @param array<string, mixed> $update Columns to write.
+	 */
+	private static function row_has( array $row, array $update ): bool {
+		foreach ( $update as $col => $value ) {
+			$have = $row[ $col ] ?? null;
+			if ( null === $value || null === $have ) {
+				if ( null !== $value || null !== $have ) {
+					return false;
+				}
+				continue;
+			}
+			if ( (string) $have !== (string) $value ) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	/** Cloudflare's edge and the configured trusted proxies ({@see is_proxy_address()}). */
+	private static function proxy_ranges(): array {
 		$proxies = Ip::CLOUDFLARE_RANGES;
 		try {
 			$settings = \LoyalSecurity\Plugin::instance()->container()->make( 'settings' );
@@ -127,6 +484,20 @@ class BanStore {
 			// Settings not available (very early or during uninstall): Cloudflare's ranges still apply.
 			unset( $e );
 		}
+		return $proxies;
+	}
+
+	/**
+	 * Whether an address or range belongs to a proxy in front of the site (Cloudflare's edge or a
+	 * configured trusted proxy). Those addresses carry many visitors' traffic, so banning one
+	 * would block real visitors instead of the attacker.
+	 *
+	 * @param string             $ip      Address.
+	 * @param string             $cidr    Range ('' for the address alone).
+	 * @param array<string>|null $proxies The proxy list when the caller already has it (a bulk write); null reads it.
+	 */
+	public static function is_proxy_address( string $ip, string $cidr = '', ?array $proxies = null ): bool {
+		$proxies = $proxies ?? self::proxy_ranges();
 		if ( '' === $cidr ) {
 			return Ip::is_valid( $ip ) && Ip::in_ranges( $ip, $proxies );
 		}
@@ -164,8 +535,8 @@ class BanStore {
 	 *
 	 * A reputation-feed write never overwrites a ban that is still in force and was not made by the feed
 	 * (manual, brute-force, burst, honeypot ...): the owner's ban stays, and would otherwise vanish from the
-	 * site's list and be deleted when the feed stops listing the address. Any other write onto a feed row
-	 * takes it over (the explicit ban wins).
+	 * site's list and be deleted when the feed stops listing the address. Other writes onto a feed row follow
+	 * {@see merged_update()}.
 	 *
 	 * @param array<string, mixed> $ban ip, reason, type, ttl, source, cidr.
 	 * @return int One of the ROW_* constants.
@@ -285,7 +656,9 @@ class BanStore {
 	/**
 	 * The columns to write onto an existing row (KAN-168). Precedence:
 	 * - A ban that has run out (not yet cleaned up) is replaced by the new one, which starts now.
-	 * - A reputation-feed row is taken over by any other write (the explicit ban wins).
+	 * - A reputation-feed row is taken over by the owner's own ban (the explicit ban wins). An automatic ban
+	 *   takes it over only when it is at least as strong; a shorter one leaves the feed's ban as it is
+	 *   (KAN-178: a one-hour brute-force ban never turns a permanent feed ban into a one-hour one).
 	 * - Otherwise the ban in force is only ever extended: a write never shortens it, so a temporary ban
 	 *   cannot downgrade a permanent one and a short ban cannot cut a long one (the longer expiry stays;
 	 *   to end a ban early, remove it). The reason and source follow the stronger party: the owner's own
@@ -314,8 +687,16 @@ class BanStore {
 		if ( $was_expired || self::is_unset_date( (string) $row['created_at'] ) ) {
 			$update['created_at'] = gmdate( 'Y-m-d H:i:s' );
 		}
-		if ( ! self::row_in_force( $row ) || self::FEED_SOURCE === (string) $row['source'] ) {
+		if ( ! self::row_in_force( $row ) ) {
 			return $update;
+		}
+		$feed_row = self::FEED_SOURCE === (string) $row['source'];
+		if ( $feed_row && self::FEED_SOURCE === (string) $ban['source'] ) {
+			unset( $update['hits'] ); // The feed listing an entry again is the same ban: it keeps its hit count (and its date, above).
+			return $update;
+		}
+		if ( $feed_row && 'manual' === (string) $ban['source'] ) {
+			return $update; // The owner's own ban replaces the feed's as it is asked (when it runs out, the next feed refresh lists the entry again).
 		}
 
 		if ( 'permanent' === $type ) {
@@ -330,6 +711,14 @@ class BanStore {
 		if ( ! $new_longer ) {
 			$update['type']       = $row['type'];
 			$update['expires_at'] = $row['expires_at'];
+			if ( $feed_row ) {
+				// An automatic ban on an entry the feed lists for longer (KAN-178): the feed's ban stays as it is,
+				// with its reason and source, so the feed still manages it. The address is banned either way.
+				// Accepted trade-off: when the feed drops the entry before the shorter automatic ban would have
+				// ended, the feed refresh removes the ban, and that remaining time with it.
+				unset( $update['reason'], $update['source'], $update['cidr'], $update['hits'] );
+				return $update;
+			}
 		}
 		$owner_new = 'manual' === (string) $ban['source'];
 		$owner_old = 'manual' === (string) $row['source'];
@@ -370,20 +759,102 @@ class BanStore {
 	/**
 	 * Remove a ban by IP, in any spelling of the address.
 	 *
+	 * A range ("203.0.113.0/24") removes that range, also when it is still stored the old way (its base
+	 * address in the `ip` column, KAN-178): the dashboard names the entry a row shows, so a Remove click on a
+	 * row that moved since the list was loaded still lifts what the row showed. An address removes the row
+	 * stored under that address.
+	 *
 	 * @param string $ip       Address (or range).
 	 * @param bool   $by_owner False for a lift the plugin makes by itself (an administrator's own address): it is not
 	 *                         evidence about the limit that made the ban, so it is not written to the lifted-ban log.
 	 */
 	public function remove( string $ip, bool $by_owner = true ): bool {
+		return $this->delete_matching( Ip::canonical_cidr( $ip ), '', $by_owner ) > 0;
+	}
+
+	/**
+	 * Remove the ban on an address or range only while it still comes from one source: what an automatic actor
+	 * (Sentinel) undoes. A ban the owner made, or took over, since then is the owner's and stays (KAN-178): when
+	 * Sentinel only extended the owner's ban, undoing Sentinel's action leaves the owner's ban in place.
+	 *
+	 * @param string $ip     Address (or range), any spelling.
+	 * @param string $source The source the ban must still have (for example `ai_sentinel`).
+	 * @return bool|string True when the ban was removed, or when there is no ban there any more (it ran out or was
+	 *                     lifted). The source of the ban that keeps the entry banned, when one from another source
+	 *                     holds it now (the owner's `manual`, a later automatic ban) or a range in force covers the
+	 *                     address: a non-empty string, so a caller that only tests for success still reads it as done. False when the database could not be read or written.
+	 */
+	public function remove_if_source( string $ip, string $source ): bool|string {
 		global $wpdb;
-		$ip      = Ip::canonical_cidr( $ip );
-		$sources = (array) $wpdb->get_col( $wpdb->prepare( 'SELECT source FROM %i WHERE ip = %s', $this->table(), $ip ) ); // phpcs:ignore WordPress.DB
-		$deleted = $wpdb->delete( $this->table(), array( 'ip' => $ip ) ); // phpcs:ignore WordPress.DB
+		$key = Ip::canonical_cidr( $ip );
+		if ( '' === $key || '' === $source ) {
+			return false;
+		}
+		$deleted = $this->delete_matching( $key, $source, false );
+		if ( $deleted < 0 ) {
+			return false;
+		}
+		$now = gmdate( 'Y-m-d H:i:s' );
+		if ( 0 === $deleted ) {
+			// Nothing of that source was there: is the entry banned by someone else now (a ban still in force)?
+			if ( false !== strpos( $key, '/' ) ) {
+				$other = $wpdb->get_var( $wpdb->prepare( "SELECT source FROM %i WHERE ( ip = %s OR ( ip = %s AND cidr = %s ) ) AND ( type = 'permanent' OR expires_at IS NULL OR expires_at > %s ) ORDER BY id ASC LIMIT 1", $this->table(), $key, explode( '/', $key, 2 )[0], $key, $now ) ); // phpcs:ignore WordPress.DB
+			} else {
+				$other = $wpdb->get_var( $wpdb->prepare( "SELECT source FROM %i WHERE ip = %s AND ( type = 'permanent' OR expires_at IS NULL OR expires_at > %s ) LIMIT 1", $this->table(), $key, $now ) ); // phpcs:ignore WordPress.DB
+			}
+			if ( '' !== (string) $wpdb->last_error ) {
+				return false;
+			}
+			if ( null !== $other ) {
+				$other = (string) $other;
+				if ( $source === $other ) {
+					return false; // Still there: the delete lost a race with another write of the same source.
+				}
+				return '' !== $other ? $other : 'manual';
+			}
+		}
+		// The address's own ban is gone (or there was none), but a range in force may still hold it.
+		if ( false === strpos( $key, '/' ) ) {
+			$range = $this->covering_range( $key );
+			if ( '' !== $range ) {
+				$other = (string) $wpdb->get_var( $wpdb->prepare( "SELECT source FROM %i WHERE cidr = %s AND ( type = 'permanent' OR expires_at IS NULL OR expires_at > %s ) ORDER BY id ASC LIMIT 1", $this->table(), $range, $now ) ); // phpcs:ignore WordPress.DB
+				return '' !== $other ? $other : 'manual';
+			}
+		}
+		return true;
+	}
+
+	/**
+	 * Delete the ban stored for one row key (see {@see remove()} for what an address and a range match), then
+	 * sync the ban file and fire the removal action.
+	 *
+	 * @param string $key      Canonical address or range.
+	 * @param string $source   Only a ban with this source ('' = any).
+	 * @param bool   $by_owner Written to the lifted-ban log.
+	 * @return int Rows deleted; -1 when the delete failed.
+	 */
+	private function delete_matching( string $key, string $source, bool $by_owner ): int {
+		global $wpdb;
+		if ( '' === $key ) {
+			return 0;
+		}
+		if ( false !== strpos( $key, '/' ) ) {
+			$base    = explode( '/', $key, 2 )[0];
+			$sources = (array) $wpdb->get_col( $wpdb->prepare( "SELECT source FROM %i WHERE ( ip = %s OR ( ip = %s AND cidr = %s ) ) AND ( %s = '' OR source = %s )", $this->table(), $key, $base, $key, $source, $source ) ); // phpcs:ignore WordPress.DB
+			$deleted = $wpdb->query( $wpdb->prepare( "DELETE FROM %i WHERE ( ip = %s OR ( ip = %s AND cidr = %s ) ) AND ( %s = '' OR source = %s )", $this->table(), $key, $base, $key, $source, $source ) ); // phpcs:ignore WordPress.DB
+		} else {
+			$sources = (array) $wpdb->get_col( $wpdb->prepare( "SELECT source FROM %i WHERE ip = %s AND ( %s = '' OR source = %s )", $this->table(), $key, $source, $source ) ); // phpcs:ignore WordPress.DB
+			$deleted = $wpdb->query( $wpdb->prepare( "DELETE FROM %i WHERE ip = %s AND ( %s = '' OR source = %s )", $this->table(), $key, $source, $source ) ); // phpcs:ignore WordPress.DB
+		}
+		if ( false === $deleted ) {
+			return -1;
+		}
 		$this->sync_to_file();
+		$ip = $key;
 		if ( $deleted ) {
-			$source = (string) ( $sources[0] ?? '' );
+			$made_by = (string) ( $sources[0] ?? '' );
 			if ( $by_owner ) {
-				self::note_lift( $ip, $source );
+				self::note_lift( $ip, $made_by );
 			}
 			/**
 			 * Fires after a ban is removed. Used by integrations that mirror the ban list elsewhere
@@ -392,9 +863,9 @@ class BanStore {
 			 * @param string $ip     Unbanned address.
 			 * @param string $source What had made the ban (`ddos`, `manual`, `sentinel` and so on); '' when unknown.
 			 */
-			do_action( 'loyalsec_ban_removed', $ip, $source );
+			do_action( 'loyalsec_ban_removed', $ip, $made_by );
 		}
-		return (bool) $deleted;
+		return (int) $deleted;
 	}
 
 	/** Option: the bans the owner lifted lately (time, source, a short hash of the address), newest last. */
@@ -535,7 +1006,7 @@ class BanStore {
 			ARRAY_A
 		);
 		if ( $row ) {
-			// NULL expiry is treated as permanent regardless of type â€” this matches the
+			// NULL expiry is treated as permanent regardless of type - this matches the
 			// prepend exactly (sync_to_file() maps it to expiry 0, which FileStore::is_banned()
 			// reads as permanent), so both modes agree.
 			if ( 'permanent' === $row['type'] || null === $row['expires_at'] ) {
@@ -546,18 +1017,29 @@ class BanStore {
 			}
 			// An EXPIRED exact match must not short-circuit the range check below: the IP can
 			// still sit inside a permanently banned CIDR block (a lapsed 1-hour ban on one
-			// address was un-banning it from its whole banned /24 â€” while the prepend's
+			// address was un-banning it from its whole banned /24 - while the prepend's
 			// FileStore, which does fall through to ranges, kept blocking it: mode drift).
 		}
 
 		// CIDR ranges: the ban file mirrors every range with a sorted index (sync_to_file()), so
 		// use its binary search rather than matching each range in turn on every request.
+		$now = gmdate( 'Y-m-d H:i:s' );
 		$dir = self::storage_dir();
 		if ( '' !== $dir && is_file( $dir . '/bans.json' ) ) {
-			return ( new FileStore( $dir ) )->in_banned_range( $ip );
+			if ( ! ( new FileStore( $dir ) )->in_banned_range( $ip ) ) {
+				return false;
+			}
+			// The file lists ranges without their end, so a temporary range that ran out stays in it until the
+			// next clean-up (KAN-178). Only when such a range holds this address is the database asked whether a
+			// range still in force does too.
+			$lapsed = $wpdb->get_col( $wpdb->prepare( "SELECT cidr FROM %i WHERE cidr IS NOT NULL AND cidr <> '' AND type <> %s AND expires_at IS NOT NULL AND expires_at <= %s", $this->table(), 'permanent', $now ) ); // phpcs:ignore WordPress.DB
+			if ( ! $lapsed || ! Ip::in_ranges( $ip, array_map( 'strval', $lapsed ) ) ) {
+				return true;
+			}
+			return '' !== $this->covering_range( $ip );
 		}
-		$ranges = $wpdb->get_col( $wpdb->prepare( "SELECT cidr FROM %i WHERE cidr IS NOT NULL", $this->table() ) ); // phpcs:ignore WordPress.DB
-		return $ranges && Ip::in_ranges( $ip, $ranges );
+		$ranges = $wpdb->get_col( $wpdb->prepare( "SELECT cidr FROM %i WHERE cidr IS NOT NULL AND cidr <> '' AND ( type = %s OR expires_at IS NULL OR expires_at > %s )", $this->table(), 'permanent', $now ) ); // phpcs:ignore WordPress.DB
+		return $ranges && Ip::in_ranges( $ip, array_map( 'strval', $ranges ) );
 	}
 
 	/**
@@ -841,7 +1323,26 @@ class BanStore {
 	}
 
 	/**
-	 * Mirror the active ban list into the WAF prepend's flat file.
+	 * Remove the temporary bans that ran out, and rewrite the ban file when any did (the file lists ranges
+	 * without their end, so a temporary range leaves it here). Run by the hourly ban clean-up.
+	 *
+	 * @return int Rows removed.
+	 */
+	public function purge_expired(): int {
+		global $wpdb;
+		$deleted = (int) $wpdb->query( // phpcs:ignore WordPress.DB
+			$wpdb->prepare( 'DELETE FROM %i WHERE type = %s AND expires_at IS NOT NULL AND expires_at < %s', $this->table(), 'temporary', gmdate( 'Y-m-d H:i:s' ) )
+		);
+		if ( $deleted > 0 ) {
+			$this->sync_to_file();
+		}
+		return $deleted;
+	}
+
+	/**
+	 * Mirror the active ban list into the WAF prepend's flat file. A ban that ran out and was not cleaned up
+	 * yet is left out (KAN-178): the file keeps no end for a range, so an expired temporary range written
+	 * here would stay banned in Optimized Mode.
 	 */
 	public function sync_to_file(): void {
 		global $wpdb;
@@ -849,7 +1350,7 @@ class BanStore {
 		$ips    = array();
 		$ranges = array();
 
-		$rows = $wpdb->get_results( $wpdb->prepare( "SELECT ip, cidr, type, expires_at FROM %i", $this->table() ), ARRAY_A ); // phpcs:ignore WordPress.DB
+		$rows = $wpdb->get_results( $wpdb->prepare( 'SELECT ip, cidr, type, expires_at FROM %i WHERE type = %s OR expires_at IS NULL OR expires_at > %s', $this->table(), 'permanent', gmdate( 'Y-m-d H:i:s' ) ), ARRAY_A ); // phpcs:ignore WordPress.DB
 		foreach ( (array) $rows as $row ) {
 			if ( ! empty( $row['cidr'] ) ) {
 				$ranges[] = $row['cidr'];
@@ -875,10 +1376,10 @@ class BanStore {
 	}
 
 	/**
-	 * One-time upgrade (LOYALSEC_DB_VERSION 1.4.0, run by {@see \LoyalSecurity\Core\Installer}):
+	 * Upgrade step (LOYALSEC_DB_VERSION 1.4.0, again for 1.4.2; run by {@see \LoyalSecurity\Core\Installer}):
 	 * rewrite stored addresses into their canonical spelling, so bans saved before lookups were
-	 * canonicalised still match. Then refresh the prepend's ban file, whose keys must use the same
-	 * spelling â€” on `init` when called earlier, because the private storage folder is only
+	 * canonicalised still match, and (1.4.2) move ranges stored the old way to their own key. Then
+	 * refresh the prepend's ban file, whose keys must use the same spelling, on `init` when called earlier, because the private storage folder is only
 	 * settled after the storage migration (init priority 0).
 	 */
 	public static function upgrade_stored_ips(): bool {
@@ -899,10 +1400,13 @@ class BanStore {
 	}
 
 	/**
-	 * Rewrite every stored ban into the canonical spelling of its address. Rows that turn out to
-	 * be the same address are merged into one: the strongest ban is kept (permanent, else the
-	 * latest expiry, then a range over a single address, then the oldest row) and the others are
-	 * deleted BEFORE it is renamed, so the unique `ip` key is never hit. Idempotent: a second run
+	 * Rewrite every stored ban into the canonical spelling of its address, and every range into its own
+	 * key (the range itself in `ip`; 1.5.x stored its base address there). Rows that turn out to be the
+	 * same address or the same range are merged into one: the strongest ban in force is kept as it is
+	 * (permanent, else the latest expiry), so a merge never shortens a ban; between equally strong ones the
+	 * site's own over the reputation feed's, then a range, then the oldest row; the others are deleted BEFORE
+	 * it is renamed, so the unique `ip`
+	 * key is never hit. Idempotent: a second run
 	 * finds nothing to change. The rewrite is atomic: any failed read or write rolls back,
 	 * and the caller leaves the old database version in place so the next request can retry.
 	 *
@@ -922,21 +1426,45 @@ class BanStore {
 			}
 			$started = true;
 			$rows = $wpdb->get_results( // phpcs:ignore WordPress.DB
-				$wpdb->prepare( "SELECT id, ip, cidr, type, expires_at FROM %i ORDER BY id ASC FOR UPDATE", $this->table() ),
+				$wpdb->prepare( "SELECT id, ip, cidr, type, source, expires_at FROM %i ORDER BY id ASC FOR UPDATE", $this->table() ),
 				ARRAY_A
 			);
 			if ( ! is_array( $rows ) || '' !== $wpdb->last_error ) {
 				return false;
 			}
+			// One group per ban as it is keyed now (see row_key()): a range by its range, also when it is still
+			// stored the old way (its base address in `ip`, KAN-178), so it meets the same range stored the new
+			// way (a feed row) and the two become one row; an address by its address.
 			$groups = array();
 			foreach ( (array) $rows as $row ) {
-				$groups[ Ip::canonical_cidr( (string) $row['ip'] ) ][] = $row;
+				$range = empty( $row['cidr'] ) ? '' : Ip::canonical_cidr( (string) $row['cidr'] );
+				$key   = false !== strpos( $range, '/' ) ? $range : Ip::canonical_cidr( (string) $row['ip'] );
+				$groups[ $key ][] = $row;
 			}
+			// Ranges first: moving a range stored the old way to its own key frees its base address, which an
+			// address's row may be renamed to below.
+			uksort(
+				$groups,
+				static function ( $a, $b ) {
+					return array( false === strpos( (string) $a, '/' ), (string) $a ) <=> array( false === strpos( (string) $b, '/' ), (string) $b );
+				}
+			);
 
+			$now      = gmdate( 'Y-m-d H:i:s' );
 			$strength = static function ( array $row ): string {
 				// Sorts as text: 'z' (permanent, or no expiry, which is_banned() also reads as
 				// permanent) above any 'Y-m-d H:i:s' expiry.
 				return ( 'permanent' === $row['type'] || null === $row['expires_at'] ) ? 'z' : (string) $row['expires_at'];
+			};
+			// Which row of a group is kept: the strongest ban in force (permanent, else the latest expiry), so a
+			// merge never shortens a ban; between equally strong ones the site's own over the reputation feed's
+			// (the next feed refresh would delete a feed row, and the owner's ban with it), then a range, then the
+			// oldest. A stronger row from another source is kept as it is, its source managing it, as
+			// merged_update() does: the owner's one-hour ban never becomes a permanent ban of the owner's that
+			// nothing would ever lift.
+			$rank = static function ( array $row ) use ( $strength, $now ): array {
+				$in_force = 'z' === $strength( $row ) || (string) $row['expires_at'] > $now;
+				return array( $in_force, $strength( $row ), self::FEED_SOURCE !== (string) ( $row['source'] ?? '' ), ! empty( $row['cidr'] ), -(int) $row['id'] );
 			};
 
 			$changed = 0;
@@ -948,8 +1476,8 @@ class BanStore {
 				}
 				usort(
 					$group,
-					static function ( $a, $b ) use ( $strength ) {
-						return array( $strength( $b ), ! empty( $b['cidr'] ), -(int) $b['id'] ) <=> array( $strength( $a ), ! empty( $a['cidr'] ), -(int) $a['id'] );
+					static function ( $a, $b ) use ( $rank ) {
+						return $rank( $b ) <=> $rank( $a );
 					}
 				);
 				$keep = array_shift( $group );
@@ -960,7 +1488,11 @@ class BanStore {
 					}
 					$changed += $deleted;
 				}
-				$cidr = empty( $keep['cidr'] ) ? $keep['cidr'] : Ip::canonical_cidr( (string) $keep['cidr'] );
+				if ( false !== strpos( $canonical, '/' ) ) {
+					$cidr = $canonical;
+				} else {
+					$cidr = empty( $keep['cidr'] ) ? $keep['cidr'] : Ip::canonical_cidr( (string) $keep['cidr'] );
+				}
 				if ( $canonical !== $keep['ip'] || $cidr !== $keep['cidr'] ) {
 					$updated = $wpdb->update( $this->table(), array( 'ip' => $canonical, 'cidr' => $cidr ), array( 'id' => (int) $keep['id'] ) ); // phpcs:ignore WordPress.DB
 					if ( false === $updated ) {

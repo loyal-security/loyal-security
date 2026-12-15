@@ -20,6 +20,15 @@ class Notices {
 	/** How long a manual dismiss silences the notice for, if the underlying problem persists. */
 	private const FEED_STALE_DISMISS_PERIOD = DAY_IN_SECONDS;
 
+	/** Option holding the addresses whose "redirect on your server" advice was dismissed. */
+	private const HOST_REDIRECT_DISMISS_OPTION = 'loyalsec_host_redirect_dismissed';
+
+	/** Option holding a "snooze until" timestamp for the findings-index notice. */
+	private const FINDINGS_INDEX_DISMISS_OPTION = 'loyalsec_db_index_notice_until';
+
+	/** Whether the untrusted-proxies notice was printed on this screen. */
+	private bool $proxy_peers_shown = false;
+
 	/** User meta flag: this user dismissed the "finish setup" notice. */
 	private const SETUP_DISMISS_META = 'loyalsec_setup_notice_dismissed';
 
@@ -32,9 +41,17 @@ class Notices {
 		add_action( 'admin_notices', array( $this, 'waf_activation_notice' ) );
 		add_action( 'admin_notices', array( $this, 'waf_config_stale_notice' ) );
 		add_action( 'admin_notices', array( $this, 'waf_drift_notice' ) );
+		add_action( 'admin_notices', array( $this, 'proxy_peers_notice' ) );
 		add_action( 'admin_notices', array( $this, 'proxy_misconfig_notice' ) );
+		add_action( 'admin_init', array( $this, 'maybe_handle_proxy_peers' ) );
 		add_action( 'admin_notices', array( $this, 'feed_stale_notice' ) );
 		add_action( 'admin_notices', array( $this, 'backup_budget_notice' ) );
+		add_action( 'admin_notices', array( $this, 'findings_index_notice' ) );
+		add_action( 'admin_init', array( $this, 'maybe_dismiss_findings_index' ) );
+		add_action( 'admin_notices', array( $this, 'host_redirect_advice_notice' ) );
+		add_action( 'admin_init', array( $this, 'maybe_dismiss_host_redirect_advice' ) );
+		// The Dismiss button of the "add this as a domain alias" suggestion (per person, per host).
+		add_action( 'wp_ajax_' . \LoyalSecurity\Modules\Hardening\DomainAliasSuggester::AJAX_ACTION, array( \LoyalSecurity\Modules\Hardening\DomainAliasSuggester::class, 'ajax_dismiss' ) );
 		add_action( 'admin_init', array( $this, 'maybe_dismiss_backup_budget' ) );
 		add_action( 'admin_init', array( $this, 'maybe_dismiss_autorollback' ) );
 		add_action( 'admin_init', array( $this, 'maybe_dismiss_waf_activation' ) );
@@ -107,7 +124,7 @@ class Notices {
 		$dismiss = wp_nonce_url( add_query_arg( 'loyalsec_dismiss_feed_stale', '1' ), 'loyalsec_dismiss_feed_stale' );
 
 		printf(
-			'<div class="notice notice-warning"><p><strong>%1$s</strong> %2$s <a href="%3$s" class="button button-secondary">%4$s</a> <a href="%5$s" class="button-link">%6$s</a></p></div>',
+			'<div class="notice loyalsec-notice notice-warning"><p><strong>%1$s</strong> %2$s <a href="%3$s" class="button button-secondary">%4$s</a> <a href="%5$s" class="button-link">%6$s</a></p></div>',
 			esc_html__( 'Loyal Security: threat intelligence feed is out of date.', 'loyal-security' ),
 			esc_html__( 'The plugin has not been able to fetch fresh firewall/malware/vulnerability rules recently, so it is running on the bundled baseline. Check your connection to the update service.', 'loyal-security' ),
 			esc_url( admin_url( 'admin.php?page=loyal-security#/threatintel' ) ),
@@ -115,6 +132,44 @@ class Notices {
 			esc_url( $dismiss ),
 			esc_html__( 'Dismiss for 24 hours', 'loyal-security' )
 		);
+	}
+
+	/**
+	 * On the plugin's own screen: the database upgrade of a big findings table is built by a scheduled
+	 * WordPress task, and that task has not run for days (WP-Cron turned off without a system cron is the
+	 * usual reason). Nothing is broken, but the lookup that matches a new finding against the open ones stays
+	 * slow on a big table until the task runs. Snoozed for a week when dismissed; gone once the upgrade is done.
+	 */
+	public function findings_index_notice(): void {
+		if ( ! \LoyalSecurity\Core\Capabilities::can_manage() ) {
+			return;
+		}
+		$page = isset( $_GET['page'] ) ? sanitize_key( wp_unslash( $_GET['page'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- read-only screen check.
+		if ( 'loyal-security' !== $page || ! \LoyalSecurity\Core\Installer::findings_index_overdue() ) {
+			return;
+		}
+		if ( (int) get_option( self::FINDINGS_INDEX_DISMISS_OPTION, 0 ) > time() ) {
+			return;
+		}
+		$dismiss = wp_nonce_url( add_query_arg( 'loyalsec_dismiss_findings_index', '1' ), 'loyalsec_dismiss_findings_index' );
+		printf(
+			'<div class="notice loyalsec-notice notice-warning"><p><strong>%1$s</strong> %2$s <a href="%3$s" class="button-link">%4$s</a></p></div>',
+			esc_html__( 'Loyal Security: a database upgrade is still waiting.', 'loyal-security' ),
+			esc_html__( 'The upgrade of the scan results table runs from a scheduled WordPress task, and that task has not finished for several days. The plugin keeps working, but checking new findings against the open ones stays slow on a large results table. If WP-Cron is turned off on this site (DISABLE_WP_CRON), call wp-cron.php from a real system cron every few minutes, as WordPress recommends; the upgrade then finishes by itself. If cron does run, the debug log (WP_DEBUG_LOG) has the reason the task could not finish.', 'loyal-security' ),
+			esc_url( $dismiss ),
+			esc_html__( 'Dismiss for a week', 'loyal-security' )
+		);
+	}
+
+	/**
+	 * Snooze the findings-index notice for a week when the admin clicks Dismiss.
+	 */
+	public function maybe_dismiss_findings_index(): void {
+		if ( empty( $_GET['loyalsec_dismiss_findings_index'] ) || ! \LoyalSecurity\Core\Capabilities::can_manage() ) {
+			return;
+		}
+		check_admin_referer( 'loyalsec_dismiss_findings_index' );
+		update_option( self::FINDINGS_INDEX_DISMISS_OPTION, time() + WEEK_IN_SECONDS, false );
 	}
 
 	/**
@@ -135,7 +190,7 @@ class Notices {
 		}
 		$dismiss = wp_nonce_url( add_query_arg( 'loyalsec_dismiss_backup_budget', '1' ), 'loyalsec_dismiss_backup_budget' );
 		printf(
-			'<div class="notice notice-info"><p><strong>%1$s</strong> %2$s <a href="%3$s" class="button button-secondary">%4$s</a> <a href="%5$s" class="button-link">%6$s</a></p></div>',
+			'<div class="notice loyalsec-notice notice-info"><p><strong>%1$s</strong> %2$s <a href="%3$s" class="button button-secondary">%4$s</a> <a href="%5$s" class="button-link">%6$s</a></p></div>',
 			esc_html__( 'Loyal Security: backups can now have a size limit.', 'loyal-security' ),
 			esc_html(
 				sprintf(
@@ -149,6 +204,264 @@ class Notices {
 			esc_url( $dismiss ),
 			esc_html__( 'Dismiss', 'loyal-security' )
 		);
+	}
+
+	/**
+	 * On the plugin's own screen: visitors keep reaching WordPress under another address of this
+	 * site (the www or bare twin, or a domain alias) and are redirected by PHP. The redirect is
+	 * correct, but the web server could do it faster, before WordPress loads. Lists the addresses
+	 * and how to set the redirect. A dismiss is remembered per address, so a new one shows again.
+	 */
+	public function host_redirect_advice_notice(): void {
+		$page = isset( $_GET['page'] ) ? sanitize_key( wp_unslash( $_GET['page'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- read-only screen check.
+		if ( 'loyal-security' !== $page || ! \LoyalSecurity\Core\Capabilities::can_manage() ) {
+			return;
+		}
+		$hosts = $this->undismissed_redirect_hosts();
+		if ( empty( $hosts ) ) {
+			return;
+		}
+		// The link names the addresses shown, so one that crosses the threshold later is not hidden unseen.
+		$dismiss = wp_nonce_url( add_query_arg( 'loyalsec_dismiss_host_redirect', rawurlencode( implode( ',', $hosts ) ) ), 'loyalsec_dismiss_host_redirect' );
+		// What to set, shown in a dialog by the dashboard script (redirect-help.js) from this data: hosts only ever reach it
+		// through ServerRedirectSnippets, which refuses anything that is not a plain host name or IPv4 address. The guard keeps
+		// a request that runs mid-update (this file new, the class file not there yet) from failing.
+		$help_button = '';
+		if ( class_exists( \LoyalSecurity\Modules\Hardening\ServerRedirectSnippets::class ) ) {
+			$home = wp_parse_url( home_url() );
+			$data = \LoyalSecurity\Modules\Hardening\ServerRedirectSnippets::data(
+				$hosts,
+				is_array( $home ) && isset( $home['scheme'] ) ? (string) $home['scheme'] : 'https',
+				is_array( $home ) && isset( $home['host'] ) ? (string) $home['host'] : '',
+				is_array( $home ) && isset( $home['port'] ) ? (int) $home['port'] : null,
+				esc_url_raw( wp_specialchars_decode( $dismiss ) )
+			);
+			if ( null !== $data ) {
+				wp_print_inline_script_tag(
+					(string) wp_json_encode( $data, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT ),
+					array(
+						'type' => 'application/json',
+						'id'   => 'loyalsec-redirect-help-data',
+					)
+				);
+				$help_button = '<button type="button" class="button button-primary" data-loyalsec-redirect-help>' . esc_html__( 'Show me what to set', 'loyal-security' ) . '</button> ';
+			}
+		}
+		printf(
+			'<div class="notice loyalsec-notice notice-info"><p><strong>%1$s</strong> %2$s</p><p>%3$s</p><p>%6$s<a href="%4$s" class="button-link">%5$s</a></p></div>',
+			esc_html__( 'Loyal Security: your server could redirect these addresses itself.', 'loyal-security' ),
+			esc_html(
+				sprintf(
+					/* translators: %s: comma-separated list of web addresses (host names) of this site. */
+					__( 'Visitors who open %s reach WordPress before they are sent to your main address. That is safe, but slower than it needs to be.', 'loyal-security' ),
+					implode( ', ', $hosts )
+				)
+			),
+			esc_html__( 'Set the redirect on your server instead: in Plesk, Hosting settings → Preferred domain; in cPanel, Domains → Redirects; on other hosts, ask support to redirect these addresses to your main domain.', 'loyal-security' ),
+			esc_url( $dismiss ),
+			esc_html__( 'Dismiss', 'loyal-security' ),
+			$help_button // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- built above from a fixed tag and an escaped, translated label.
+		);
+	}
+
+	/**
+	 * Remember the addresses the redirect advice listed, so it stays hidden until a new one appears.
+	 */
+	public function maybe_dismiss_host_redirect_advice(): void {
+		if ( empty( $_GET['loyalsec_dismiss_host_redirect'] ) || ! \LoyalSecurity\Core\Capabilities::can_manage() ) {
+			return;
+		}
+		check_admin_referer( 'loyalsec_dismiss_host_redirect' );
+		$dismissed = get_option( self::HOST_REDIRECT_DISMISS_OPTION, array() );
+		$dismissed = is_array( $dismissed ) ? $dismissed : array();
+		$shown     = explode( ',', strtolower( sanitize_text_field( wp_unslash( (string) $_GET['loyalsec_dismiss_host_redirect'] ) ) ) );
+		foreach ( $shown as $host ) {
+			$host = trim( $host );
+			if ( '' !== $host && preg_match( '/^[a-z0-9.*-]{1,253}$/', $host ) ) {
+				$dismissed[] = $host;
+			}
+		}
+		update_option( self::HOST_REDIRECT_DISMISS_OPTION, array_slice( array_values( array_unique( $dismissed ) ), -50 ), false );
+	}
+
+	/**
+	 * The addresses the server-redirect advice should list now.
+	 *
+	 * @return string[]
+	 */
+	private function undismissed_redirect_hosts(): array {
+		$dismissed = get_option( self::HOST_REDIRECT_DISMISS_OPTION, array() );
+		$dismissed = is_array( $dismissed ) ? $dismissed : array();
+		$hosts     = array();
+		foreach ( \LoyalSecurity\Modules\Hardening\HostHeaderGuard::hosts_needing_server_redirect() as $row ) {
+			if ( ! in_array( $row['host'], $dismissed, true ) ) {
+				$hosts[] = $row['host'];
+			}
+		}
+		return $hosts;
+	}
+
+	/**
+	 * On the plugin's screens, list every proxy that visitors' requests came through in the last
+	 * week without being trusted (KAN-227), with what to add to Trusted proxies. Unlike
+	 * {@see untrusted_proxy_notice()} this does not depend on the admin's own request, so a proxy
+	 * with several addresses is reported even when the admin always lands on a trusted one.
+	 */
+	public function proxy_peers_notice(): void {
+		$screen = function_exists( 'get_current_screen' ) ? get_current_screen() : null;
+		if ( ! $screen || false === strpos( (string) $screen->id, 'loyal-security' ) || ! \LoyalSecurity\Core\Capabilities::can_manage() ) {
+			return;
+		}
+		if ( isset( $_GET['loyalsec_proxy_peers_trusted'] ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- display only, set by our own redirect.
+			printf(
+				'<div class="notice loyalsec-notice notice-success is-dismissible"><p>%s</p></div>',
+				esc_html__( 'Loyal Security: the proxies were added to Trusted proxies. Visitor addresses are read from them from now on.', 'loyal-security' )
+			);
+		}
+		$peers = $this->pending_proxy_peers();
+		if ( empty( $peers ) ) {
+			return;
+		}
+		$this->proxy_peers_shown = true;
+
+		// Internal addresses can be trusted in one click: nobody on the internet can connect from
+		// one. A public address could be anybody's, so it is only listed, to be checked and added
+		// by hand.
+		$internal = array();
+		$public   = array();
+		foreach ( $peers as $peer => $row ) {
+			$item = '<li><code>' . esc_html( $peer ) . '</code> &mdash; ' . esc_html(
+				sprintf(
+					/* translators: %s: how long ago, e.g. "5 mins". */
+					__( 'last seen %s ago', 'loyal-security' ),
+					human_time_diff( (int) $row['last'], time() )
+				)
+			) . '</li>';
+			if ( \LoyalSecurity\Modules\Firewall\ProxyPeerWatch::is_internal( $peer ) ) {
+				$internal[ $peer ] = $item;
+			} else {
+				$public[ $peer ] = $item;
+			}
+		}
+
+		// The links name the addresses shown, so one that appears later is never trusted or hidden unseen.
+		$shown   = rawurlencode( implode( ',', array_keys( $peers ) ) );
+		$dismiss = wp_nonce_url( add_query_arg( 'loyalsec_dismiss_proxy_peers', $shown ), 'loyalsec_proxy_peers' );
+		$html    = '<p><strong>' . esc_html__( 'Loyal Security: visitors reach this site through proxies that are not trusted.', 'loyal-security' ) . '</strong> '
+			. esc_html__( 'Requests through these addresses carry the visitor\'s real address, but it is being ignored, so every visitor behind them looks like the proxy and a ban or rate limit would hit them all at once.', 'loyal-security' ) . '</p>';
+
+		$buttons = '';
+		if ( ! empty( $internal ) ) {
+			$html .= '<ul style="list-style:disc;margin-left:2em">' . implode( '', $internal ) . '</ul>';
+			$html .= '<p>' . esc_html(
+				sprintf(
+					/* translators: %s: comma-separated list of IP addresses or ranges. */
+					__( 'Suggested for Trusted proxies: %s', 'loyal-security' ),
+					implode( ', ', \LoyalSecurity\Modules\Firewall\ProxyPeerWatch::suggest( array_keys( $internal ) ) )
+				)
+			) . '</p>';
+			$html .= $this->proxy_trust_side_effects();
+			$trust   = wp_nonce_url( add_query_arg( 'loyalsec_trust_proxy_peers', rawurlencode( implode( ',', array_keys( $internal ) ) ) ), 'loyalsec_proxy_peers' );
+			$buttons = '<a href="' . esc_url( $trust ) . '" class="button button-primary">' . esc_html__( 'Trust these proxies', 'loyal-security' ) . '</a> ';
+		}
+		if ( ! empty( $public ) ) {
+			$html .= '<p>' . esc_html__( 'These public addresses sit next to a proxy in your Trusted proxies list. If one of them is your own proxy or load balancer, add it under Trusted proxies by hand. Do not add an address you do not recognise: a trusted address can claim to be any visitor.', 'loyal-security' ) . '</p>';
+			$html .= '<ul style="list-style:disc;margin-left:2em">' . implode( '', $public ) . '</ul>';
+			$buttons .= '<a href="' . esc_url( admin_url( 'admin.php?page=loyal-security#/settings?highlight=firewall.trusted_proxies' ) ) . '" class="button button-secondary">' . esc_html__( 'Firewall Settings', 'loyal-security' ) . '</a> ';
+		}
+		$buttons .= '<a href="' . esc_url( $dismiss ) . '" class="button-link">' . esc_html__( 'Not my proxies, dismiss', 'loyal-security' ) . '</a>';
+
+		echo '<div class="notice loyalsec-notice notice-warning">' . $html . '<p>' . $buttons . '</p></div>'; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- every part escaped where it was built.
+	}
+
+	/**
+	 * When "Trust proxy" is off, trusting the listed proxies also switches on the addresses already
+	 * in Trusted proxies, and drops entries that are too wide: say which, before the click.
+	 */
+	private function proxy_trust_side_effects(): string {
+		$settings = \LoyalSecurity\Plugin::instance()->container()->make( 'settings' );
+		$current  = \LoyalSecurity\Modules\Firewall\ProxyPeerWatch::configured( $settings );
+		$out      = '';
+		$rejected = \LoyalSecurity\Modules\Firewall\ProxyPeerWatch::rejected( $current );
+		$kept     = array_values( array_diff( $current, $rejected ) );
+		if ( ! empty( $kept ) && ! $settings->get( 'firewall', 'trust_proxy', false ) ) {
+			$out .= '<p>' . esc_html(
+				sprintf(
+					/* translators: %s: comma-separated list of IP addresses or ranges. */
+					__( 'This also turns on Trust proxy, which trusts the addresses already in your list as well: %s', 'loyal-security' ),
+					implode( ', ', $kept )
+				)
+			) . '</p>';
+		}
+		if ( ! empty( $rejected ) ) {
+			$out .= '<p>' . esc_html(
+				sprintf(
+					/* translators: %s: comma-separated list of entries. */
+					__( 'These entries in your list are not valid or cover too many addresses, and will be removed: %s', 'loyal-security' ),
+					implode( ', ', $rejected )
+				)
+			) . '</p>';
+		}
+		return $out;
+	}
+
+	/**
+	 * Trust or dismiss the proxies the notice listed. Only addresses that were shown AND are
+	 * still pending are used; the entries to add are worked out here, never taken from the URL.
+	 */
+	public function maybe_handle_proxy_peers(): void {
+		$trust = ! empty( $_GET['loyalsec_trust_proxy_peers'] );
+		if ( ( ! $trust && empty( $_GET['loyalsec_dismiss_proxy_peers'] ) ) || ! \LoyalSecurity\Core\Capabilities::can_manage() ) {
+			return;
+		}
+		check_admin_referer( 'loyalsec_proxy_peers' );
+		$raw   = $trust ? wp_unslash( (string) $_GET['loyalsec_trust_proxy_peers'] ) : wp_unslash( (string) $_GET['loyalsec_dismiss_proxy_peers'] ); // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- each entry is validated as an IP address below.
+		$shown = array_map( 'trim', explode( ',', sanitize_text_field( $raw ) ) );
+		$peers = array_values( array_intersect( array_keys( $this->pending_proxy_peers() ), $shown ) );
+		if ( $trust ) {
+			// Never a public address in one click, whatever the link says.
+			$peers = array_values( array_filter( $peers, array( \LoyalSecurity\Modules\Firewall\ProxyPeerWatch::class, 'is_internal' ) ) );
+		}
+		$back  = remove_query_arg( array( 'loyalsec_trust_proxy_peers', 'loyalsec_dismiss_proxy_peers', '_wpnonce' ) );
+
+		if ( ! $trust ) {
+			$dismissed = get_option( \LoyalSecurity\Modules\Firewall\ProxyPeerWatch::DISMISS_OPTION, array() );
+			$dismissed = is_array( $dismissed ) ? $dismissed : array();
+			// Autoloaded: the request-time watcher reads it to stop recording these.
+			update_option( \LoyalSecurity\Modules\Firewall\ProxyPeerWatch::DISMISS_OPTION, array_slice( array_values( array_unique( array_merge( $dismissed, $peers ) ) ), -50 ), true );
+			wp_safe_redirect( $back );
+			exit;
+		}
+
+		if ( ! empty( $peers ) ) {
+			$settings = \LoyalSecurity\Plugin::instance()->container()->make( 'settings' );
+			$current  = (array) $settings->get( 'firewall', 'trusted_proxies', array() );
+			$settings->update_module(
+				'firewall',
+				array(
+					'trust_proxy'     => true,
+					'trusted_proxies' => \LoyalSecurity\Modules\Firewall\ProxyPeerWatch::merged( $current, \LoyalSecurity\Modules\Firewall\ProxyPeerWatch::suggest( $peers ) ),
+				)
+			);
+			$back = add_query_arg( 'loyalsec_proxy_peers_trusted', '1', $back );
+		}
+		wp_safe_redirect( $back );
+		exit;
+	}
+
+	/**
+	 * Untrusted proxies to report now, newest first.
+	 *
+	 * @return array<string, array{first:int,last:int,seen:int}>
+	 */
+	private function pending_proxy_peers(): array {
+		$list = get_option( \LoyalSecurity\Modules\Firewall\ProxyPeerWatch::OPTION, array() );
+		if ( ! is_array( $list ) || empty( $list ) ) {
+			return array();
+		}
+		$dismissed = get_option( \LoyalSecurity\Modules\Firewall\ProxyPeerWatch::DISMISS_OPTION, array() );
+		$resolver  = new \LoyalSecurity\Modules\Firewall\IpResolver( \LoyalSecurity\Plugin::instance()->container()->make( 'settings' ) );
+		return \LoyalSecurity\Modules\Firewall\ProxyPeerWatch::pending( $list, $resolver->trust()[1], is_array( $dismissed ) ? $dismissed : array(), time() );
 	}
 
 	/**
@@ -198,7 +511,7 @@ class Notices {
 		}
 
 		printf(
-			'<div class="notice notice-warning"><p><strong>%1$s</strong> %2$s <a href="%3$s" class="button button-secondary">%4$s</a></p></div>',
+			'<div class="notice loyalsec-notice notice-warning"><p><strong>%1$s</strong> %2$s <a href="%3$s" class="button button-secondary">%4$s</a></p></div>',
 			esc_html__( 'Loyal Security: Trust Proxy is on but no trusted ranges are set.', 'loyal-security' ),
 			esc_html__( 'For safety, forwarded IP headers (X-Forwarded-For, CF-Connecting-IP…) are being ignored — visitor IPs resolve to the direct connection. Add your proxy/CDN IP ranges (e.g. Cloudflare) in Firewall settings, or turn Trust Proxy off.', 'loyal-security' ),
 			esc_url( admin_url( 'admin.php?page=loyal-security#/settings' ) ),
@@ -241,7 +554,7 @@ class Notices {
 				}
 				$name = str_replace( ' ', '-', ucwords( strtolower( str_replace( '_', ' ', substr( $key, 5 ) ) ) ) );
 				printf(
-					'<div class="notice notice-warning"><p><strong>%1$s</strong> %2$s</p><p><code>%3$s: %4$s</code></p></div>',
+					'<div class="notice loyalsec-notice notice-warning"><p><strong>%1$s</strong> %2$s</p><p><code>%3$s: %4$s</code></p></div>',
 					esc_html__( 'Loyal Security: visitor addresses are not being detected.', 'loyal-security' ),
 					esc_html(
 						sprintf(
@@ -265,6 +578,13 @@ class Notices {
 		if ( ! $cloudflare && ! ( $private && $forwarded ) ) {
 			return;
 		}
+		if ( ! $cloudflare && $this->proxy_peers_shown ) {
+			return; // Already listed, with a suggestion, by proxy_peers_notice().
+		}
+		$dismissed = get_option( \LoyalSecurity\Modules\Firewall\ProxyPeerWatch::DISMISS_OPTION, array() );
+		if ( ! $cloudflare && is_array( $dismissed ) && in_array( $peer, $dismissed, true ) ) {
+			return; // The admin said this is not their proxy.
+		}
 
 		$message = $cloudflare
 			/* translators: %s: the Cloudflare edge address the request came from. */
@@ -273,7 +593,7 @@ class Notices {
 			: sprintf( __( 'Your request reached WordPress through a proxy or load balancer at %s that is not in Trusted proxies, so every visitor looks like that address. Turn on "Trust proxy" and add it under Trusted proxies in Firewall settings.', 'loyal-security' ), $peer );
 
 		printf(
-			'<div class="notice notice-warning"><p><strong>%1$s</strong> %2$s <a href="%3$s" class="button button-secondary">%4$s</a></p></div>',
+			'<div class="notice loyalsec-notice notice-warning"><p><strong>%1$s</strong> %2$s <a href="%3$s" class="button button-secondary">%4$s</a></p></div>',
 			esc_html__( 'Loyal Security: visitor addresses are not being detected.', 'loyal-security' ),
 			esc_html( $message ),
 			esc_url( admin_url( 'admin.php?page=loyal-security#/settings?highlight=firewall.' . ( $cloudflare ? 'trust_cloudflare' : 'trusted_proxies' ) ) ),
@@ -296,7 +616,7 @@ class Notices {
 			return;
 		}
 		printf(
-			'<div class="notice notice-warning"><p><strong>%1$s</strong> %2$s</p><p><a href="%3$s" class="button button-secondary">%4$s</a></p></div>',
+			'<div class="notice loyalsec-notice notice-warning"><p><strong>%1$s</strong> %2$s</p><p><a href="%3$s" class="button button-secondary">%4$s</a></p></div>',
 			esc_html__( 'Loyal Security: the firewall copy that runs before WordPress is not the one this plugin keeps updating.', 'loyal-security' ),
 			esc_html__( 'It was refreshed several times and still reports different contents. The setting that loads it (auto_prepend_file) may point at another folder, or the server may keep serving old compiled files. Optimized Mode keeps protecting the site with the old copy until this is fixed. Open the Setup Wizard to redeploy Optimized Mode, or ask your host to restart PHP.', 'loyal-security' ),
 			esc_url( admin_url( 'admin.php?page=loyal-security#/wizard' ) ),
@@ -321,7 +641,7 @@ class Notices {
 		}
 
 		printf(
-			'<div class="notice notice-error"><p><strong>%1$s</strong> %2$s</p><p><code>%3$s</code></p><p><a href="%4$s" class="button button-secondary">%5$s</a></p></div>',
+			'<div class="notice loyalsec-notice notice-error"><p><strong>%1$s</strong> %2$s</p><p><code>%3$s</code></p><p><a href="%4$s" class="button button-secondary">%5$s</a></p></div>',
 			esc_html__( 'Loyal Security: the optimized firewall config is out of date.', 'loyal-security' ),
 			esc_html__( 'Changes you make (firewall settings, approved virtual patches) cannot be written to the pre-WordPress firewall because the file below is not writable. The firewall is still running, but on the previous configuration. Make the file (and its folder in wp-content/uploads) writable and save any firewall setting to refresh it, or re-run the Setup Wizard.', 'loyal-security' ),
 			esc_html( (string) ( $info['path'] ?? '' ) ),
@@ -339,7 +659,7 @@ class Notices {
 			return;
 		}
 		printf(
-			'<div class="notice notice-warning"><p><strong>%1$s</strong> %2$s <a href="%3$s" class="button button-secondary">%4$s</a></p></div>',
+			'<div class="notice loyalsec-notice notice-warning"><p><strong>%1$s</strong> %2$s <a href="%3$s" class="button button-secondary">%4$s</a></p></div>',
 			esc_html__( 'Loyal Security: the last file integrity check did not finish.', 'loyal-security' ),
 			esc_html__( 'It stopped before it had looked at everything, so some files have not been checked. This notice stays until a check completes.', 'loyal-security' ),
 			esc_url( admin_url( 'admin.php?page=loyal-security#/scanner' ) ),
@@ -361,7 +681,7 @@ class Notices {
 		$count   = max( 1, (int) explode( '|', $raw )[0] );
 		$dismiss = wp_nonce_url( add_query_arg( 'loyalsec_dismiss_integrity_alert', '1' ), 'loyalsec_dismiss_integrity_alert' );
 		printf(
-			'<div class="notice notice-error"><p><strong>%1$s</strong> %2$s <a href="%3$s" class="button button-secondary">%4$s</a> <a href="%5$s" class="button-link">%6$s</a></p></div>',
+			'<div class="notice loyalsec-notice notice-error"><p><strong>%1$s</strong> %2$s <a href="%3$s" class="button button-secondary">%4$s</a> <a href="%5$s" class="button-link">%6$s</a></p></div>',
 			esc_html__( 'Loyal Security: an integrity alert could not be recorded.', 'loyal-security' ),
 			esc_html(
 				sprintf(
@@ -405,7 +725,7 @@ class Notices {
 		$dismiss  = wp_nonce_url( add_query_arg( 'loyalsec_dismiss_rollback', '1' ), 'loyalsec_dismiss_rollback' );
 
 		printf(
-			'<div class="notice notice-%1$s"><p><strong>%2$s</strong> %3$s</p><p><code>%4$s</code></p><p><a href="%5$s" class="button button-secondary">%6$s</a> <a href="%7$s" class="button-link">%8$s</a></p></div>',
+			'<div class="notice loyalsec-notice notice-%1$s"><p><strong>%2$s</strong> %3$s</p><p><code>%4$s</code></p><p><a href="%5$s" class="button button-secondary">%6$s</a> <a href="%7$s" class="button-link">%8$s</a></p></div>',
 			$restored ? 'warning' : 'error',
 			esc_html__( 'Loyal Security: a repair was automatically rolled back.', 'loyal-security' ),
 			esc_html(
@@ -459,7 +779,7 @@ class Notices {
 		// once the plugin manages to remove the setting (it keeps trying), or when it is removed by hand.
 		if ( 'rollback_failed' === $state ) {
 			printf(
-				'<div class="notice notice-error"><p><strong>%1$s</strong> %2$s</p><p><code>%3$s</code></p><p>%4$s <code>%5$s</code></p><p><a href="%6$s" class="button button-secondary">%7$s</a></p></div>',
+				'<div class="notice loyalsec-notice notice-error"><p><strong>%1$s</strong> %2$s</p><p><code>%3$s</code></p><p>%4$s <code>%5$s</code></p><p><a href="%6$s" class="button button-secondary">%7$s</a></p></div>',
 				esc_html__( 'Loyal Security: Optimized Mode could not be switched off.', 'loyal-security' ),
 				esc_html__( 'A check showed a problem with Optimized Mode, but the setting that runs the firewall before WordPress could not be removed automatically, so it is still in force. The plugin keeps trying. To fix it now, delete the “Loyal Security WAF” block from .htaccess, or the auto_prepend_file line from .user.ini, or make the file below writable.', 'loyal-security' ),
 				esc_html( (string) ( $info['reason'] ?? '' ) ),
@@ -475,7 +795,7 @@ class Notices {
 		$dismiss = wp_nonce_url( add_query_arg( 'loyalsec_dismiss_waf_activation', '1' ), 'loyalsec_dismiss_waf_activation' );
 
 		printf(
-			'<div class="notice notice-%1$s"><p><strong>%2$s</strong> %3$s</p><p><code>%4$s</code></p><p><a href="%5$s" class="button button-secondary">%6$s</a> <a href="%7$s" class="button-link">%8$s</a></p></div>',
+			'<div class="notice loyalsec-notice notice-%1$s"><p><strong>%2$s</strong> %3$s</p><p><code>%4$s</code></p><p><a href="%5$s" class="button button-secondary">%6$s</a> <a href="%7$s" class="button-link">%8$s</a></p></div>',
 			$failed ? 'error' : 'warning',
 			esc_html(
 				$failed
@@ -542,7 +862,7 @@ class Notices {
 		$url     = admin_url( 'admin.php?page=loyal-security#/onboarding' );
 		$dismiss = wp_nonce_url( add_query_arg( 'loyalsec_dismiss_setup', '1' ), 'loyalsec_dismiss_setup' );
 		printf(
-			'<div class="notice notice-info"><p><strong>%1$s</strong> %2$s <a href="%3$s" class="button button-primary">%4$s</a> <a href="%5$s" class="button-link">%6$s</a></p></div>',
+			'<div class="notice loyalsec-notice notice-info"><p><strong>%1$s</strong> %2$s <a href="%3$s" class="button button-primary">%4$s</a> <a href="%5$s" class="button-link">%6$s</a></p></div>',
 			esc_html__( 'Loyal Security:', 'loyal-security' ),
 			esc_html__( 'Finish setup to deploy the optimized firewall and harden your site.', 'loyal-security' ),
 			esc_url( $url ),

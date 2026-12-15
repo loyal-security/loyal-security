@@ -283,6 +283,16 @@ export const SETTINGS_HELP = {
 		on: __( 'Visitors see your site name instead of a login name. Works whatever the theme does, because it filters the author functions, the feed and the author blocks rather than relying on theme markup. Names stay visible inside wp-admin.', 'loyal-security' ),
 		off: __( 'Default. Leave it off on a multi-author site where the byline is part of the content — there, set each person’s display name and profile nickname to something other than their login name instead.', 'loyal-security' ),
 	},
+	'hardening.validate_host_header': {
+		what: __( 'Checks the address (Host header) every request was sent to. A request for an address that is not your site is sent to your main address, so password-reset links and cached pages can never be built with a forged address.', 'loyal-security' ),
+		on: __( 'Default. Visitors who type your address with or without "www", or use one of your domain aliases, are sent to your main address without a warning. Any other address is logged as a forged Host header.', 'loyal-security' ),
+		off: __( 'WordPress answers on any address that reaches it. Turn off only if another plugin maps several domains to this site and has its own checks.', 'loyal-security' ),
+	},
+	'hardening.domain_aliases': {
+		what: __( 'Other domains that belong to this site: an old domain you moved from, other endings (.com, .eu), a parked domain or your host’s preview address. One per line; *.example.com covers its subdomains. You do not need to add the "www" or non-"www" form of your own domain.', 'loyal-security' ),
+		on: __( 'Visitors on these domains are sent to your main domain, same page, without the "forged Host header" warning. The site is never shown under an alias, so the protection stays the same.', 'loyal-security' ),
+		off: __( 'Empty by default. Visits on any other domain are still sent to your main domain, but each one is logged as a forged Host header.', 'loyal-security' ),
+	},
 	'hardening.block_author_enum': {
 		what: __( 'Blocks the ?author=N trick that maps user IDs to login names.', 'loyal-security' ),
 		on: __( 'Prevents another common route for discovering valid usernames.', 'loyal-security' ),
@@ -739,6 +749,7 @@ export const SETTING_LABELS = {
 	trust_proxy: __( 'Trust proxy headers', 'loyal-security' ),
 	trusted_proxies: __( 'Trusted proxies', 'loyal-security' ),
 	validate_host_header: __( 'Validate the Host header', 'loyal-security' ),
+	domain_aliases: __( 'Domain aliases', 'loyal-security' ),
 	verify_core: __( 'Verify WordPress core', 'loyal-security' ),
 	verify_mu: __( 'Verify must-use plugins', 'loyal-security' ),
 	verify_plugins: __( 'Verify plugins', 'loyal-security' ),

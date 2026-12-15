@@ -45,8 +45,8 @@ final class KernelFingerprint {
 			'data/virtual-patches.php',
 			'data/bot-ranges.php',
 		);
-		$waf   = glob( rtrim( $plugin_path, '/\\' ) . '/src/Waf/*.php' );
-		foreach ( is_array( $waf ) ? $waf : array() as $path ) {
+		// Not glob(): it reads `[`, `*`, `?` and `{` in the plugin path as pattern characters (KAN-143).
+		foreach ( \LoyalSecurity\Support\Filesystem::children( rtrim( $plugin_path, '/\\' ) . '/src/Waf', '', '.php', 'file' ) as $path ) {
 			$files[] = 'src/Waf/' . basename( $path );
 		}
 		sort( $files, SORT_STRING );

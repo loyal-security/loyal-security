@@ -170,6 +170,7 @@ export function CampaignsCard( { watchEnabled, onToggleWatch } ) {
 	};
 
 	return h( Card, {
+		id: 'ts-bot-sec-campaigns',
 		title: __( '🕸️ Filter campaigns', 'loyal-security' ),
 		actions: h( Button, { disabled: busy, onClick: load }, __( 'Refresh', 'loyal-security' ) ),
 	},

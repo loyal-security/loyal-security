@@ -517,6 +517,93 @@ final class EventGuide {
 				),
 			),
 
+			/* ---- Sentinel AI (Loyal Security Pro) --------------------------- */
+			EventCatalog::SENTINEL_CASE_OPENED => array(
+				'title'   => __( 'Sentinel AI opened a case', 'loyal-security' ),
+				'icon'    => '🧠',
+				'meaning' => __( 'Sentinel AI noticed a pattern in your traffic that deserves a closer look and opened a case to review it.', 'loyal-security' ),
+				'legit'   => __( 'Normal. Opening a case is not a sign of an attack: most cases are closed without any action.', 'loyal-security' ),
+				'fix'     => array(
+					__( 'Open Firewall and then Sentinel to read the case when you have a moment.', 'loyal-security' ),
+				),
+			),
+			EventCatalog::SENTINEL_VERDICT => array(
+				'title'   => __( 'Sentinel AI reached a verdict', 'loyal-security' ),
+				'icon'    => '🧠',
+				'meaning' => __( 'Sentinel AI finished reviewing a case and recorded what it believes happened (an attack, a probe or harmless traffic) and how sure it is.', 'loyal-security' ),
+				'legit'   => __( 'A verdict is advice, not proof. A low confidence means Sentinel AI was unsure, and it will not act on its own in that case.', 'loyal-security' ),
+				'fix'     => array(
+					__( 'Read the reasoning shown with the case under Firewall and then Sentinel.', 'loyal-security' ),
+					__( 'If it looks wrong, mark the action as a false positive so your answer is kept for similar cases.', 'loyal-security' ),
+				),
+			),
+			EventCatalog::SENTINEL_ACTION_TAKEN => array(
+				'title'   => __( 'Sentinel AI took an action', 'loyal-security' ),
+				'icon'    => '🧠',
+				'meaning' => __( 'Sentinel AI acted on a verdict by itself, for example by blocking an address or switching on a protective rule, within the limits you set.', 'loyal-security' ),
+				'legit'   => __( 'Expected when automatic response is switched on. Check that the address or rule it acted on does not belong to your own team or a real customer.', 'loyal-security' ),
+				'fix'     => array(
+					__( 'Review the action under Firewall and then Sentinel.', 'loyal-security' ),
+					__( 'Undo it from there if it affected someone it should not have.', 'loyal-security' ),
+				),
+			),
+			EventCatalog::SENTINEL_ACTION_QUEUED => array(
+				'title'   => __( 'Sentinel AI is waiting for your approval', 'loyal-security' ),
+				'icon'    => '🧠',
+				'meaning' => __( 'Sentinel AI wants to take an action but needs your approval first, because of the response mode you chose, the hourly limit, or because the action could affect real visitors.', 'loyal-security' ),
+				'legit'   => __( 'Normal. Held actions are never carried out until you decide.', 'loyal-security' ),
+				'fix'     => array(
+					__( 'Open Firewall and then Sentinel and approve or decline the waiting action.', 'loyal-security' ),
+				),
+			),
+			EventCatalog::SENTINEL_ACTION_REVERSED => array(
+				'title'   => __( 'An action by Sentinel AI was undone', 'loyal-security' ),
+				'icon'    => '↩️',
+				'meaning' => __( 'An action that Sentinel AI took was reversed, either by you or by its own safety brake when it could affect real visitors.', 'loyal-security' ),
+				'legit'   => __( 'Expected after you undo an action yourself. If you did not, the case shows why it was reversed.', 'loyal-security' ),
+				'fix'     => array(
+					__( 'Open the case under Firewall and then Sentinel to see who reversed it and why.', 'loyal-security' ),
+				),
+			),
+			EventCatalog::SENTINEL_FALSE_POSITIVE => array(
+				'title'   => __( 'An action was marked as a false positive', 'loyal-security' ),
+				'icon'    => '🧠',
+				'meaning' => __( 'An action was marked as a mistake. It was undone, and the answer is kept as feedback for similar cases.', 'loyal-security' ),
+				'legit'   => __( 'Normal. Marking mistakes is how you tune what Sentinel AI does on your site.', 'loyal-security' ),
+				'fix'     => array(
+					__( 'Nothing to do. If the same kind of mistake keeps coming back, lower the response mode under Firewall and then Sentinel.', 'loyal-security' ),
+				),
+			),
+			EventCatalog::SENTINEL_RATE_LIMITED => array(
+				'title'   => __( 'Sentinel AI reached its hourly action limit', 'loyal-security' ),
+				'icon'    => '🧠',
+				'meaning' => __( 'Sentinel AI took as many automatic actions in the past hour as its limit allows, so further actions wait for your approval.', 'loyal-security' ),
+				'legit'   => __( 'The limit is a safety stop. It is normal during a large attack and a reason to look closer if nothing seemed to be happening.', 'loyal-security' ),
+				'fix'     => array(
+					__( 'Review the waiting actions under Firewall and then Sentinel.', 'loyal-security' ),
+					__( 'Raise the hourly limit there only if you expect this much activity.', 'loyal-security' ),
+				),
+			),
+			EventCatalog::SENTINEL_CLEANUP => array(
+				'title'   => __( 'Sentinel AI cases were cleaned up', 'loyal-security' ),
+				'icon'    => '🧹',
+				'meaning' => __( 'Someone with access used the clean-up tool to remove or dismiss old Sentinel AI cases in bulk.', 'loyal-security' ),
+				'legit'   => __( 'Expected when you or another administrator tidy the case list. The audit row names who did it and how many cases were affected.', 'loyal-security' ),
+				'fix'     => array(
+					__( 'If you did not do this, check which administrator accounts have access to the dashboard.', 'loyal-security' ),
+				),
+			),
+			EventCatalog::SENTINEL_ANALYSIS_FAILED => array(
+				'title'   => __( 'Sentinel AI could not analyse a case', 'loyal-security' ),
+				'icon'    => '🧠',
+				'meaning' => __( 'Sentinel AI tried several times to analyse a case and did not get an answer, so the case stays open without a verdict.', 'loyal-security' ),
+				'legit'   => __( 'Can happen when the cloud service was unreachable for a while or the account ran out of credits. Not a sign of an attack by itself.', 'loyal-security' ),
+				'fix'     => array(
+					__( 'Check the credit balance and connection status under Firewall and then Sentinel.', 'loyal-security' ),
+					__( 'The case is tried again later, or you can review it yourself.', 'loyal-security' ),
+				),
+			),
+
 			/* ---- Incident -------------------------------------------------- */
 			EventCatalog::QUARANTINE_ADD => array(
 				'title'   => __( 'A suspicious file was quarantined', 'loyal-security' ),
@@ -544,11 +631,31 @@ final class EventGuide {
 				'title'   => __( 'A forged Host header was detected', 'loyal-security' ),
 				'icon'    => '🎭',
 				'meaning' => __( 'A request arrived with a Host header that does not match your site. This is used for cache poisoning and password-reset poisoning.', 'loyal-security' ),
-				'legit'   => __( 'Can be triggered by a misconfigured proxy or CDN. Verify the host below.', 'loyal-security' ),
+				'legit'   => __( 'Can be triggered by a misconfigured proxy or CDN, or by another domain of yours that points at this site. Verify the host below.', 'loyal-security' ),
 				'fix'     => array(
-					__( 'If it is your CDN/proxy, add the hostname to your allowed hosts.', 'loyal-security' ),
-					__( 'Otherwise no action — the request was rejected.', 'loyal-security' ),
+					__( 'If the host is another domain of yours (an old domain, another ending such as .com or .eu, a hosting preview address), add it under Settings → Hardening → Domain aliases. Visitors are still sent to your main domain, without this warning.', 'loyal-security' ),
+					__( 'Otherwise no action — the visitor was sent to your main domain.', 'loyal-security' ),
 				),
+			),
+			// The literal of EventCatalog::HOST_CANONICAL_REDIRECT (new in 1.6.2): during an update from 1.6.1 this file can load
+			// next to the previous EventCatalog, which lacks the constant (KAN-237).
+			'hardening.host_redirect' => array(
+				'title'   => __( 'A visitor was sent to your main domain', 'loyal-security' ),
+				'icon'    => '↪️',
+				'meaning' => __( 'Someone opened your site under another of its addresses (with or without "www", or one of your domain aliases) and was sent to your main address. This is normal and not an attack. It is noted at most once an hour per address.', 'loyal-security' ),
+				'legit'   => __( 'Always legitimate: the address belongs to your site.', 'loyal-security' ),
+				'fix'     => array(
+					__( 'No action needed.', 'loyal-security' ),
+					__( 'For faster pages, set this redirect on your server so these visits never reach WordPress: in Plesk, Hosting settings → Preferred domain; in cPanel, Domains → Redirects; or ask your host to redirect the address to your main domain.', 'loyal-security' ),
+				),
+			),
+			// The literal of EventCatalog::PRIVACY_ERASED (new in 1.6.2), for the same reason as the entry above (KAN-237).
+			'privacy.erased' => array(
+				'title'   => __( 'Personal data was erased on request', 'loyal-security' ),
+				'icon'    => '🔏',
+				'meaning' => __( 'An administrator used Tools > Erase Personal Data for one person. The security log entries that identified them were anonymised, their sign-in attempts, passkeys and trusted devices were deleted, and this entry was added as the record. It shows how many items were changed and a short code for the request, never the email address.', 'loyal-security' ),
+				'legit'   => __( 'Always an administrator action on a privacy request.', 'loyal-security' ),
+				'fix'     => array( __( 'No action needed. If you did not process a privacy request, review administrator accounts.', 'loyal-security' ) ),
 			),
 			EventCatalog::HONEYPOT_HIT => array(
 				'title'   => __( 'A hidden trap (honeypot) was triggered', 'loyal-security' ),

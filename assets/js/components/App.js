@@ -112,8 +112,29 @@ const PANELS = {
 	...Object.fromEntries( Object.keys( PRO_SCREENS ).map( ( route ) => [ route, proScreen( route ) ] ) ),
 };
 
+/** An address that is not a screen of this app (a mistyped or old link): say so and offer the way back. */
+function NotFound() {
+	return h(
+		Card,
+		{ title: __( 'Page not found', 'loyal-security' ) },
+		h( EmptyState, {
+			icon: '🧭',
+			title: __( 'Page not found', 'loyal-security' ),
+			hint: __( 'This page does not exist. It may have been moved or the address may be mistyped.', 'loyal-security' ),
+		} ),
+		h( 'p', { style: { textAlign: 'center' } },
+			h( 'a', { className: 'ts-btn ts-btn--primary', href: '#/dashboard', style: { textDecoration: 'none', display: 'inline-block' } }, __( 'Go to the Dashboard', 'loyal-security' ) )
+		)
+	);
+}
+
 function Placeholder( { route } ) {
 	const meta = ROUTES.find( ( r ) => r.key === route );
+	// No such screen at all: not "coming soon", just not found. The placeholder text below is only
+	// for a screen listed in the menu that has no panel yet (none does today).
+	if ( ! meta ) {
+		return h( NotFound, null );
+	}
 	return h(
 		Card,
 		{ title: meta ? meta.label : __( 'Coming soon', 'loyal-security' ) },

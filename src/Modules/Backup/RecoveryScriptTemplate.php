@@ -472,7 +472,7 @@ function loyalsec_authed_form( $backups, $token, $otp ) {
 		. '<form method="post">'
 		. '<input type="hidden" name="token" value="' . htmlspecialchars( $token, ENT_QUOTES ) . '">'
 		. '<input type="hidden" name="otp" value="' . htmlspecialchars( $otp, ENT_QUOTES ) . '">'
-		. '<label>Backup</label><select name="backup">' . $options . '</select>'
+		. '<label for="loyalsec-backup">Backup</label><select id="loyalsec-backup" name="backup">' . $options . '</select>'
 		. '<label class="opt"><input type="checkbox" name="restore_db" value="1">Also restore the database</label>'
 		. '<button type="submit" name="do_restore" value="1">Restore now</button>'
 		. '</form>'
@@ -541,7 +541,7 @@ if ( 'POST' === $loyalsec_request_method ) {
 /* GET — pre-auth screen. Reveals NOTHING about the site, its version, or its backups: only a
  * generic heading + token field (+ OTP field when OTP is enabled). */
 $loyalsec_otp_field = $loyalsec_otp_enabled
-	? '<label>One-time code</label><input type="text" name="otp" inputmode="numeric" pattern="[0-9]*" autocomplete="off" required>'
+	? '<label for="loyalsec-otp">One-time code</label><input type="text" id="loyalsec-otp" name="otp" inputmode="numeric" pattern="[0-9]*" autocomplete="off" required>'
 	: '';
 
 loyalsec_page(
@@ -549,7 +549,7 @@ loyalsec_page(
 	'<h1>Loyal Security — Recovery</h1>'
 	. '<p class="muted">Enter your recovery token to continue.</p>'
 	. '<form method="post">'
-	. '<label>Recovery token</label><input type="password" name="token" autocomplete="off" required>'
+	. '<label for="loyalsec-token">Recovery token</label><input type="password" id="loyalsec-token" name="token" autocomplete="off" required>'
 	. $loyalsec_otp_field
 	. '<button type="submit">Continue</button>'
 	. '</form>'

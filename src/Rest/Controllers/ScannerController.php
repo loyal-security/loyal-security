@@ -85,8 +85,17 @@ class ScannerController extends AbstractController {
 		if ( ! $scanner ) {
 			return $this->fail( 'loyalsec_scanner_off', __( 'The scanner module is disabled.', 'loyal-security' ), 409 );
 		}
-		$type = (string) ( $request->get_param( 'type' ) ?: 'full' );
-		return $this->ok( $scanner->start( $type ) );
+		$type  = (string) ( $request->get_param( 'type' ) ?: 'full' );
+		$start = $scanner->start( $type );
+		// No scan id means nothing was started (the work list could not be written): say so instead of answering 200.
+		if ( '' === (string) ( $start['scan_id'] ?? '' ) ) {
+			return $this->fail(
+				'loyalsec_scan_not_started',
+				(string) ( $start['message'] ?? __( 'The scan could not start.', 'loyal-security' ) ),
+				500
+			);
+		}
+		return $this->ok( $start );
 	}
 
 	public function batch( WP_REST_Request $request ) {

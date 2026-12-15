@@ -10,7 +10,10 @@ import { __, sprintf } from './i18n.js';
 
 const cfg = window.LoyalSecurity || { root: '', nonce: '' };
 
-async function request( path, { method = 'GET', body = null, params = null } = {} ) {
+/** How long a read may take before it is given up (ms). A hung read must not hold one of the three read lanes forever. */
+export const READ_TIMEOUT_MS = 45000;
+
+async function request( path, { method = 'GET', body = null, params = null, timeout = 0 } = {} ) {
 	let url = cfg.root.replace( /\/$/, '' ) + path;
 
 	if ( params ) {
@@ -31,21 +34,39 @@ async function request( path, { method = 'GET', body = null, params = null } = {
 	// user's profile language rather than the site language; core honours `_locale=user`.
 	url += ( url.includes( '?' ) ? '&' : '?' ) + '_locale=user';
 
-	const res = await fetch( url, {
-		method,
-		credentials: 'same-origin',
-		headers: {
-			'Content-Type': 'application/json',
-			'X-WP-Nonce': cfg.nonce,
-		},
-		body: body ? JSON.stringify( body ) : null,
-	} );
+	// Only reads are given a time limit; a write (a save, a scan start) may legitimately take long.
+	const controller = timeout > 0 && 'undefined' !== typeof AbortController ? new AbortController() : null;
+	const timer      = controller ? setTimeout( () => controller.abort(), timeout ) : null;
+	let res;
+	let raw;
+	try {
+		res = await fetch( url, {
+			method,
+			credentials: 'same-origin',
+			headers: {
+				'Content-Type': 'application/json',
+				'X-WP-Nonce': cfg.nonce,
+			},
+			body: body ? JSON.stringify( body ) : null,
+			...( controller ? { signal: controller.signal } : {} ),
+		} );
 
-	// Read the raw body first so we can detect responses that are *almost* JSON but have
-	// been corrupted by stray output (e.g. a compromised core/plugin file echoing a payload
-	// before WordPress sends the REST JSON). Silently treating those as {} produces baffling
-	// downstream errors (an undefined scan_id → HTTP 422), so we surface them explicitly.
-	const raw = await res.text();
+		// Read the raw body first so we can detect responses that are *almost* JSON but have
+		// been corrupted by stray output (e.g. a compromised core/plugin file echoing a payload
+		// before WordPress sends the REST JSON). Silently treating those as {} produces baffling
+		// downstream errors (an undefined scan_id → HTTP 422), so we surface them explicitly.
+		raw = await res.text();
+	} catch ( e ) {
+		if ( controller && controller.signal.aborted ) {
+			const err = new Error( __( 'The server did not answer in time. Check the connection and try again.', 'loyal-security' ) );
+			err.status = 0;
+			err.code = 'loyalsec_timeout';
+			throw err;
+		}
+		throw e;
+	} finally {
+		if ( timer ) clearTimeout( timer );
+	}
 	let json = null;
 	let parseFailed = false;
 	try {
@@ -125,7 +146,7 @@ function pacedGet( path, params ) {
 		return inFlight.get( key );
 	}
 	const promise = new Promise( ( resolve, reject ) => {
-		waiting.push( { start: () => request( path, { method: 'GET', params } ), resolve, reject } );
+		waiting.push( { start: () => request( path, { method: 'GET', params, timeout: READ_TIMEOUT_MS } ), resolve, reject } );
 		pump();
 	} ).finally( () => {
 		if ( inFlight.get( key ) === promise ) inFlight.delete( key );

@@ -7,6 +7,7 @@ import { Card, Button, Badge, Spinner, Toggle, InfoTip, EmptyState, ScrollPanel 
 import { settingHelp } from '../settings-help.js';
 import { useStore } from '../store.js';
 import { __, _n, sprintf } from '../i18n.js';
+import { resultAge, configuredStaleDays } from '../scan-age.js';
 
 const RUNTIME_ITEMS = [
 	[ 'obfuscate_version', __( 'Obfuscate WordPress version', 'loyal-security' ), __( 'Removes generator tags and asset version fingerprints.', 'loyal-security' ) ],
@@ -183,6 +184,26 @@ export function HardeningChecklist() {
 		}
 	};
 
+	// One rule group on or off (KAN-228). Every other group is left as it is.
+	const serverRuleGroup = async ( group, on ) => {
+		setBusy( 'group:' + group );
+		try {
+			const res = await api.post( '/hardening/server-rules', { action: 'group', group, on } );
+			if ( res && res.result && res.result.error ) {
+				store.toast( sprintf( /* translators: %s: error message. */ __( 'Not changed: %s', 'loyal-security' ), res.result.error ), 'error' );
+			} else if ( res && false === res.ok ) {
+				store.toast( __( 'Could not change the server rules — check that .htaccess is writable.', 'loyal-security' ), 'error' );
+			} else {
+				store.toast( on ? __( 'Rule applied.', 'loyal-security' ) : __( 'Rule removed.', 'loyal-security' ), 'success' );
+			}
+			load();
+		} catch ( e ) {
+			store.toast( e.message, 'error' );
+		} finally {
+			setBusy( '' );
+		}
+	};
+
 	const applyConfig = async ( action ) => {
 		setBusy( 'config' );
 		try {
@@ -202,6 +223,8 @@ export function HardeningChecklist() {
 	}
 
 	const exposureItems = ( exposure && exposure.items ) || [];
+	// How old the stored scan is; a result older than the configured number of days is called out next to the Scan now button. No scan is started by this.
+	const exposureAge = exposure && exposure.scanned_at ? resultAge( exposure.scanned_at, Date.now(), configuredStaleDays( window.LoyalSecurity ) ) : null;
 	const exposedCount  = exposureItems.filter( ( f ) => 'exposed' === f.status ).length;
 
 	return h(
@@ -211,7 +234,12 @@ export function HardeningChecklist() {
 			Card,
 			{
 				title: __( '🔎 Attack Surface Scan', 'loyal-security' ),
-				actions: h( Button, { variant: 'primary', disabled: !! exposureBusy, onClick: scanExposure }, 'scan' === exposureBusy ? __( 'Scanning…', 'loyal-security' ) : __( 'Scan now', 'loyal-security' ) ),
+				actions: h( Fragment, null,
+					exposureAge && exposureAge.stale && h( 'span', { className: 'ts-muted ts-exposure-stale', style: { fontSize: '12px', marginInlineEnd: '10px' } },
+						sprintf( /* translators: %s: number of days since the Attack Surface Scan last ran. */ _n( 'This result is %s day old. Run the scan again to check the current state.', 'This result is %s days old. Run the scan again to check the current state.', exposureAge.days, 'loyal-security' ), exposureAge.days )
+					),
+					h( Button, { variant: 'primary', disabled: !! exposureBusy, onClick: scanExposure }, 'scan' === exposureBusy ? __( 'Scanning…', 'loyal-security' ) : __( 'Scan now', 'loyal-security' ) )
+				),
 			},
 			h( 'p', null, __( 'Checks for exposed backup/config files, version-disclosure files, a reachable debug.log, and settings that leave XML-RPC or author enumeration open.', 'loyal-security' ) ),
 			! exposureItems.length
@@ -231,13 +259,19 @@ export function HardeningChecklist() {
 						),
 						f.fix && h( Button, {
 							variant: 'danger',
-							disabled: !! exposureBusy,
+							disabled: !! exposureBusy || !! busy,
 							onClick: () => fixExposure( f.fix.id ),
-						}, exposureBusy === f.fix.id ? __( 'Working…', 'loyal-security' ) : f.fix.label )
+						}, exposureBusy === f.fix.id ? __( 'Working…', 'loyal-security' ) : f.fix.label ),
+						// Every fix can be taken back from the same row (KAN-228).
+						! f.fix && f.undo && h( Button, {
+							variant: 'secondary',
+							disabled: !! exposureBusy || !! busy,
+							onClick: () => fixExposure( f.undo.id ),
+						}, exposureBusy === f.undo.id ? __( 'Working…', 'loyal-security' ) : f.undo.label )
 					) )
 				),
 			exposure && exposure.scanned_at
-				? h( 'p', { className: 'ts-muted' }, sprintf( /* translators: %s: date and time. */ __( 'Last scanned: %s', 'loyal-security' ), new Date( exposure.scanned_at * 1000 ).toLocaleString() ) )
+				? h( 'p', { className: 'ts-muted' }, sprintf( /* translators: 1: date and time, 2: how long ago, for example "3 days ago". */ __( 'Last scanned: %1$s (%2$s)', 'loyal-security' ), new Date( exposure.scanned_at * 1000 ).toLocaleString(), exposureAge.days < 1 ? __( 'today', 'loyal-security' ) : sprintf( /* translators: %s: number of days. */ _n( '%s day ago', '%s days ago', exposureAge.days, 'loyal-security' ), exposureAge.days ) ) )
 				: null,
 			exposedCount > 0 && h( 'p', { className: 'ts-notice ts-notice--danger' }, sprintf( /* translators: %s: number of findings. */ _n( '%s finding needs attention.', '%s findings need attention.', exposedCount, 'loyal-security' ), exposedCount ) )
 		),
@@ -409,12 +443,35 @@ export function HardeningChecklist() {
 					? h( Badge, { tone: 'warning' }, __( "Can't be verified", 'loyal-security' ) )
 					: h( Badge, { tone: status.server_rules ? 'success' : 'neutral' }, status.server_rules ? __( 'Applied', 'loyal-security' ) : __( 'Not applied', 'loyal-security' ) ),
 			},
-			h( 'p', null, __( 'Applies the whole rule set at once: no directory listing; blocks wp-config.php, readme.html, license.txt, dotfiles and .sql/.bak/.old/.log/.zip files; blocks the installer scripts (install.php, setup-config.php); and stops PHP running in uploads/ and wp-includes/.', 'loyal-security' ) ),
+			h( 'p', null, __( 'Each rule can be switched on and off on its own, or all at once with the buttons below. ZIP files in your media uploads stay downloadable unless you also block them.', 'loyal-security' ) ),
+			false !== status.htaccess_honoured && status.server_rule_info && h( 'div', { className: 'ts-server-rule-groups' },
+				Object.keys( status.server_rule_info ).map( ( group ) => {
+					const info    = status.server_rule_info[ group ];
+					const applied = ( status.server_rule_groups || [] ).includes( group );
+					// The ZIP option only means something while backup and archive files are blocked.
+					if ( 'zip_uploads' === group && ! ( status.server_rule_groups || [] ).includes( 'backups' ) ) {
+						return null;
+					}
+					return h( 'div', { key: group, className: 'ts-row' + ( 'zip_uploads' === group ? ' ts-row--sub' : '' ) },
+						h( 'div', { className: 'ts-row__label' },
+							h( 'span', { className: 'ts-row__name' }, h( 'strong', null, info.label ) ),
+							h( 'span', null, info.help )
+						),
+						h( Toggle, {
+							id: 'ts-server-rule-' + group,
+							ariaLabel: info.label,
+							checked: applied,
+							disabled: !! busy || !! exposureBusy,
+							onChange: ( v ) => serverRuleGroup( group, v ),
+						} )
+					);
+				} )
+			),
 			false === status.htaccess_honoured
 				? h( 'p', { className: 'ts-notice ts-notice--warning' }, __( "This server ignores .htaccess files, so the plugin can't apply or verify these rules. Add the Nginx rules below to your server configuration, then reload Nginx.", 'loyal-security' ) )
 				: h( 'div', { className: 'ts-actions-row' },
-					h( Button, { variant: 'primary', disabled: busy === 'server', onClick: () => serverRules( 'apply' ) }, busy === 'server' ? __( 'Working…', 'loyal-security' ) : __( 'Apply all server rules', 'loyal-security' ) ),
-					status.server_rules && h( Button, { variant: 'danger', disabled: busy === 'server', onClick: () => serverRules( 'revert' ) }, __( 'Remove', 'loyal-security' ) )
+					h( Button, { variant: 'primary', disabled: !! busy || !! exposureBusy, onClick: () => serverRules( 'apply' ) }, busy === 'server' ? __( 'Working…', 'loyal-security' ) : __( 'Apply all server rules', 'loyal-security' ) ),
+					status.server_rules && h( Button, { variant: 'danger', disabled: !! busy || !! exposureBusy, onClick: () => serverRules( 'revert' ) }, __( 'Remove all', 'loyal-security' ) )
 				),
 			h( 'details', { className: 'ts-details', open: false === status.htaccess_honoured },
 				h( 'summary', null, false === status.htaccess_honoured ? __( 'Nginx rules to add', 'loyal-security' ) : __( 'Nginx equivalent (manual)', 'loyal-security' ) ),

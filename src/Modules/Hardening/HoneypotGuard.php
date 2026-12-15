@@ -56,14 +56,18 @@ class HoneypotGuard {
 			return;
 		}
 
-		$uri = sanitize_text_field( wp_unslash( (string) ( $_SERVER['REQUEST_URI'] ?? '' ) ) );
-		if ( '' === $uri ) {
+		// Decide from the request exactly as sent ({@see RequestVars::raw_path()}), decoded the way the server
+		// resolves it; the cleaned copy below is only what goes into the log.
+		$raw_path = \LoyalSecurity\Support\RequestVars::raw_path();
+		if ( '' === $raw_path ) {
 			return;
 		}
+		$uri = \LoyalSecurity\Support\RequestVars::uri();
 
 		// Compare the path only (ignore query string), case-insensitively, no trailing slash.
-		$path = (string) wp_parse_url( $uri, PHP_URL_PATH );
-		$path = strtolower( rtrim( $path, '/' ) );
+		$path = (string) preg_replace( '#/{2,}#', '/', rawurldecode( $raw_path ) );
+		// Trailing NUL / newline / space / dot spellings ("/bait%00", "/bait%0a") still name the bait.
+		$path = strtolower( rtrim( $path, "/\0\r\n\t ." ) );
 		if ( '' === $path ) {
 			return;
 		}

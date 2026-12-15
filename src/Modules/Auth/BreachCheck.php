@@ -157,7 +157,7 @@ class BreachCheck {
 		);
 
 		printf(
-			'<div class="notice notice-error is-dismissible"><p><strong>%s</strong> %s <a href="%s">%s</a></p></div>',
+			'<div class="notice loyalsec-notice notice-error is-dismissible"><p><strong>%s</strong> %s <a href="%s">%s</a></p></div>',
 			esc_html__( 'Loyal Security:', 'loyal-security' ),
 			esc_html( $message ),
 			esc_url( admin_url( 'profile.php' ) ),

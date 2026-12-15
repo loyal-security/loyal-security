@@ -54,9 +54,19 @@ class HealthScore {
 		}
 
 		$open_findings = $this->count_rows( 'scan_findings', 'open' );
+		// The wording follows what is open: only known vulnerabilities in installed plugins or
+		// themes is not "malware", and says so. Any other finding keeps the malware wording.
+		$open_vulns = $open_findings > 0 ? $this->count_open_vulnerabilities() : 0;
+		if ( $open_vulns > 0 && $open_vulns === $open_findings ) {
+			/* translators: %d: number of known vulnerabilities. */
+			$findings_label = _n( '%d known vulnerability in installed plugins or themes. Review it.', '%d known vulnerabilities in installed plugins or themes. Review them.', $open_vulns, 'loyal-security' );
+			$findings_label = sprintf( $findings_label, $open_vulns );
+		} else {
+			$findings_label = __( 'Unresolved malware findings detected. Review and remediate them.', 'loyal-security' );
+		}
 		$checks[]      = array(
 			'id'     => 'no_open_findings',
-			'label'  => __( 'Unresolved malware findings detected. Review and remediate them.', 'loyal-security' ),
+			'label'  => $findings_label,
 			'pass'   => 0 === $open_findings,
 			'impact' => min( 30, $open_findings * 5 ),
 			'route'  => 'scanner',
@@ -172,6 +182,16 @@ class HealthScore {
 			}
 		}
 		return null === $baseline ? null : ( $current - $baseline );
+	}
+
+	/**
+	 * Count the open findings that are known vulnerabilities (as opposed to malware or integrity findings).
+	 */
+	private function count_open_vulnerabilities(): int {
+		global $wpdb;
+		return (int) $wpdb->get_var( // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- plugin-owned table, counted live for the score.
+			$wpdb->prepare( 'SELECT COUNT(*) FROM %i WHERE status = %s AND category = %s', $wpdb->prefix . 'loyalsec_scan_findings', 'open', 'vulnerability' )
+		);
 	}
 
 	/**

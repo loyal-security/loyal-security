@@ -49,6 +49,44 @@ class FileStore {
 		}
 	}
 
+	/**
+	 * The files of one directory whose names start with $prefix and end with $suffix, as full paths in
+	 * name order. Replaces glob(), which reads `[`, `]`, `*`, `?` and `{` in the directory part as pattern
+	 * characters, so an uploads path containing one gave an empty or a wrong list (KAN-142). Like
+	 * glob( '*' ), names starting with a dot are left out. The same rules as Support\Filesystem::children(),
+	 * which this class cannot use: it also runs in the copy loaded before WordPress.
+	 *
+	 * @param string $dir    Directory.
+	 * @param string $prefix Required start of the name.
+	 * @param string $suffix Required end of the name.
+	 * @return string[]
+	 */
+	public static function files_in( string $dir, string $prefix = '', string $suffix = '' ): array {
+		$dir = rtrim( $dir, '/\\' );
+		$out = array();
+		if ( '' === $dir || ! is_dir( $dir ) ) {
+			return $out;
+		}
+		try {
+			foreach ( new \DirectoryIterator( $dir ) as $entry ) {
+				$name = $entry->getFilename();
+				if ( $entry->isDot() || '.' === $name[0] || ! $entry->isFile() ) {
+					continue;
+				}
+				if ( ( '' !== $prefix && 0 !== strpos( $name, $prefix ) )
+					|| ( '' !== $suffix && ( strlen( $name ) < strlen( $prefix ) + strlen( $suffix ) || 0 !== substr_compare( $name, $suffix, -strlen( $suffix ) ) ) ) ) {
+					continue;
+				}
+				$out[] = $dir . '/' . $name;
+			}
+		} catch ( \Throwable $e ) {
+			unset( $e );
+			return array();
+		}
+		sort( $out, SORT_STRING );
+		return $out;
+	}
+
 	/* --------------------------------- Bans -------------------------------- */
 
 	private function load_bans(): void {
@@ -897,7 +935,7 @@ class FileStore {
 		$now    = $this->clock ?? time();
 		$cutoff = gmdate( 'Ymd', $now - ( max( 1, $days ) - 1 ) * 86400 );
 		$out    = array();
-		foreach ( (array) glob( $this->dir . '/stats/ft*.json' ) as $file ) {
+		foreach ( self::files_in( $this->dir . '/stats', 'ft', '.json' ) as $file ) {
 			$data = json_decode( (string) @file_get_contents( (string) $file ), true ); // phpcs:ignore WordPress.WP.AlternativeFunctions, WordPress.PHP.NoSilencedErrors
 			foreach ( is_array( $data ) ? $data : array() as $day => $buckets ) {
 				if ( strcmp( (string) $day, $cutoff ) < 0 || ! is_array( $buckets ) ) {
@@ -1042,7 +1080,7 @@ class FileStore {
 	 * @param int $minute Current minute number.
 	 */
 	private function gc_campaign( int $minute ): void {
-		foreach ( (array) glob( $this->dir . '/stats/cm-*.json' ) as $file ) {
+		foreach ( self::files_in( $this->dir . '/stats', 'cm-', '.json' ) as $file ) {
 			if ( ! preg_match( '/cm-(\d+)-\d+\.json$/', (string) $file, $m ) || (int) $m[1] < $minute - self::CM_MINUTES ) {
 				@unlink( (string) $file ); // phpcs:ignore WordPress.PHP.NoSilencedErrors, WordPress.WP.AlternativeFunctions.unlink_unlink
 			}
@@ -1065,7 +1103,7 @@ class FileStore {
 		$ipsets   = array();
 		$usersets = array();
 		$rules    = array();
-		foreach ( (array) glob( $this->dir . '/stats/cm-*.json' ) as $file ) {
+		foreach ( self::files_in( $this->dir . '/stats', 'cm-', '.json' ) as $file ) {
 			if ( ! preg_match( '/cm-(\d+)-\d+\.json$/', (string) $file, $m ) || (int) $m[1] < $from || (int) $m[1] > $now ) {
 				continue;
 			}
@@ -1144,7 +1182,7 @@ class FileStore {
 	 */
 	public function gc_rate( int $max_age = 3600 ): void {
 		$now   = $this->clock ?? time();
-		$files = glob( $this->dir . '/rate/*.json' );
+		$files = self::files_in( $this->dir . '/rate', '', '.json' );
 		if ( ! $files ) {
 			return;
 		}
@@ -1186,7 +1224,7 @@ class FileStore {
 	 * @return int Files deleted.
 	 */
 	public function gc_bot_verdicts( int $ttl, int $max_files = 5000 ): int {
-		$files = glob( $this->dir . '/verified-bots/*.json' );
+		$files = self::files_in( $this->dir . '/verified-bots', '', '.json' );
 		if ( ! $files ) {
 			return 0;
 		}

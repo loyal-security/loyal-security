@@ -195,6 +195,33 @@ class CspPendingStore {
 	}
 
 	/**
+	 * Put approved domains back on the review list (the policy no longer allows them: KAN-184). Dismissed and pending
+	 * entries are left as they are. Counts as new information, so the next hourly check mentions them. One save.
+	 *
+	 * @param string[] $domains Hostnames.
+	 * @return int Entries reopened.
+	 */
+	public function reopen( array $domains ): int {
+		if ( ! $domains ) {
+			return 0;
+		}
+		$data   = $this->load();
+		$opened = 0;
+		foreach ( array_unique( $domains ) as $domain ) {
+			if ( isset( $data['domains'][ $domain ] ) && 'approved' === ( $data['domains'][ $domain ]['status'] ?? '' ) ) {
+				$data['domains'][ $domain ]['status'] = 'pending';
+				++$opened;
+			}
+		}
+		if ( $opened ) {
+			$data['last_new_ts'] = time();
+			$data['new_flag']    = true;
+			$this->save( $data );
+		}
+		return $opened;
+	}
+
+	/**
 	 * Mark a domain as dismissed (admin decided not to allow it).
 	 *
 	 * @param string $domain Hostname to dismiss.

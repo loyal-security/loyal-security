@@ -125,7 +125,7 @@ class RestApiGuard {
 	 * to enforcing.
 	 */
 	private function record_learning_hit(): void {
-		$route     = isset( $_SERVER['REQUEST_URI'] ) ? (string) strtok( sanitize_text_field( wp_unslash( (string) $_SERVER['REQUEST_URI'] ) ), '?' ) : '';
+		$route     = (string) strtok( \LoyalSecurity\Support\RequestVars::uri(), '?' ); // Logged only: the log-safe copy.
 		$namespace = $this->namespace_of_route( $this->dispatched_route() );
 
 		$tally = get_option( self::OPT_LEARNING, array() );
@@ -232,8 +232,9 @@ class RestApiGuard {
 		}
 		$route = $this->dispatched_route();
 		foreach ( $this->public_namespaces as $ns ) {
-			$ns = ltrim( (string) $ns, '/' );
-			if ( '' !== $ns && str_starts_with( $route, $ns ) ) {
+			$ns = trim( (string) $ns, '/' );
+			// A whole path segment, never a bare prefix: `wc/store` is public, `wc/store-evil` is not.
+			if ( '' !== $ns && ( $route === $ns || str_starts_with( $route, $ns . '/' ) ) ) {
 				return true;
 			}
 		}

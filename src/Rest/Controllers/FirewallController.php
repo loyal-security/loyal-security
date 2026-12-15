@@ -458,6 +458,7 @@ class FirewallController extends AbstractController {
 			return $this->fail( 'loyalsec_ban_failed', __( 'Could not add the ban.', 'loyal-security' ), 500 );
 		}
 
+		delete_transient( \LoyalSecurity\Modules\Firewall\RangeSuggester::TRANSIENT ); // A banned range is no longer suggested.
 		$this->logger()->log( EventCatalog::WAF_BAN_ADDED, array( 'ip' => $ip, 'type' => $type, 'reason' => $reason ) );
 		return $this->ok( array( 'banned' => $ip ) );
 	}
@@ -551,6 +552,8 @@ class FirewallController extends AbstractController {
 				'patch_gap'  => $patch_gap,
 				'filter_usage' => $filter_usage,
 				'challenge'    => $challenge,
+				// Ranges the owner may want to ban (a suggestion only; the ban itself is the ordinary Add ban request). Cached for ten minutes.
+				'range_suggestions' => \LoyalSecurity\Modules\Firewall\RangeSuggester::for_screen( ( new \LoyalSecurity\Modules\Firewall\IpResolver( $this->settings() ) )->current() ),
 			)
 		);
 	}

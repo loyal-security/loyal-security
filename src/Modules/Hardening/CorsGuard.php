@@ -84,7 +84,7 @@ class CorsGuard {
 						// Sanitized at the point it is recorded, like every other logged value —
 						// the rejected Origin is attacker-supplied and must not enter the log raw.
 						'origin' => esc_url_raw( (string) $origin ),
-						'route'  => isset( $_SERVER['REQUEST_URI'] ) ? sanitize_text_field( wp_unslash( (string) $_SERVER['REQUEST_URI'] ) ) : '',
+						'route'  => \LoyalSecurity\Support\RequestVars::uri(),
 					),
 					EventCatalog::SEV_NOTICE
 				);

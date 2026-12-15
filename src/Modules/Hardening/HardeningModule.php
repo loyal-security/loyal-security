@@ -105,6 +105,9 @@ class HardeningModule extends AbstractModule {
 			'normalize_login_errors' => true,
 			// Host header validation.
 			'validate_host_header'  => true,
+			// Other domains of this site (an old domain, another TLD, a hosting preview name): sent to
+			// the main domain like any foreign host, but without the "forged Host header" warning.
+			'domain_aliases'        => array(),
 		);
 	}
 
@@ -199,8 +202,15 @@ class HardeningModule extends AbstractModule {
 			add_filter( 'login_error_shake_user_ids', '__return_empty_array' );
 		}
 
+		// Rule blocks written by 1.6.1 and older are converted to separate groups once (KAN-228):
+		// from wp-admin or the daily clean-up only, never on a visitor's request.
+		if ( is_admin() && ! wp_doing_ajax() ) {
+			add_action( 'admin_init', array( $this, 'maybe_migrate_server_rules' ) );
+		}
+		add_action( \LoyalSecurity\Core\Cron::PRUNE_LOGS, array( ServerRules::class, 'maybe_migrate' ), 20 );
+
 		if ( $this->setting( 'validate_host_header', true ) ) {
-			( new HostHeaderGuard( $this->logger() ) )->register();
+			( new HostHeaderGuard( $this->logger(), (array) $this->setting( 'domain_aliases', array() ) ) )->register();
 		}
 	}
 
@@ -308,6 +318,8 @@ class HardeningModule extends AbstractModule {
 				'validate_host_header'   => (bool) $this->setting( 'validate_host_header', true ),
 			),
 			'server_rules' => $server->is_applied(),
+			'server_rule_groups' => ServerRules::htaccess_honoured() ? $server->applied_groups() : array(),
+			'server_rule_info'   => ServerRules::group_info(),
 			'htaccess_honoured' => ServerRules::htaccess_honoured(),
 			'config'       => $config->status(),
 			'nginx'        => $server->nginx_snippet(),
@@ -326,6 +338,7 @@ class HardeningModule extends AbstractModule {
 			);
 		}
 		$result = ( new ServerRules() )->apply();
+		ExposureScanner::forget();
 
 		if ( ! empty( $result['error'] ) ) {
 			$this->logger()->log( EventCatalog::HARDENING_REVERTED, array( 'item' => 'server_rules', 'auto' => true, 'reason' => $result['error'] ) );
@@ -336,8 +349,46 @@ class HardeningModule extends AbstractModule {
 		return array( 'ok' => true, 'result' => $result );
 	}
 
+	/**
+	 * Switch one server-rule group on or off (Attack Surface Scan and the Server rules card).
+	 *
+	 * @return array<string, mixed>
+	 */
+	public function set_server_rule_group( string $group, bool $on ): array {
+		if ( ! in_array( $group, ServerRules::GROUPS, true ) ) {
+			return array( 'ok' => false, 'result' => array( 'error' => __( 'Unknown rule group.', 'loyal-security' ) ) );
+		}
+		if ( ! ServerRules::htaccess_honoured() ) {
+			return array(
+				'ok'     => false,
+				'result' => array( 'error' => __( "This server ignores .htaccess files, so the rules can't be applied from here. Add the Nginx rules to your server configuration instead.", 'loyal-security' ) ),
+			);
+		}
+		$result = ( new ServerRules() )->set_group( $group, $on );
+		ExposureScanner::forget();
+		if ( ! empty( $result['error'] ) ) {
+			$this->logger()->log( EventCatalog::HARDENING_REVERTED, array( 'item' => 'server_rules:' . $group, 'auto' => true, 'reason' => $result['error'] ) );
+			return array( 'ok' => false, 'result' => $result );
+		}
+		$this->logger()->log( $on ? EventCatalog::HARDENING_APPLIED : EventCatalog::HARDENING_REVERTED, array( 'item' => 'server_rules:' . $group, 'result' => $result ) );
+		return array( 'ok' => true, 'result' => $result );
+	}
+
+	/**
+	 * Convert 1.6.1 rule blocks from wp-admin: only for someone who manages the plugin, since
+	 * admin-post.php runs admin_init for anonymous visitors too.
+	 */
+	public function maybe_migrate_server_rules(): void {
+		if ( \LoyalSecurity\Core\Capabilities::can_manage() ) {
+			ServerRules::maybe_migrate();
+		}
+	}
+
 	public function revert_server_rules(): array {
-		( new ServerRules() )->revert();
+		if ( ! ( new ServerRules() )->revert() ) {
+			return array( 'ok' => false, 'result' => array( 'error' => __( 'Another change to the server rules is still running. Try again in a minute.', 'loyal-security' ) ) );
+		}
+		ExposureScanner::forget();
 		$this->logger()->log( EventCatalog::HARDENING_REVERTED, array( 'item' => 'server_rules' ) );
 		return array( 'ok' => true );
 	}

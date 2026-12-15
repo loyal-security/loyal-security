@@ -128,10 +128,11 @@ function CspGroup( { title, help, intro, className, children } ) {
  * One setting: label (and an optional one-line hint or (i) tooltip) on the left, the control on the
  * right; the two stack when the group is narrow. `note` sits under the control.
  */
-function CspRow( { label, htmlFor, hint, hintId, help, note, noteProps, children } ) {
+function CspRow( { label, htmlFor, toggle, hint, hintId, help, note, noteProps, children } ) {
 	return h( 'div', { className: 'ts-csp-row' },
 		h( 'div', { className: 'ts-csp-row__label' },
-			h( 'label', { htmlFor }, label ),
+			// A switch is named by its title, but only the switch itself is clickable: the title is not a <label for>.
+			toggle ? h( 'span', { className: 'ts-csp-row__name', id: htmlFor + '-name' }, label ) : h( 'label', { htmlFor }, label ),
 			help && h( InfoTip, { help, label } ),
 			hint && h( 'p', { className: 'ts-csp-row__hint', id: hintId }, hint )
 		),
@@ -867,7 +868,7 @@ function ViolationLog( { onPolicyChanged, policy } ) {
 						: __( 'Violations will appear here when a browser reports a CSP block.', 'loyal-security' ),
 				} )
 				: h( Fragment, null,
-					h( 'table', { className: 'ts-table ts-table--traffic' },
+					h( 'div', { className: 'ts-table-wrap' }, h( 'table', { className: 'ts-table ts-table--traffic' },
 						h( 'thead', null, h( 'tr', null,
 							h( 'th', null, __( 'Last Seen', 'loyal-security' ) ),
 							h( 'th', null, __( 'Directive', 'loyal-security' ) ),
@@ -898,7 +899,7 @@ function ViolationLog( { onPolicyChanged, policy } ) {
 								)
 							);
 						} ) )
-					),
+					) ),
 					data.total > data.per_page && h( 'div', { className: 'ts-pager' },
 						h( Button, { disabled: page <= 1, onClick: () => setPage( page - 1 ) }, __( '‹ Prev', 'loyal-security' ) ),
 						h( 'span', null,
@@ -1243,6 +1244,7 @@ export function CspPanel() {
 					h( CspRow, {
 						label: __( 'Log violations', 'loyal-security' ),
 						htmlFor: 'ts-csp-vlog',
+						toggle: true,
 						hintId: 'ts-csp-vlog-hint',
 						hint: interpolate(
 							/* translators: <url /> is the web address that receives violation reports. */
@@ -1250,7 +1252,7 @@ export function CspPanel() {
 							{ url: h( 'code', null, policy?.report_uri || '/csp/report' ) }
 						),
 					},
-						h( Toggle, { id: 'ts-csp-vlog', name: 'csp_vlog', checked: vlog, onChange: setVlog, describedBy: 'ts-csp-vlog-hint' } )
+						h( Toggle, { id: 'ts-csp-vlog', labelledBy: 'ts-csp-vlog-name', name: 'csp_vlog', checked: vlog, onChange: setVlog, describedBy: 'ts-csp-vlog-hint' } )
 					),
 
 					// Report sampling: Report-Only costs every busy page a little, so only about
@@ -1307,20 +1309,22 @@ export function CspPanel() {
 					h( CspRow, {
 						label: __( 'Nonce-tag inline scripts', 'loyal-security' ),
 						htmlFor: 'ts-csp-nonce',
+						toggle: true,
 						hintId: 'ts-csp-nonce-hint',
 						hint: __( 'Modern browsers stop trusting untagged inline scripts.', 'loyal-security' ),
 						help: { what: __( 'Nonce-tag inline scripts — modern browsers stop trusting untagged inline scripts; older browsers are unaffected. Inline styles are not touched (style attributes have no nonce mechanism — adding one there blocks them instead of protecting them).', 'loyal-security' ) },
 					},
-						h( Toggle, { id: 'ts-csp-nonce', name: 'csp_nonce_inline', checked: nonceInline, onChange: setNonceInline, describedBy: 'ts-csp-nonce-hint' } )
+						h( Toggle, { id: 'ts-csp-nonce', labelledBy: 'ts-csp-nonce-name', name: 'csp_nonce_inline', checked: nonceInline, onChange: setNonceInline, describedBy: 'ts-csp-nonce-hint' } )
 					),
 					h( CspRow, {
 						label: __( 'Block eval() / new Function()', 'loyal-security' ),
 						htmlFor: 'ts-csp-eval',
+						toggle: true,
 						hintId: 'ts-csp-eval-hint',
 						hint: __( 'No fallback for older browsers.', 'loyal-security' ),
 						help: { what: __( 'Block eval() / new Function() — no fallback for older browsers. If a plugin genuinely needs eval, Report-Only will show it as a violation before anything breaks.', 'loyal-security' ) },
 					},
-						h( Toggle, { id: 'ts-csp-eval', name: 'csp_strict_eval', checked: strictEval, onChange: setStrictEval, describedBy: 'ts-csp-eval-hint' } )
+						h( Toggle, { id: 'ts-csp-eval', labelledBy: 'ts-csp-eval-name', name: 'csp_strict_eval', checked: strictEval, onChange: setStrictEval, describedBy: 'ts-csp-eval-hint' } )
 					)
 				),
 

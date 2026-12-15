@@ -8,4 +8,4 @@
 
 defined( 'ABSPATH' ) || exit;
 
-return 'e1cbb8fc7e89a8d89a9fa0d84fc82836';
+return '439ed73510eed831ea1861e2adfa9bc0';

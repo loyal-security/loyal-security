@@ -117,7 +117,7 @@ class LoyalSecurityCommand extends WP_CLI_Command {
 		$start = $module->start( $type );
 		$scan_id = (string) ( $start['scan_id'] ?? '' );
 		if ( '' === $scan_id ) {
-			WP_CLI::error( 'Could not start a scan.' );
+			WP_CLI::error( '' !== (string) ( $start['message'] ?? '' ) ? (string) $start['message'] : 'Could not start a scan.' );
 		}
 
 		$total    = (int) ( $start['total'] ?? 0 );

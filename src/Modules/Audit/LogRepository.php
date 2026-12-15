@@ -35,6 +35,12 @@ class LogRepository {
 	/** Transient caching {@see stats()}'s counts. */
 	public const STATS_CACHE = 'loyalsec_log_stats';
 
+	/** Transient holding the event types that fill the log most (kept ten minutes). */
+	public const TOP_TYPES_CACHE = 'loyalsec_log_top_types';
+
+	/** How many event types "What fills the log" lists. */
+	public const TOP_TYPES = 3;
+
 	private function table(): string {
 		global $wpdb;
 		return $wpdb->prefix . 'loyalsec_events';
@@ -46,6 +52,44 @@ class LogRepository {
 	 * @param array<string, mixed> $filters search|type|min_severity|ip|page|per_page.
 	 * @return array{items:array<int,array<string,mixed>>,total:int,page:int,per_page:int}
 	 */
+	/**
+	 * Read a `since_hours` request value: a whole number of hours, at least 1 and at most the retention window (older rows are
+	 * gone anyway). Anything else (empty, text, zero, negative, a decimal) is ignored, so the list is then not narrowed.
+	 *
+	 * @param mixed $raw            The request value.
+	 * @param int   $retention_days Days the log is kept for.
+	 * @return int Hours, or 0 for "no time filter".
+	 */
+	public static function normalize_since_hours( $raw, int $retention_days ): int {
+		if ( is_int( $raw ) ) {
+			$hours = $raw;
+		} elseif ( is_string( $raw ) && 1 === preg_match( '/^[0-9]{1,9}$/', trim( $raw ) ) ) {
+			$hours = (int) trim( $raw );
+		} else {
+			return 0;
+		}
+		if ( $hours < 1 ) {
+			return 0;
+		}
+		return min( $hours, max( 1, $retention_days ) * 24 );
+	}
+
+	/**
+	 * The oldest created_at a query returns: the later of the retention cut-off and the `since_hours` cut-off (a plain comparison on
+	 * the indexed created_at column, so a narrower time window is never slower).
+	 *
+	 * @param int $since_days  Retention window in days (0 = none).
+	 * @param int $since_hours Narrower window in hours (0 = none).
+	 * @param int $now         Current Unix time.
+	 */
+	public static function since_cutoff( int $since_days, int $since_hours, int $now ): string {
+		$oldest = $since_days > 0 ? $now - max( 0, $since_days ) * DAY_IN_SECONDS : 0;
+		if ( $since_hours > 0 ) {
+			$oldest = max( $oldest, $now - $since_hours * HOUR_IN_SECONDS );
+		}
+		return $oldest > 0 ? gmdate( 'Y-m-d H:i:s', $oldest ) : '1970-01-01 00:00:00';
+	}
+
 	public function query( array $filters ): array {
 		global $wpdb;
 
@@ -67,8 +111,7 @@ class LogRepository {
 		$search = (string) ( $filters['search'] ?? '' );
 		$like   = '' === $search ? '' : '%' . $wpdb->esc_like( $search ) . '%';
 
-		$since_days = max( 0, (int) ( $filters['since_days'] ?? 0 ) );
-		$since      = $since_days > 0 ? gmdate( 'Y-m-d H:i:s', time() - $since_days * DAY_IN_SECONDS ) : '1970-01-01 00:00:00';
+		$since = self::since_cutoff( (int) ( $filters['since_days'] ?? 0 ), (int) ( $filters['since_hours'] ?? 0 ), time() );
 
 		// Dashboard pages are capped at 200 rows; a CSV export may take up to 5000 in one go.
 		$per_page = max( 1, min( empty( $filters['export'] ) ? 200 : 5000, (int) ( $filters['per_page'] ?? 50 ) ) );
@@ -333,6 +376,7 @@ class LogRepository {
 		$out['done'] = true;
 		if ( $out['cleared'] + $out['age'] + $out['cap'] > 0 ) {
 			delete_transient( self::STATS_CACHE );
+			delete_transient( self::TOP_TYPES_CACHE );
 		}
 		return $out;
 	}
@@ -353,6 +397,7 @@ class LogRepository {
 		}
 		update_option( self::CLEAR_OPTION, $upto, false );
 		delete_transient( self::STATS_CACHE );
+		delete_transient( self::TOP_TYPES_CACHE );
 		$step = $this->delete_upto( $upto, self::PRUNE_BATCH, microtime( true ) + max( 0.1, $budget ) );
 		if ( $step['done'] ) {
 			delete_option( self::CLEAR_OPTION );
@@ -375,6 +420,7 @@ class LogRepository {
 		$wpdb->query( $wpdb->prepare( 'OPTIMIZE TABLE %i', $this->table() ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared -- one maintenance statement after a clear.
 		$wpdb->suppress_errors( $quiet );
 		delete_transient( self::STATS_CACHE );
+		delete_transient( self::TOP_TYPES_CACHE );
 	}
 
 	/**
@@ -384,10 +430,63 @@ class LogRepository {
 	 * The counts are cached for five minutes (cleared by a prune or a clear), so opening the
 	 * Logs screen does not run COUNT(*) over a large table every time.
 	 *
+	 * `top_types` lists the event types with the most stored rows (type, rows, share in percent),
+	 * from a grouped count kept ten minutes.
+	 *
 	 * @param bool $fresh Skip the cache (WP-CLI).
-	 * @return array{rows:int, bytes:int|null, oldest:string|null, retention_days:int, max_rows:int, clearing:bool}
+	 * @return array{rows:int, bytes:int|null, oldest:string|null, retention_days:int, max_rows:int, clearing:bool, top_types:array<int,array{type:string,rows:int,percent:int}>}
 	 */
 	public function stats( bool $fresh = false ): array {
+		$stats              = $this->base_stats( $fresh );
+		$stats['top_types'] = $this->top_types( (int) $stats['rows'], $fresh );
+		return $stats;
+	}
+
+	/**
+	 * The event types with the most stored rows, biggest first. One grouped count over the indexed
+	 * type column, limited to TOP_TYPES groups and cached for ten minutes.
+	 *
+	 * @param int  $total Rows in the table (the share is of this).
+	 * @param bool $fresh Skip the cache.
+	 * @return array<int, array{type:string, rows:int, percent:int}>
+	 */
+	public function top_types( int $total, bool $fresh = false ): array {
+		$cached = $fresh ? false : get_transient( self::TOP_TYPES_CACHE );
+		if ( is_array( $cached ) ) {
+			return $cached;
+		}
+		/**
+		 * Filters how many event types "What fills the log" lists.
+		 *
+		 * @since 1.6.2
+		 *
+		 * @param int $count Event types (default 3).
+		 */
+		$limit = max( 1, min( 10, (int) apply_filters( 'loyalsec_audit_top_types', self::TOP_TYPES ) ) );
+		global $wpdb;
+		$rows = $wpdb->get_results( // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- one grouped count, cached ten minutes.
+			$wpdb->prepare( 'SELECT event_type, COUNT(*) AS n FROM %i GROUP BY event_type ORDER BY n DESC LIMIT %d', $this->table(), $limit ),
+			ARRAY_A
+		);
+		$out = array();
+		foreach ( is_array( $rows ) ? $rows : array() as $r ) {
+			$out[] = array(
+				'type'    => (string) $r['event_type'],
+				'rows'    => (int) $r['n'],
+				'percent' => $total > 0 ? (int) round( 100 * (int) $r['n'] / $total ) : 0,
+			);
+		}
+		set_transient( self::TOP_TYPES_CACHE, $out, 10 * MINUTE_IN_SECONDS );
+		return $out;
+	}
+
+	/**
+	 * The counts, size, oldest event and limits (see {@see stats()}).
+	 *
+	 * @param bool $fresh Skip the cache.
+	 * @return array{rows:int, bytes:int|null, oldest:string|null, retention_days:int, max_rows:int, clearing:bool}
+	 */
+	private function base_stats( bool $fresh = false ): array {
 		$live = array(
 			'retention_days' => self::retention_days(),
 			'max_rows'       => self::max_rows(),
@@ -470,6 +569,7 @@ class LogRepository {
 	 */
 	private function resume_later( array $out ): array {
 		delete_transient( self::STATS_CACHE );
+		delete_transient( self::TOP_TYPES_CACHE );
 		if ( function_exists( 'wp_next_scheduled' ) && ! wp_next_scheduled( self::CONTINUE_HOOK ) ) {
 			wp_schedule_single_event( time() + MINUTE_IN_SECONDS, self::CONTINUE_HOOK );
 		}

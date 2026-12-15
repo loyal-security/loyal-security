@@ -15,8 +15,9 @@ import { CodeInspector } from './CodeInspector.js';
 import { useJobPoller, JobProgress } from './JobProgress.js';
 import { usePaged } from './PaginatedList.js';
 import { ProGate } from './ProGate.js';
-import { __, _n, sprintf } from '../i18n.js';
+import { __, _n, sprintf, interpolate } from '../i18n.js';
 import { baselineNotice } from '../integrity-baseline.js';
+import { buildFindingRows, hasWordfenceSource, chunksOf, IGNORE_CHUNK } from '../vuln-findings.js';
 
 export function ScanPanel( { defaultTab } ) {
 	const store = useStore();
@@ -28,6 +29,7 @@ export function ScanPanel( { defaultTab } ) {
 	const [ findingsError, setFindingsError ] = useState( null );
 	const [ findingsQuery, setFindingsQuery ] = useState( '' );
 	const [ findingsSeverity, setFindingsSeverity ] = useState( '' ); // '' | 'critical' | 'warning' | 'notice'
+	const [ openGroups, setOpenGroups ] = useState( () => new Set() ); // vulnerability groups that are expanded
 	const [ triage, setTriage ] = useState( null );
 	const [ integrity, setIntegrity ] = useState( null );
 	const [ busy, setBusy ] = useState( '' );
@@ -479,7 +481,12 @@ export function ScanPanel( { defaultTab } ) {
 		return [ f.path, f.rule, f.category, f.snippet ].some( ( v ) => ( v || '' ).toLowerCase().includes( q ) );
 	} );
 	// Paginate: a full scan can produce hundreds of findings — render one page at a time.
-	const { pageItems: pagedFindings, pager: findingsPager } = usePaged( visibleFindings, 25 );
+	// Vulnerability findings are merged and grouped per plugin/theme first (see vuln-findings.js);
+	// every other finding stays a row of its own. The pages count table rows, not findings.
+	const findingRows = buildFindingRows( visibleFindings );
+	const { pageItems: pagedFindings, pager: findingsPager } = usePaged( findingRows, 25 );
+	// The Line column only means something for file findings.
+	const showLine = pagedFindings.some( ( r ) => 'finding' === r.kind );
 	const wporgGroups = ( ( triage && triage.plugins ) || [] ).filter( ( p ) => p.on_wporg );
 	const hasRecs = !! ( triage && ( ( triage.core && triage.core.count > 0 ) || wporgGroups.length ) );
 
@@ -663,7 +670,7 @@ export function ScanPanel( { defaultTab } ) {
 				title: __( 'Clean Site in one click', 'loyal-security' ),
 				bullets: [ __( 'Repairs, quarantines or flags every open finding automatically', 'loyal-security' ), __( 'Runs in the background; every repair is backed up and reversible', 'loyal-security' ) ],
 			} ),
-			findings.length > 0 && h( 'div', { className: 'ts-toolbar', style: { display: 'flex', gap: '8px', margin: '0 0 12px' } },
+			findings.length > 0 && h( 'div', { className: 'ts-toolbar', style: { display: 'flex', flexWrap: 'wrap', gap: '8px', margin: '0 0 12px' } },
 				h( 'input', {
 					id: 'ts-scan-findings-search',
 					name: 'findings_search',
@@ -681,29 +688,34 @@ export function ScanPanel( { defaultTab } ) {
 				),
 				( findingsQuery || findingsSeverity ) && h( Button, { variant: 'ghost', onClick: () => { setFindingsQuery( '' ); setFindingsSeverity( '' ); } }, __( 'Clear', 'loyal-security' ) )
 			),
+			hasWordfenceSource( findings ) && h( 'p', { className: 'ts-notice ts-notice--info' },
+				interpolate(
+					/* translators: <link /> is the "Wordfence Intelligence" credit link. */
+					__( 'Some vulnerability data provided by <link />.', 'loyal-security' ),
+					{ link: h( 'a', { href: 'https://www.wordfence.com/', target: '_blank', rel: 'noopener noreferrer' }, 'Wordfence Intelligence' ) }
+				)
+			),
 			findingsError
 				? h( LoadError, { message: findingsError, onRetry: loadFindings } )
 				: findings.length === 0
 				? h( EmptyState, { icon: '✅', title: __( 'No open findings', 'loyal-security' ), hint: __( 'Nothing suspicious detected.', 'loyal-security' ) } )
 				: visibleFindings.length === 0
 				? h( EmptyState, { icon: '🔍', title: __( 'No matching findings', 'loyal-security' ), hint: __( 'Try a different search term or clear the filter.', 'loyal-security' ) } )
-				: h( 'table', { className: 'ts-table' },
+				: h( 'table', { className: 'ts-table ts-table--scroll' },
 						h( 'thead', null, h( 'tr', null,
 							h( 'th', null, __( 'Sev', 'loyal-security' ) ), h( 'th', null, __( 'Threat', 'loyal-security' ) ), h( 'th', null, __( 'Path', 'loyal-security' ) ),
-							h( 'th', null, __( 'Line', 'loyal-security' ) ), h( 'th', null, __( 'Detail', 'loyal-security' ) ), h( 'th', null, __( 'Actions', 'loyal-security' ) )
+							showLine && h( 'th', null, __( 'Line', 'loyal-security' ) ), h( 'th', null, __( 'Detail', 'loyal-security' ) ), h( 'th', null, __( 'Actions', 'loyal-security' ) )
 						) ),
-						h( 'tbody', null, pagedFindings.map( ( f ) =>
-							h( 'tr', { key: f.id },
+						h( 'tbody', null, pagedFindings.map( ( r ) => 'finding' === r.kind ? h( 'tr', { key: 'f' + r.f.id },
 								h( 'td', null,
-									h( Badge, { tone: severityTone( Number( f.severity ) ) }, severityLabel( f.severity ) )
+									h( Badge, { tone: severityTone( Number( r.f.severity ) ) }, severityLabel( r.f.severity ) )
 								),
-								h( 'td', null, h( 'span', { className: 'ts-evt__text' }, h( 'span', { className: 'ts-row__name' }, h( 'strong', null, threatMeta( f.category ).label ), h( InfoTip, { help: threatMeta( f.category ), label: threatMeta( f.category ).label } ) ), h( 'code', { className: 'ts-evt__code' }, f.rule ) ) ),
-								h( 'td', { className: 'ts-uri', title: f.path }, locationLabel( f.path ) ),
-								h( 'td', null, f.line || '—' ),
-								h( 'td', { className: 'ts-uri', title: f.snippet }, f.snippet || '—' ),
-								h( 'td', null, rowActions( f ) )
-							)
-						) )
+								h( 'td', null, h( 'span', { className: 'ts-evt__text' }, h( 'span', { className: 'ts-row__name' }, h( 'strong', null, threatMeta( r.f.category ).label ), h( InfoTip, { help: threatMeta( r.f.category ), label: threatMeta( r.f.category ).label } ) ), h( 'code', { className: 'ts-evt__code' }, r.f.rule ) ) ),
+								h( 'td', { className: 'ts-uri', title: r.f.path }, locationLabel( r.f.path ) ),
+								showLine && h( 'td', null, r.f.line || '—' ),
+								h( 'td', { className: 'ts-uri', title: r.f.snippet }, r.f.snippet || '—' ),
+								h( 'td', null, rowActions( r.f ) )
+							) : vulnRows( r ) ) )
 				  ),
 				findingsPager
 		),
@@ -731,6 +743,76 @@ export function ScanPanel( { defaultTab } ) {
 				  )
 		)
 	);
+
+	// Ignore several findings at once (one merged vulnerability can stand for more than one id,
+	// a group for several). Uses the same endpoint as the per-finding Ignore button.
+	async function ignoreMany( list, confirmText ) {
+		if ( confirmText && ! await confirmAction( confirmText, { confirmLabel: __( 'Ignore', 'loyal-security' ), danger: false } ) ) return;
+		setBusy( 'ignore:many' );
+		try {
+			// In chunks: a group can hold hundreds of findings, and all of them at once would be that many requests in flight.
+			for ( const chunk of chunksOf( list, IGNORE_CHUNK ) ) {
+				await Promise.all( chunk.map( ( f ) => api.post( '/scan/findings/status', { id: f.id, status: 'ignored' } ) ) );
+			}
+			store.toast( __( 'Finding updated.', 'loyal-security' ), 'success' );
+		} catch ( e ) {
+			store.toast( e.message, 'error' );
+		} finally {
+			setBusy( '' );
+		}
+		refresh();
+	}
+
+	function toggleGroup( key ) {
+		setOpenGroups( ( prev ) => {
+			const next = new Set( prev );
+			if ( next.has( key ) ) next.delete( key ); else next.add( key );
+			return next;
+		} );
+	}
+
+	/** One distinct vulnerability: title, advisory ids, the plugin and version, the fix and the score. */
+	function vulnEntryRow( e, key, nested ) {
+		const where = locationLabel( e.type + ':' + e.slug ) + ( e.installed ? ' ' + e.installed : '' );
+		const facts = [];
+		if ( e.fixed_in ) facts.push( sprintf( /* translators: %s: plugin or theme version that fixes the vulnerability. */ __( 'Update to %s', 'loyal-security' ), e.fixed_in ) );
+		else facts.push( __( 'No fixed version is known yet', 'loyal-security' ) );
+		if ( null !== e.cvss ) facts.push( sprintf( /* translators: %s: CVSS score, for example 8.1. */ __( 'CVSS %s', 'loyal-security' ), e.cvss.toFixed( 1 ) ) );
+		if ( e.severity_label ) facts.push( feedSeverity( e.severity_label ) );
+		return h( 'tr', { key, className: nested ? 'ts-vuln-entry' : undefined },
+			h( 'td', null, h( Badge, { tone: severityTone( e.severity ) }, severityLabel( e.severity ) ) ),
+			h( 'td', null, h( 'span', { className: 'ts-evt__text' }, h( 'strong', null, e.title ), h( 'code', { className: 'ts-evt__code' }, e.cves.join( ', ' ) ) ) ),
+			h( 'td', { className: 'ts-uri', colSpan: showLine ? 2 : 1, title: where }, where ),
+			h( 'td', null, facts.join( ' · ' ) ),
+			h( 'td', null, h( Button, { variant: 'ghost', disabled: !! busy, onClick: () => ignoreMany( e.findings ) }, __( 'Ignore', 'loyal-security' ) ) )
+		);
+	}
+
+	/** The rows of a vulnerability: one row, or a collapsed group row that expands to its entries. */
+	function vulnRows( r ) {
+		if ( 'vuln' === r.kind ) return vulnEntryRow( r.entry, 'v:' + r.entry.key, false );
+		const g = r.group;
+		const open = openGroups.has( g.key );
+		const name = g.slug + ( g.installed ? ' ' + g.installed : '' );
+		let fix;
+		if ( ! g.fixedIn ) fix = __( 'no fixed version is known yet', 'loyal-security' );
+		else if ( g.fixedCount === g.count ) fix = sprintf( /* translators: %s: plugin or theme version. */ __( 'updating to %s fixes all', 'loyal-security' ), g.fixedIn );
+		else fix = sprintf( /* translators: 1: plugin or theme version, 2: number of vulnerabilities it fixes, 3: total number of vulnerabilities. */ __( 'updating to %1$s fixes %2$s of %3$s', 'loyal-security' ), g.fixedIn, g.fixedCount, g.count );
+		const summary = sprintf( /* translators: 1: plugin or theme name and installed version, 2: number of vulnerabilities, 3: what an update would fix. */ _n( '%1$s: %2$s known vulnerability, %3$s', '%1$s: %2$s known vulnerabilities, %3$s', g.count, 'loyal-security' ), name, g.count, fix );
+		const head = h( 'tr', { key: 'g:' + g.key, className: 'ts-vuln-group' },
+			h( 'td', null, h( Badge, { tone: severityTone( g.severity ) }, severityLabel( g.severity ) ) ),
+			h( 'td', { colSpan: showLine ? 4 : 3 },
+				h( 'button', { type: 'button', className: 'ts-linkbtn', 'aria-expanded': open ? 'true' : 'false', onClick: () => toggleGroup( g.key ) },
+					( open ? '▾ ' : '▸ ' ) + summary )
+			),
+			h( 'td', null, h( Button, {
+				variant: 'ghost', disabled: !! busy,
+				onClick: () => ignoreMany( g.findings, sprintf( /* translators: 1: number of findings, 2: plugin or theme name. */ _n( 'Ignore %1$s finding for %2$s? It moves to the Ignored list and can be reviewed later.', 'Ignore all %1$s findings for %2$s? They move to the Ignored list and can be reviewed later.', g.findings.length, 'loyal-security' ), g.findings.length, g.slug ) ),
+			}, 'ignore:many' === busy ? __( 'Ignoring…', 'loyal-security' ) : __( 'Ignore all in this group', 'loyal-security' ) ) )
+		);
+		if ( ! open ) return [ head ];
+		return [ head ].concat( g.entries.map( ( e ) => vulnEntryRow( e, 'v:' + e.key, true ) ) );
+	}
 
 	function rowActions( f ) {
 		const id = Number( f.id );
@@ -792,6 +874,17 @@ function scanStatusLabel( status ) {
 	if ( 'failed' === status || 'error' === status ) return __( 'Failed', 'loyal-security' );
 	if ( 'incomplete' === status ) return __( 'Did not finish', 'loyal-security' );
 	return __( 'Unknown', 'loyal-security' );
+}
+
+/** The advisory feed's own severity word (critical, high, medium, low), translated when known. */
+function feedSeverity( label ) {
+	const known = {
+		critical: __( 'Critical', 'loyal-security' ),
+		high: __( 'High', 'loyal-security' ),
+		medium: __( 'Medium', 'loyal-security' ),
+		low: __( 'Low', 'loyal-security' ),
+	};
+	return known[ label ] || label.charAt( 0 ).toUpperCase() + label.slice( 1 );
 }
 
 /** English severity key, used to match the severity filter. Not for display: see severityLabel(). */

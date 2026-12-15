@@ -88,7 +88,11 @@ class CustomBotRules {
 			: preg_split( '/[\s,;]+/', (string) ( $rule['trusted_suffix'] ?? '' ), -1, PREG_SPLIT_NO_EMPTY );
 		$out = array();
 		foreach ( (array) $raw as $suffix ) {
-			if ( is_scalar( $suffix ) && '' !== ( $suffix = strtolower( trim( (string) $suffix ) ) ) ) {
+			if ( ! is_scalar( $suffix ) ) {
+				continue;
+			}
+			$suffix = strtolower( trim( (string) $suffix ) );
+			if ( '' !== $suffix ) {
 				$out[ $suffix ] = true;
 			}
 		}

@@ -53,6 +53,7 @@ class NotificationsModule extends AbstractModule {
 			EventCatalog::CORS_BLOCKED,
 			EventCatalog::CSRF_ATTEMPT,
 			EventCatalog::HOST_INJECTION,
+			'hardening.host_redirect', // EventCatalog::HOST_CANONICAL_REDIRECT, as a literal: safe next to the 1.6.1 EventCatalog during an update.
 			EventCatalog::HONEYPOT_HIT,
 		);
 	}

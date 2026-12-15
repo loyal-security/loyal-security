@@ -23,11 +23,19 @@ use LoyalSecurity\Waf\Decision;
  */
 class NearMissBuffer {
 
-	private const DEFAULT_CAP    = 200;
+	public const DEFAULT_CAP     = 200;
 	private const MAX_FILE_BYTES = 1024 * 1024; // compact at 1 MB.
 
 	private string $file;
 	private int $cap;
+
+	/**
+	 * How many requests the buffer keeps (what TelemetryModule's `new NearMissBuffer()` gets). The suggested privacy-policy
+	 * text reads it from here.
+	 */
+	public static function capacity(): int {
+		return max( 50, min( 1000, self::DEFAULT_CAP ) );
+	}
 
 	public function __construct( int $cap = self::DEFAULT_CAP ) {
 		$this->cap  = max( 50, min( 1000, $cap ) );

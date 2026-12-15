@@ -3,11 +3,12 @@
  * and so on), with a search box, a ban date and paging. The IP reputation feed's bans, which can number in the
  * thousands, sit behind a button in the card's header and open in their own popup.
  */
-import { h, useState } from '../el.js';
+import { h, useState, useEffect } from '../el.js';
 import { Card, Badge, Button } from './ui.js';
 import { BansList } from './BansList.js';
 import { FeedBansModal } from './FeedBansModal.js';
 import { __, sprintf } from '../i18n.js';
+import { wantsBansCard } from '../dashboard-tiles.js';
 
 /**
  * @param {Object} props
@@ -26,7 +27,23 @@ export function BansPanel( { reloadKey } ) {
 			: sprintf( /* translators: %s: number of bans from the IP reputation feed. */ __( 'IP reputation feed bans (%s)', 'loyal-security' ), feedCount.toLocaleString() ) )
 		: sprintf( /* translators: %s: number of entries the owner allowed. */ __( 'IP reputation feed: %s allowed', 'loyal-security' ), allowedCount.toLocaleString() );
 
-	return h( 'div', null,
+	// Arriving from the Dashboard's "Active bans" tile (#/firewall?view=bans): bring this card into view once the
+	// screen above it has settled, and put keyboard focus on it so the next Tab is inside the list.
+	useEffect( () => {
+		if ( ! wantsBansCard( window.location.hash ) ) return undefined;
+		const show = () => {
+			const el = document.getElementById( 'ts-active-bans' );
+			if ( el ) {
+				el.scrollIntoView( { block: 'start' } );
+				el.focus( { preventScroll: true } );
+			}
+		};
+		const t1 = window.setTimeout( show, 60 );
+		const t2 = window.setTimeout( show, 600 );
+		return () => { window.clearTimeout( t1 ); window.clearTimeout( t2 ); };
+	}, [] );
+
+	return h( 'div', { id: 'ts-active-bans', tabIndex: -1 },
 		h( Card, {
 			title: __( 'Active bans', 'loyal-security' ),
 			actions: h( 'div', { className: 'ts-bans__head' },

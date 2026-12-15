@@ -8,12 +8,13 @@
  */
 import { h, useState, useEffect } from '../el.js';
 import { api } from '../api.js';
-import { Card, Button, Toggle, Spinner, InfoTip, Badge, ScrollPanel } from './ui.js';
+import { Card, Button, Toggle, RowName, Spinner, InfoTip, Badge, ScrollPanel } from './ui.js';
 import { settingHelp, settingLabel } from '../settings-help.js';
 import { useStore } from '../store.js';
 import { useIsAdvancedView } from './ViewMode.js';
 import { __, interpolate } from '../i18n.js';
 import { AutoWhitelistSettings } from './WhitelistManager.js';
+import { DomainAliasSuggestion, mergeAliases } from './DomainAliasSuggestion.js';
 
 /** Friendly labels + module ordering. Exported for reuse anywhere else a module id needs to
  * read as a name a human recognizes (e.g. the Hub fleet card's "modules active" list). */
@@ -335,7 +336,7 @@ export function SettingsForm() {
 				className: 'ts-card--danger',
 				actions: h( Button, { variant: 'primary', disabled: globalBusy, onClick: saveGlobal }, globalBusy ? __( 'Saving…', 'loyal-security' ) : __( 'Save changes', 'loyal-security' ) ),
 			},
-			h( 'p', { className: 'ts-hint', style: { color: '#d63638' } },
+			h( 'p', { className: 'ts-hint', style: { color: 'var(--ts-bad-text)' } },
 				__( 'These actions affect plugin data globally and may be irreversible.', 'loyal-security' )
 			),
 			h( 'div', { className: 'ts-row' },
@@ -353,7 +354,7 @@ export function SettingsForm() {
 			),
 			!! globalDraft.delete_on_uninstall && h( 'p', {
 				className: 'ts-hint',
-				style: { color: '#d63638', marginTop: '8px' },
+				style: { color: 'var(--ts-bad-text)', marginTop: '8px' },
 			},
 				__( '⚠ When the plugin is deleted, all settings, firewall rules, security logs, scan history, and backups will be permanently erased.', 'loyal-security' )
 			)
@@ -367,10 +368,11 @@ export function SettingsForm() {
 		const update = ( v ) => setDraft( mod, { ...draft, [ key ]: v } );
 
 		let control;
+		const isSwitch = ! READONLY.includes( key ) && typeof value === 'boolean';
 		if ( READONLY.includes( key ) ) {
 			control = h( 'span', { style: { padding: '4px 8px', background: '#f6f7f7', borderRadius: '4px' } }, 'channel' === key ? ( 'pro' === value ? __( 'Pro', 'loyal-security' ) : __( 'Free', 'loyal-security' ) ) : String( value ?? '' ) );
 		} else if ( typeof value === 'boolean' ) {
-			control = h( Toggle, { id, name: id, checked: value, onChange: ( v ) => update( v ) } );
+			control = h( Toggle, { id, name: id, checked: value, labelledBy: id + '-name', onChange: ( v ) => update( v ) } );
 		} else if ( ENUMS[ id ] ) {
 			control = h( 'select', { id, name: id, value, onChange: ( e ) => update( e.target.value ) },
 				ENUMS[ id ].map( ( opt ) => h( 'option', { key: opt, value: opt }, ENUM_LABELS[ opt ] || opt ) )
@@ -382,6 +384,18 @@ export function SettingsForm() {
 			// The addresses allowed automatically at login are not part of this list (KAN-160): shown below it, read only, with a Remove.
 			if ( 'firewall.ip_whitelist' === id ) {
 				control = h( 'div', null, control, h( AutoWhitelistSettings, { store } ) );
+			}
+			// A domain that real visitors keep arriving under, offered as an alias; the list below follows when it is added.
+			if ( 'hardening.domain_aliases' === id ) {
+				control = h( 'div', null, h( DomainAliasSuggestion, {
+					store,
+					onAdded: ( saved ) => {
+						const list = saved && Array.isArray( saved.domain_aliases ) ? saved.domain_aliases : null;
+						if ( ! list ) return;
+						setAll( ( a ) => ( { ...a, hardening: { ...a.hardening, domain_aliases: list } } ) );
+						setDrafts( ( d ) => ( { ...d, hardening: { ...d.hardening, domain_aliases: mergeAliases( d.hardening && d.hardening.domain_aliases, list ) } } ) );
+					},
+				} ), control );
 			}
 		} else {
 			control = h( 'input', {
@@ -399,10 +413,8 @@ export function SettingsForm() {
 			style: isHit ? { outline: '2px solid #2271b1', outlineOffset: '2px', borderRadius: '4px' } : null,
 		},
 			h( 'div', { className: 'ts-row__label' },
-				h( 'label', { className: 'ts-row__name', htmlFor: id },
-					h( 'strong', null, label ),
-					h( InfoTip, { help: settingHelp( mod, key ), label } )
-				),
+				// A switch is named by its row title but never toggled by a click on it (see RowName).
+				h( RowName, { id, toggle: isSwitch, title: label }, h( InfoTip, { help: settingHelp( mod, key ), label } ) ),
 				advanced && h( 'span', null, id )
 			),
 			h( 'div', { className: 'ts-row__control' }, control )

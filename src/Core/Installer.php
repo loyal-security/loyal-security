@@ -38,6 +38,15 @@ class Installer {
 	/** Time of the last daily check that an upgraded site still has its findings index. */
 	private const CHECK_OPTION = 'loyalsec_db_index_checked';
 
+	/**
+	 * When the findings index was first handed to the cron builder (a big table), as a timestamp. Read by
+	 * {@see self::findings_index_overdue()}; removed when the new schema version is recorded.
+	 */
+	private const SINCE_OPTION = 'loyalsec_db_index_since';
+
+	/** Seconds the deferred index may stay unbuilt before the admin is told (cron is probably not running). */
+	private const OVERDUE_SECONDS = 3 * DAY_IN_SECONDS;
+
 	/** One builder at a time: "expires|token", taken with an atomic insert. */
 	private const LOCK_OPTION = 'loyalsec_findings_index_lock';
 
@@ -108,28 +117,52 @@ class Installer {
 	 * only when every step is done.
 	 */
 	private static function run_pass(): void {
-		self::install();
+		$schema = self::install();
 		Cron::clear_retired_events();
 		Assets::remove_legacy_htaccess();
+		if ( ! $schema ) {
+			// A table could not be created: the data steps would work on a schema that is not there, and the
+			// version must not be recorded. The pass claim stays, so the whole pass is retried when it is due.
+			\LoyalSecurity\Support\Debug::log( 'database upgrade postponed - a table could not be created' );
+			return;
+		}
 		if ( self::upgrade_data() ) {
-			update_option( self::VERSION_OPTION, LOYALSEC_DB_VERSION, true );
+			self::record_version();
 		}
 	}
 
 	/**
+	 * Record the new schema version, then drop the pending marker. In THIS order: with the marker removed
+	 * first, a request arriving between the two steps would see neither the new version nor a claim and
+	 * start another whole pass. Also the daily self-check starts from here.
+	 */
+	public static function record_version(): void {
+		// update_option() is false both when the write failed (or a filter vetoed it) and when the value is
+		// already stored: only the stored value says which. Without the version on record, the claim stays.
+		if ( ! update_option( self::VERSION_OPTION, LOYALSEC_DB_VERSION, true ) && LOYALSEC_DB_VERSION !== get_option( self::VERSION_OPTION, '' ) ) {
+			\LoyalSecurity\Support\Debug::log( 'database upgrade finished but the version could not be recorded' );
+			return;
+		}
+		delete_option( self::PENDING_OPTION );
+		delete_option( self::SINCE_OPTION );
+		update_option( self::CHECK_OPTION, (string) time(), true );
+	}
+
+	/**
 	 * The data steps of an upgrade, after the schema pass. Idempotent. True only when every step
-	 * is done, so the caller records the new version only then.
+	 * is done, so the caller records the new version only then ({@see self::record_version()}); this
+	 * method itself never records it nor removes the pending marker.
 	 *
 	 * - 1.4.0: bans stored before addresses were canonicalised (IPv6 spellings).
+	 * - 1.4.2: ranges stored the 1.5.x way (base address in `ip`) move to their own key, merged with
+	 *   the same range stored the new way (same step, {@see \LoyalSecurity\Modules\Firewall\BanStore::upgrade_stored_ips()}).
 	 * - 1.4.1: the findings index (see {@see self::ensure_findings_index()}). When it is the only
 	 *   step left, the retry is scheduled ({@see self::PENDING_OPTION}) and the schema pass is not repeated.
 	 */
 	public static function upgrade_data(): bool {
-		$bans  = \LoyalSecurity\Modules\Firewall\BanStore::upgrade_stored_ips();
+		$bans  = self::bans_done() || \LoyalSecurity\Modules\Firewall\BanStore::upgrade_stored_ips();
 		$index = self::ensure_findings_index();
 		if ( $bans && $index ) {
-			delete_option( self::PENDING_OPTION );
-			update_option( self::CHECK_OPTION, (string) time(), true );
 			return true;
 		}
 		if ( $bans ) {
@@ -147,20 +180,48 @@ class Installer {
 	private static function retry_index(): void {
 		global $wpdb;
 		if ( 'missing' === self::findings_index_state( $wpdb->prefix . 'loyalsec_scan_findings' ) ) {
+			// The whole pass runs now: make the claim a whole-pass claim first (the retry holds an index-only
+			// one), so a cron index build finishing meanwhile cannot make it due and start a second pass.
+			$held = \LoyalSecurity\Support\Storage::read_option_uncached( self::PENDING_OPTION );
+			if ( null !== $held && 0 === strpos( $held, LOYALSEC_DB_VERSION . '|' ) ) {
+				\LoyalSecurity\Support\Storage::swap_option( self::PENDING_OPTION, $held, self::marker( LOYALSEC_DB_VERSION, time() + self::RETRY_SECONDS, true ) );
+			}
 			self::run_pass();
 			return;
 		}
 		if ( self::ensure_findings_index() ) {
-			update_option( self::VERSION_OPTION, LOYALSEC_DB_VERSION, true );
-			delete_option( self::PENDING_OPTION );
-			update_option( self::CHECK_OPTION, (string) time(), true );
+			self::record_version();
 		}
 	}
 
 	/**
-	 * @return array{0:string,1:int,2:bool}|null The version the pending work belongs to, when it is
-	 *                                           due, and whether it is the whole pass (true) or only
-	 *                                           the findings index (false); null when nothing is pending.
+	 * Whether the ban rewrite has nothing to do and can never be done here: the bans table is not InnoDB
+	 * (MyISAM and the like), the only engine {@see \LoyalSecurity\Modules\Firewall\BanStore::canonicalise_stored()}
+	 * accepts (it could not undo the rewrite elsewhere), and it holds no row.
+	 * Without this an empty MyISAM table kept the upgrade pending for ever. A non-empty one is still refused.
+	 */
+	private static function bans_done(): bool {
+		global $wpdb;
+		$table  = $wpdb->prefix . 'loyalsec_bans';
+		$quiet  = $wpdb->suppress_errors( true );
+		$engine = $wpdb->get_var( $wpdb->prepare( 'SELECT ENGINE FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = %s', $table ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- schema inspection.
+		$any    = null;
+		if ( is_string( $engine ) && '' !== $engine && ! in_array( strtolower( $engine ), array( 'innodb' ), true ) ) {
+			$any = $wpdb->get_var( $wpdb->prepare( 'SELECT 1 FROM %i LIMIT 1', $table ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- schema inspection.
+			$ok  = '' === (string) $wpdb->last_error && null === $any;
+		} else {
+			$ok = false;
+		}
+		$wpdb->suppress_errors( $quiet );
+		return $ok;
+	}
+
+	/**
+	 * @return array{0:string,1:int,2:bool,3:string}|null The version the pending work belongs to, when it
+	 *                                                    is due, whether it is the whole pass (true) or only
+	 *                                                    the findings index (false), and the stored text as
+	 *                                                    it is (what a compare-and-set must match); null when
+	 *                                                    nothing is pending.
 	 */
 	private static function pending(): ?array {
 		$raw = (string) get_option( self::PENDING_OPTION, '' );
@@ -168,7 +229,7 @@ class Installer {
 			return null;
 		}
 		$parts = explode( '|', $raw, 3 );
-		return array( $parts[0], (int) $parts[1], 'pass' === ( $parts[2] ?? '' ) );
+		return array( $parts[0], (int) $parts[1], 'pass' === ( $parts[2] ?? '' ), $raw );
 	}
 
 	/**
@@ -182,12 +243,15 @@ class Installer {
 	 * Take the next retry: a compare-and-set on the pending value, so of all the requests that saw it
 	 * due exactly one wins (it moves the due time forward before doing any work). The stage is kept.
 	 *
-	 * @param array{0:string,1:int,2?:bool} $pending As returned by {@see self::pending()} (the stage may be left out: index only).
+	 * The swap is made on the text as it is stored (index 3), not on a marker rebuilt from its parts: a
+	 * stored value whose due part is not a plain integer (a manual edit) would never match a rebuilt one.
+	 *
+	 * @param array{0:string,1:int,2?:bool,3?:string} $pending As returned by {@see self::pending()} (the stage may be left out: index only).
 	 */
 	private static function claim_retry( array $pending ): bool {
 		return \LoyalSecurity\Support\Storage::swap_option(
 			self::PENDING_OPTION,
-			self::marker( $pending[0], $pending[1], ! empty( $pending[2] ) ),
+			$pending[3] ?? self::marker( $pending[0], $pending[1], ! empty( $pending[2] ) ),
 			self::marker( LOYALSEC_DB_VERSION, time() + self::RETRY_SECONDS, ! empty( $pending[2] ) )
 		);
 	}
@@ -212,7 +276,7 @@ class Installer {
 			// branch, so an overdue whole-pass claim is retried here, atomically (one request wins).
 			$parts = explode( '|', $held, 3 );
 			$due   = (int) ( $parts[1] ?? 0 );
-			return 'pass' === ( $parts[2] ?? '' ) && $due <= time() && self::claim_retry( array( $parts[0], $due, true ) );
+			return 'pass' === ( $parts[2] ?? '' ) && $due <= time() && self::claim_retry( array( $parts[0], $due, true, $held ) );
 		}
 		return \LoyalSecurity\Support\Storage::swap_option( self::PENDING_OPTION, $held, $value );
 	}
@@ -246,8 +310,16 @@ class Installer {
 
 	/**
 	 * Run dbDelta for every table definition.
+	 *
+	 * Integer columns spell their display width (BIGINT(20) UNSIGNED, INT(10) UNSIGNED, SMALLINT(5) UNSIGNED,
+	 * INT(11)) exactly as MariaDB and MySQL before 8.0.19 report it: dbDelta compares the text, and without
+	 * the width it re-issued a no-op CHANGE COLUMN for every such column on every pass (each waits for the
+	 * table's lock). Newer MySQL does not report widths and WordPress ignores them there.
+	 *
+	 * @return bool True when every table exists afterwards. dbDelta itself reports no failure, so a table
+	 *              that could not be created would otherwise go unnoticed and the upgrade end as done.
 	 */
-	public static function install(): void {
+	public static function install(): bool {
 		global $wpdb;
 		require_once ABSPATH . 'wp-admin/includes/upgrade.php';
 
@@ -258,10 +330,10 @@ class Installer {
 
 		// Audit events.
 		$queries[] = "CREATE TABLE {$prefix}events (
-			id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+			id BIGINT(20) UNSIGNED NOT NULL AUTO_INCREMENT,
 			event_type VARCHAR(64) NOT NULL DEFAULT '',
-			severity SMALLINT UNSIGNED NOT NULL DEFAULT 10,
-			user_id BIGINT UNSIGNED NOT NULL DEFAULT 0,
+			severity SMALLINT(5) UNSIGNED NOT NULL DEFAULT 10,
+			user_id BIGINT(20) UNSIGNED NOT NULL DEFAULT 0,
 			ip VARCHAR(45) NOT NULL DEFAULT '',
 			method VARCHAR(10) NOT NULL DEFAULT '',
 			request_uri VARCHAR(512) NOT NULL DEFAULT '',
@@ -279,13 +351,13 @@ class Installer {
 
 		// IP bans (temporary + permanent).
 		$queries[] = "CREATE TABLE {$prefix}bans (
-			id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+			id BIGINT(20) UNSIGNED NOT NULL AUTO_INCREMENT,
 			ip VARCHAR(45) NOT NULL DEFAULT '',
 			cidr VARCHAR(50) NULL,
 			reason VARCHAR(191) NOT NULL DEFAULT '',
 			type VARCHAR(20) NOT NULL DEFAULT 'temporary',
 			source VARCHAR(40) NOT NULL DEFAULT 'manual',
-			hits INT UNSIGNED NOT NULL DEFAULT 0,
+			hits INT(10) UNSIGNED NOT NULL DEFAULT 0,
 			created_at DATETIME NOT NULL DEFAULT '0000-00-00 00:00:00',
 			expires_at DATETIME NULL,
 			PRIMARY KEY  (id),
@@ -296,7 +368,7 @@ class Installer {
 
 		// Login attempts (brute-force tracking).
 		$queries[] = "CREATE TABLE {$prefix}login_attempts (
-			id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+			id BIGINT(20) UNSIGNED NOT NULL AUTO_INCREMENT,
 			ip VARCHAR(45) NOT NULL DEFAULT '',
 			username VARCHAR(191) NOT NULL DEFAULT '',
 			success TINYINT(1) NOT NULL DEFAULT 0,
@@ -308,15 +380,15 @@ class Installer {
 
 		// Scan findings.
 		$queries[] = "CREATE TABLE {$prefix}scan_findings (
-			id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+			id BIGINT(20) UNSIGNED NOT NULL AUTO_INCREMENT,
 			scan_id VARCHAR(40) NOT NULL DEFAULT '',
 			path TEXT NOT NULL,
 			rule VARCHAR(120) NOT NULL DEFAULT '',
 			category VARCHAR(40) NOT NULL DEFAULT '',
-			severity SMALLINT UNSIGNED NOT NULL DEFAULT 10,
-			line INT UNSIGNED NOT NULL DEFAULT 0,
+			severity SMALLINT(5) UNSIGNED NOT NULL DEFAULT 10,
+			line INT(10) UNSIGNED NOT NULL DEFAULT 0,
 			snippet TEXT NULL,
-			score INT NOT NULL DEFAULT 0,
+			score INT(11) NOT NULL DEFAULT 0,
 			status VARCHAR(20) NOT NULL DEFAULT 'open',
 			suggested_patch LONGTEXT NULL,
 			patch_status VARCHAR(20) NOT NULL DEFAULT '',
@@ -332,9 +404,9 @@ class Installer {
 			scan_id VARCHAR(40) NOT NULL,
 			type VARCHAR(30) NOT NULL DEFAULT 'full',
 			status VARCHAR(20) NOT NULL DEFAULT 'queued',
-			total_files INT UNSIGNED NOT NULL DEFAULT 0,
-			scanned_files INT UNSIGNED NOT NULL DEFAULT 0,
-			findings INT UNSIGNED NOT NULL DEFAULT 0,
+			total_files INT(10) UNSIGNED NOT NULL DEFAULT 0,
+			scanned_files INT(10) UNSIGNED NOT NULL DEFAULT 0,
+			findings INT(10) UNSIGNED NOT NULL DEFAULT 0,
 			`cursor` TEXT NULL,
 			started_at DATETIME NULL,
 			updated_at DATETIME NULL,
@@ -345,13 +417,13 @@ class Installer {
 
 		// Quarantine manifest.
 		$queries[] = "CREATE TABLE {$prefix}quarantine (
-			id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+			id BIGINT(20) UNSIGNED NOT NULL AUTO_INCREMENT,
 			original_path TEXT NOT NULL,
 			stored_path TEXT NOT NULL,
 			hash CHAR(64) NOT NULL DEFAULT '',
-			size BIGINT UNSIGNED NOT NULL DEFAULT 0,
+			size BIGINT(20) UNSIGNED NOT NULL DEFAULT 0,
 			reason VARCHAR(191) NOT NULL DEFAULT '',
-			finding_id BIGINT UNSIGNED NULL,
+			finding_id BIGINT(20) UNSIGNED NULL,
 			status VARCHAR(20) NOT NULL DEFAULT 'quarantined',
 			created_at DATETIME NOT NULL DEFAULT '0000-00-00 00:00:00',
 			PRIMARY KEY  (id),
@@ -365,7 +437,7 @@ class Installer {
 		// Baseline::snapshot() silently recorded zero rows for every theme while still
 		// reporting a nonzero count to the caller — dbDelta widens the column on upgrade.
 		$queries[] = "CREATE TABLE {$prefix}integrity_baseline (
-			id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+			id BIGINT(20) UNSIGNED NOT NULL AUTO_INCREMENT,
 			path VARCHAR(255) NOT NULL DEFAULT '',
 			hash CHAR(64) NOT NULL DEFAULT '',
 			source VARCHAR(64) NOT NULL DEFAULT 'core',
@@ -379,21 +451,21 @@ class Installer {
 
 		// Two-factor secrets (encrypted) + hashed backup codes.
 		$queries[] = "CREATE TABLE {$prefix}twofa (
-			user_id BIGINT UNSIGNED NOT NULL,
+			user_id BIGINT(20) UNSIGNED NOT NULL,
 			secret TEXT NOT NULL,
 			backup_codes TEXT NULL,
 			enabled TINYINT(1) NOT NULL DEFAULT 0,
 			confirmed_at DATETIME NULL,
-			last_used INT UNSIGNED NOT NULL DEFAULT 0,
+			last_used INT(10) UNSIGNED NOT NULL DEFAULT 0,
 			PRIMARY KEY  (user_id)
 		) {$charset};";
 
 		// Sent-notification history (what alerts were dispatched, to which channel).
 		$queries[] = "CREATE TABLE {$prefix}notifications (
-			id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
-			event_id BIGINT UNSIGNED NOT NULL DEFAULT 0,
+			id BIGINT(20) UNSIGNED NOT NULL AUTO_INCREMENT,
+			event_id BIGINT(20) UNSIGNED NOT NULL DEFAULT 0,
 			event_type VARCHAR(64) NOT NULL DEFAULT '',
-			severity SMALLINT UNSIGNED NOT NULL DEFAULT 10,
+			severity SMALLINT(5) UNSIGNED NOT NULL DEFAULT 10,
 			channel VARCHAR(20) NOT NULL DEFAULT '',
 			recipient VARCHAR(191) NOT NULL DEFAULT '',
 			subject VARCHAR(255) NOT NULL DEFAULT '',
@@ -409,8 +481,8 @@ class Installer {
 
 		// Active sessions tracking.
 		$queries[] = "CREATE TABLE {$prefix}sessions (
-			id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
-			user_id BIGINT UNSIGNED NOT NULL DEFAULT 0,
+			id BIGINT(20) UNSIGNED NOT NULL AUTO_INCREMENT,
+			user_id BIGINT(20) UNSIGNED NOT NULL DEFAULT 0,
 			token CHAR(64) NOT NULL DEFAULT '',
 			ip VARCHAR(45) NOT NULL DEFAULT '',
 			user_agent VARCHAR(255) NOT NULL DEFAULT '',
@@ -428,12 +500,12 @@ class Installer {
 		// was 1,004: error 1071 on MySQL, the table was never created). A table that already has the
 		// 191-character key keeps it: dbDelta compares keys without their prefix lengths.
 		$queries[] = "CREATE TABLE {$prefix}csp_violations (
-			id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+			id BIGINT(20) UNSIGNED NOT NULL AUTO_INCREMENT,
 			directive VARCHAR(60) NOT NULL DEFAULT '',
 			blocked_uri VARCHAR(500) NOT NULL DEFAULT '',
 			doc_uri VARCHAR(500) NOT NULL DEFAULT '',
 			referrer VARCHAR(500) NOT NULL DEFAULT '',
-			hits INT UNSIGNED NOT NULL DEFAULT 1,
+			hits INT(10) UNSIGNED NOT NULL DEFAULT 1,
 			first_seen DATETIME NOT NULL DEFAULT '0000-00-00 00:00:00',
 			last_seen DATETIME NOT NULL DEFAULT '0000-00-00 00:00:00',
 			PRIMARY KEY  (id),
@@ -441,9 +513,31 @@ class Installer {
 			KEY last_seen (last_seen)
 		) {$charset};";
 
+		$names = array();
 		foreach ( $queries as $sql ) {
 			dbDelta( $sql );
+			if ( 1 === preg_match( '/^CREATE TABLE\s+(\S+)/', $sql, $m ) ) {
+				$names[] = strtolower( $m[1] );
+			}
 		}
+
+		$quiet  = $wpdb->suppress_errors( true );
+		$have   = $wpdb->get_col( $wpdb->prepare( 'SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME LIKE %s', $wpdb->esc_like( $prefix ) . '%' ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- schema inspection.
+		$failed = '' !== (string) $wpdb->last_error;
+		$wpdb->suppress_errors( $quiet );
+		if ( $failed ) {
+			// The server cannot be asked (information_schema missing: SQLite, Playground, a restricted host). get_col()
+			// answers an empty list then, which would count every table as missing and repeat the pass for ever. The
+			// check is skipped, as it never existed before; dbDelta's own work stands.
+			\LoyalSecurity\Support\Debug::log( 'schema pass: the tables could not be checked - ' . $wpdb->last_error );
+			return true;
+		}
+		$missing = array_diff( $names, array_map( 'strtolower', is_array( $have ) ? $have : array() ) );
+		if ( array() !== $missing ) {
+			\LoyalSecurity\Support\Debug::log( 'schema pass: could not create ' . implode( ', ', $missing ) . ( '' !== (string) $wpdb->last_error ? ' - ' . $wpdb->last_error : '' ) );
+			return false;
+		}
+		return true;
 	}
 
 	/**
@@ -485,7 +579,23 @@ class Installer {
 		if ( ! wp_next_scheduled( self::FINDINGS_INDEX_HOOK ) ) {
 			wp_schedule_single_event( time() + 30, self::FINDINGS_INDEX_HOOK );
 		}
+		// The first time only, and only while the upgrade is unrecorded: from here on the admin is told when
+		// the build has not happened for days (the daily self-check of a finished upgrade does not start it).
+		if ( LOYALSEC_DB_VERSION !== get_option( self::VERSION_OPTION, '' ) ) {
+			\LoyalSecurity\Support\Storage::insert_option_if_absent( self::SINCE_OPTION, (string) time(), false );
+		}
 		return false;
+	}
+
+	/**
+	 * Whether the findings index has been left to the cron builder for longer than it should take: the
+	 * upgrade is not recorded and the build was handed over {@see self::OVERDUE_SECONDS} ago. WP-Cron turned
+	 * off without a system cron is the usual reason. The plugin keeps working meanwhile (the lookup that
+	 * checks a new finding against the open ones stays slow on a big table).
+	 */
+	public static function findings_index_overdue(): bool {
+		$since = (int) get_option( self::SINCE_OPTION, 0 );
+		return $since > 0 && time() - $since >= self::OVERDUE_SECONDS && LOYALSEC_DB_VERSION !== get_option( self::VERSION_OPTION, '' );
 	}
 
 	/**
@@ -526,14 +636,22 @@ class Installer {
 	}
 
 	/**
-	 * The index exists now: make the pending retry due at once, so the very next request (which does
-	 * no schema work, only this check) records the new version.
+	 * The index exists now: make the index-only retry due at once, so the very next request (which does
+	 * no schema work, only this check) records the new version. A compare-and-set on the stored text,
+	 * and only on this version's index-only marker: a whole-pass claim (a pass is running, or died and
+	 * waits for its own retry) is left alone, because making it due would start a second pass while the
+	 * first still runs, and another version's marker is never turned into this version's.
 	 */
 	private static function finish_pending(): void {
-		$pending = self::pending();
-		if ( null !== $pending ) {
-			update_option( self::PENDING_OPTION, self::marker( LOYALSEC_DB_VERSION, 0, $pending[2] ), true );
+		$held = \LoyalSecurity\Support\Storage::read_option_uncached( self::PENDING_OPTION );
+		if ( null === $held ) {
+			return;
 		}
+		$parts = explode( '|', $held, 3 );
+		if ( LOYALSEC_DB_VERSION !== $parts[0] || ! isset( $parts[1] ) || 'pass' === ( $parts[2] ?? '' ) ) {
+			return;
+		}
+		\LoyalSecurity\Support\Storage::swap_option( self::PENDING_OPTION, $held, self::marker( LOYALSEC_DB_VERSION, 0, false ) );
 	}
 
 	/**

@@ -152,7 +152,7 @@ class Decoder {
 		$slen      = strlen( $sample );
 		for ( $i = 0; $i < $slen; $i++ ) {
 			$o = ord( $sample[ $i ] );
-			if ( $o >= 32 && $o < 127 || 9 === $o || 10 === $o || 13 === $o ) {
+			if ( ( $o >= 32 && $o < 127 ) || 9 === $o || 10 === $o || 13 === $o ) {
 				$printable++;
 			}
 		}

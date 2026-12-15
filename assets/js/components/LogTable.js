@@ -7,6 +7,8 @@ import { Card, Button, Badge, Spinner, EmptyState, severityTone, ScrollPanel, Co
 import { describeEvent, incidentDetails, attackMatches, severityLabel, eventTypeMeta, requestUrlText } from '../events.js';
 import { useStore } from '../store.js';
 import { __, _n, sprintf } from '../i18n.js';
+import { effectiveRetention } from '../audit-retention.js';
+import { parseSinceHours, windowText } from '../log-window.js';
 
 /** Read a filter param from the URL hash (e.g. #/logs?ip=1.2.3.4 or
  *  #/logs?search=cleanup_abc123&type=incident.quarantine.add) so deep links from other panels —
@@ -23,6 +25,7 @@ function paramFromHash( name ) {
 const ipFromHash     = () => paramFromHash( 'ip' );
 const typeFromHash   = () => paramFromHash( 'type' );
 const searchFromHash = () => paramFromHash( 'search' );
+const sinceFromHash  = () => parseSinceHours( paramFromHash( 'since_hours' ) );
 
 export function LogTable() {
 	const store = useStore();
@@ -34,7 +37,7 @@ export function LogTable() {
 	const [ logins, setLogins ] = useState( [] );
 	const [ banning, setBanning ] = useState( '' );
 	const [ filters, setFilters ] = useState( () => ( {
-		search: searchFromHash(), type: typeFromHash(), ip: ipFromHash(), country: '', min_severity: 0, page: 1, per_page: 50,
+		search: searchFromHash(), type: typeFromHash(), ip: ipFromHash(), country: '', min_severity: 0, since_hours: sinceFromHash(), page: 1, per_page: 50,
 	} ) );
 
 	// On failure this MUST NOT leave `data` untouched and fall through to the "No events" empty
@@ -63,8 +66,9 @@ export function LogTable() {
 			const ip     = ipFromHash();
 			const type   = typeFromHash();
 			const search = searchFromHash();
+			const since  = sinceFromHash();
 			if ( ip || type || search ) {
-				setFilters( ( f ) => ( { ...f, ip: ip || f.ip, type: type || f.type, search: search || f.search, page: 1 } ) );
+				setFilters( ( f ) => ( { ...f, ip: ip || f.ip, type: type || f.type, search: search || f.search, since_hours: since, page: 1 } ) );
 			}
 		};
 		window.addEventListener( 'hashchange', onHash );
@@ -78,7 +82,7 @@ export function LogTable() {
 
 	useEffect( () => {
 		load( filters );
-	}, [ filters.type, filters.min_severity, filters.ip, filters.page, filters.per_page ] );
+	}, [ filters.type, filters.min_severity, filters.ip, filters.since_hours, filters.page, filters.per_page ] );
 
 	// Force an immediate reload with the current filters (not just a state update): the
 	// auto-reload effect below only fires when type/min_severity/ip/page/per_page change, so
@@ -94,7 +98,7 @@ export function LogTable() {
 	// (search, country) would silently keep showing the old results if Clear only called
 	// setFilters() — the effect wouldn't re-fire when the *other* filters were already empty.
 	const clear = () => {
-		const next = { search: '', type: '', ip: '', country: '', min_severity: 0, page: 1, per_page: 50 };
+		const next = { search: '', type: '', ip: '', country: '', min_severity: 0, since_hours: 0, page: 1, per_page: 50 };
 		setFilters( next );
 		load( next );
 	};
@@ -123,6 +127,7 @@ export function LogTable() {
 				ip:           filters.ip           || '',
 				country:      filters.country      || '',
 				min_severity: filters.min_severity || 0,
+				since_hours:  filters.since_hours  || 0,
 			};
 			const first = await api.get( '/logs/export', { ...base, page: 1 } );
 			const parts = [ first.content ];
@@ -192,7 +197,16 @@ export function LogTable() {
 				h( 'option', { value: 40 }, __( 'Critical', 'loyal-security' ) )
 			),
 			h( Button, { variant: 'primary', onClick: apply }, __( 'Search', 'loyal-security' ) ),
-			( filters.ip || filters.search || filters.type || filters.country || filters.min_severity ) && h( Button, {
+			// The time window a Dashboard tile opened this list with: shown as a chip that can be taken off on its own.
+			filters.since_hours > 0 && h( 'span', { className: 'ts-log-window' },
+				windowText( filters.since_hours ),
+				h( 'button', {
+					type: 'button', className: 'ts-log-window__x',
+					'aria-label': __( 'Show all time instead', 'loyal-security' ), title: __( 'Show all time instead', 'loyal-security' ),
+					onClick: () => setFilters( { ...filters, since_hours: 0, page: 1 } ),
+				}, '×' )
+			),
+			( filters.ip || filters.search || filters.type || filters.country || filters.min_severity || filters.since_hours ) && h( Button, {
 				variant: 'ghost',
 				onClick: clear,
 			}, __( 'Clear', 'loyal-security' ) )
@@ -324,6 +338,8 @@ function LogStorage( { onExport, exporting, onCleared } ) {
 		? sprintf( /* translators: 1: number of days, 2: number of events. */ __( 'Kept for %1$s days, at most %2$s events.', 'loyal-security' ), fmtNum( stats.retention_days ), fmtNum( stats.max_rows ) )
 		: sprintf( /* translators: %s: number of days. */ __( 'Kept for %s days, no event limit.', 'loyal-security' ), stats.retention_days );
 
+	const reach = effectiveRetention( stats, Date.now() );
+
 	return h(
 		Card,
 		{
@@ -337,7 +353,18 @@ function LogStorage( { onExport, exporting, onCleared } ) {
 		),
 		h( 'p', { className: 'ts-hint' },
 			limits, ' ',
+			reach && sprintf( /* translators: 1: number of days the stored events cover, 2: the audit log's retention limit in days. */ _n( 'At the current rate the log covers about %1$s day (the event cap is reached before the %2$s-day limit).', 'At the current rate the log covers about %1$s days (the event cap is reached before the %2$s-day limit).', reach.days, 'loyal-security' ), fmtNum( reach.days ), fmtNum( stats.retention_days ) ) + ' ',
 			h( 'a', { href: '#/settings?highlight=audit.log_max_rows' }, __( 'Change in Settings › Audit Log', 'loyal-security' ) )
+		),
+		Array.isArray( stats.top_types ) && stats.top_types.length > 0 && h( 'div', { className: 'ts-log-fills' },
+			h( 'p', { className: 'ts-hint', style: { marginBottom: '4px' } }, h( 'strong', null, __( 'What fills the log', 'loyal-security' ) ) ),
+			h( 'ul', { style: { margin: '0 0 0 18px', listStyle: 'disc' } }, stats.top_types.map( ( t ) =>
+				h( 'li', { key: t.type },
+					eventTypeMeta( t.type ).label,
+					' ', h( 'code', null, t.type ),
+					' · ', sprintf( /* translators: 1: share of the stored events in percent, 2: number of events. */ __( '%1$s%% (%2$s events)', 'loyal-security' ), fmtNum( t.percent ), fmtNum( t.rows ) )
+				)
+			) )
 		),
 		stats.clearing && h( 'p', { className: 'ts-hint' }, __( 'A clear is still finishing in the background.', 'loyal-security' ) ),
 		h( ConfirmDialog, {

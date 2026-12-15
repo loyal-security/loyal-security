@@ -24,6 +24,11 @@
   --ts-mid: #d97706;
   --ts-bad: #dc2626;
   --ts-info: #0ea5e9;
+  /* Text colours: the same hues as above, one step lighter in the dark theme so that text set in them
+     reaches 4.5:1 on the dark surfaces (the base tokens also colour buttons and borders, so they stay put). */
+  --ts-link: #2b59ff;
+  --ts-bad-text: #dc2626;
+  --ts-warn-text: #b45309;
   --ts-radius: 12px;
   --ts-shadow:
     0 1px 2px rgba(16, 24, 40, 0.06), 0 1px 3px rgba(16, 24, 40, 0.1);
@@ -46,6 +51,9 @@
     --ts-ink: #e6e9ee;
     --ts-muted: #96a1b0;
     --ts-line: #2a323f;
+    --ts-link: #7d9bff;
+    --ts-bad-text: #f87171;
+    --ts-warn-text: #fbbf24;
   }
   /* Scoped to our own app, not :root/body — this tells the BROWSER (not just our CSS) to render
      native form controls (text/number/date inputs, checkboxes, select dropdowns, scrollbars)
@@ -68,6 +76,9 @@ body.admin-color-midnight {
   --ts-ink: #e6e9ee;
   --ts-muted: #96a1b0;
   --ts-line: #2a323f;
+  --ts-link: #7d9bff;
+  --ts-bad-text: #f87171;
+  --ts-warn-text: #fbbf24;
 }
 body.admin-color-midnight #loyalsec-app {
   color-scheme: dark;
@@ -85,6 +96,9 @@ body.admin-color-midnight #loyalsec-app {
   --ts-ink: #e6e9ee;
   --ts-muted: #96a1b0;
   --ts-line: #2a323f;
+  --ts-link: #7d9bff;
+  --ts-bad-text: #f87171;
+  --ts-warn-text: #fbbf24;
   color-scheme: dark;
 }
 #loyalsec-app[data-theme='light'] {
@@ -93,7 +107,17 @@ body.admin-color-midnight #loyalsec-app {
   --ts-ink: #1d2327;
   --ts-muted: #646970;
   --ts-line: #e3e6ec;
+  --ts-link: #2b59ff;
+  --ts-bad-text: #dc2626;
+  --ts-warn-text: #b45309;
   color-scheme: light;
+}
+/* The two aliases below are declared on :root, where a var() reference resolves against :root's values, so
+   the Midnight scheme and the dashboard's own Dark/Light choice (which redefine the palette lower down) left
+   them on the system theme's colours. Declared here they resolve where the palette is final. */
+#loyalsec-app {
+  --ts-text: var(--ts-ink);
+  --ts-border: var(--ts-line);
 }
 
 /* Reset within our wrap so WP admin styles don't bleed too much. */
@@ -102,6 +126,82 @@ body.admin-color-midnight #loyalsec-app {
 }
 .loyalsec-wrap * {
   box-sizing: border-box;
+}
+
+/* Other plugins' admin notices, collapsed into one bar (notice-collapse.js). The bar sits outside the
+   app, so its colours are fixed (dark text on a light tint, white text on a dark badge: all above 4.5:1
+   in the light, dark and Midnight schemes). */
+.loyalsec-foreign-notices {
+  margin: 0 0 12px;
+  border: 1px solid #cbd5e1;
+  border-inline-start-width: 4px;
+  border-radius: 8px;
+  background: #f8fafc;
+  color: #1e293b;
+}
+.loyalsec-foreign-notices--error {
+  border-color: #b91c1c;
+  background: #fef2f2;
+}
+.loyalsec-foreign-notices--warning {
+  border-color: #b45309;
+  background: #fffbeb;
+}
+.loyalsec-foreign-notices--info {
+  border-color: #1d4ed8;
+  background: #eff6ff;
+}
+.loyalsec-foreign-notices--success {
+  border-color: #15803d;
+  background: #f0fdf4;
+}
+.loyalsec-foreign-notices__toggle {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 40px;
+  padding: 8px 12px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-weight: 600;
+  text-align: start;
+  cursor: pointer;
+}
+.loyalsec-foreign-notices__toggle:focus-visible {
+  outline: 2px solid #1d4ed8;
+  outline-offset: -2px;
+}
+.loyalsec-foreign-notices__label {
+  flex: 1 1 auto;
+}
+.loyalsec-foreign-notices__badge {
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: #334155;
+  color: #fff;
+  font-size: 12px;
+  font-weight: 700;
+}
+.loyalsec-foreign-notices--error .loyalsec-foreign-notices__badge {
+  background: #b91c1c;
+}
+.loyalsec-foreign-notices--warning .loyalsec-foreign-notices__badge {
+  background: #b45309;
+}
+.loyalsec-foreign-notices--info .loyalsec-foreign-notices__badge {
+  background: #1d4ed8;
+}
+.loyalsec-foreign-notices--success .loyalsec-foreign-notices__badge {
+  background: #15803d;
+}
+.loyalsec-foreign-notices__list {
+  padding: 0 12px 12px;
+}
+.loyalsec-foreign-notices__list > div {
+  margin: 8px 0 0;
 }
 
 /* WordPress core's own admin.css sets a hardcoded color directly on bare h1/h2/h3 elements
@@ -181,7 +281,7 @@ body.admin-color-midnight #loyalsec-app {
   /* App shell. */
   .ts-app {
     display: grid;
-    grid-template-columns: 232px 1fr;
+    grid-template-columns: 232px minmax(0, 1fr);
     gap: 0;
     background: var(--ts-bg);
     border: 1px solid var(--ts-line);
@@ -274,7 +374,7 @@ body.admin-color-midnight #loyalsec-app {
     font-weight: 600;
     letter-spacing: 0.04em;
     text-transform: uppercase;
-    color: #64748b;
+    color: #94a3b8;
     margin: 0 8px 6px;
   }
   .ts-theme-toggle {
@@ -332,6 +432,7 @@ body.admin-color-midnight #loyalsec-app {
   .ts-main {
     display: flex;
     flex-direction: column;
+    min-width: 0;
   }
   .ts-topbar {
     padding: 18px 24px;
@@ -386,11 +487,12 @@ body.admin-color-midnight #loyalsec-app {
     white-space: nowrap;
   }
   .ts-plan-banner--pro .ts-plan-badge {
-    background: #059669;
+    background: #047857;
   }
+  /* The banner keeps its pale tint in every scheme, so its text is pinned dark too. */
   .ts-plan-banner__text {
     font-size: 13px;
-    color: var(--ts-text);
+    color: #1e293b;
   }
   .ts-plan-banner__cta {
     display: inline-block;
@@ -437,13 +539,13 @@ body.admin-color-midnight #loyalsec-app {
     box-shadow: var(--ts-shadow);
   }
   .ts-score--success {
-    background: linear-gradient(135deg, #16a34a, #15803d);
+    background: linear-gradient(135deg, #15803d, #166534);
   }
   .ts-score--warning {
-    background: linear-gradient(135deg, #f59e0b, #d97706);
+    background: linear-gradient(135deg, #b45309, #92400e);
   }
   .ts-score--danger {
-    background: linear-gradient(135deg, #ef4444, #b91c1c);
+    background: linear-gradient(135deg, #dc2626, #b91c1c);
   }
   .ts-score__num {
     font-size: 54px;
@@ -463,14 +565,14 @@ body.admin-color-midnight #loyalsec-app {
     border-radius: 100px;
     font-size: 12px;
     font-weight: 700;
-    background: rgba(255, 255, 255, 0.2);
+    background: rgba(0, 0, 0, 0.2);
   }
   .ts-score__trend.is-flat {
-    opacity: 0.85;
+    opacity: 0.95;
     font-weight: 600;
   }
   .ts-score__sub {
-    opacity: 0.85;
+    opacity: 0.95;
     font-size: 12px;
     text-transform: uppercase;
     letter-spacing: 0.04em;
@@ -506,6 +608,21 @@ body.admin-color-midnight #loyalsec-app {
   .ts-tile--link:hover {
     border-color: var(--ts-accent, #2271b1);
     box-shadow: 0 0 0 1px var(--ts-accent, #2271b1);
+  }
+  /* A tile is a link (an anchor): keep the card look, not the link look, and show where keyboard focus is. */
+  a.ts-tile--link {
+    display: block;
+    box-sizing: border-box;
+    color: var(--ts-ink);
+    text-decoration: none;
+  }
+  .ts-tile--link:focus-visible {
+    outline: 2px solid var(--ts-brand);
+    outline-offset: 2px;
+    border-color: var(--ts-brand);
+  }
+  #ts-active-bans:focus {
+    outline: none;
   }
   .ts-tile__icon {
     font-size: 18px;
@@ -672,13 +789,29 @@ body.admin-color-midnight #loyalsec-app {
     display: inline-flex;
     align-items: center;
     gap: 10px;
-    cursor: pointer;
+  }
+  /* Only the switch is a click target: the invisible checkbox covers the track and nothing else, and the text beside it is
+     plain text (not a <label>), so a click on the name of a setting never changes it. */
+  .ts-toggle__box {
+    position: relative;
+    display: inline-flex;
+    flex: 0 0 auto;
   }
   .ts-toggle input {
     position: absolute;
+    top: 0;
+    left: 0;
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    padding: 0;
     opacity: 0;
-    width: 0;
-    height: 0;
+    cursor: pointer;
+    z-index: 1;
+  }
+  .ts-toggle input:focus-visible + .ts-toggle__track {
+    outline: 2px solid var(--ts-brand);
+    outline-offset: 2px;
   }
   .ts-toggle__track {
     width: 40px;
@@ -707,8 +840,10 @@ body.admin-color-midnight #loyalsec-app {
   }
   .ts-toggle--disabled {
     opacity: 0.45;
-    cursor: not-allowed;
     pointer-events: none;
+  }
+  .ts-toggle--disabled input {
+    cursor: not-allowed;
   }
 
   /* Pro teaser inline blocks */
@@ -752,7 +887,7 @@ body.admin-color-midnight #loyalsec-app {
     justify-content: center;
   }
   .ts-error {
-    color: var(--ts-bad);
+    color: var(--ts-bad-text);
   }
 
   /* Toasts. */
@@ -778,10 +913,10 @@ body.admin-color-midnight #loyalsec-app {
     background: #334155;
   }
   .ts-toast--success {
-    background: var(--ts-good);
+    background: #15803d;
   }
   .ts-toast--warning {
-    background: var(--ts-mid);
+    background: #b45309;
   }
   .ts-toast--error {
     background: var(--ts-bad);
@@ -831,7 +966,7 @@ body.admin-color-midnight #loyalsec-app {
   .ts-row__label strong {
     display: block;
   }
-  .ts-row__label span {
+  .ts-row__label span:not(.ts-badge) {
     color: var(--ts-muted);
     font-size: 12px;
   }
@@ -844,6 +979,26 @@ body.admin-color-midnight #loyalsec-app {
   }
   .ts-row__name strong {
     display: inline;
+  }
+  /* The control keeps its size; the text gives way and keeps a gap from it. */
+  .ts-row > .ts-btn,
+  .ts-row > .ts-toggle {
+    flex-shrink: 0;
+  }
+  @media (min-width: 783px) {
+    .ts-row {
+      gap: 16px;
+    }
+    .ts-row__label {
+      flex: 1 1 auto;
+      min-width: 0;
+    }
+  }
+  /* A row that only matters while the row above it is on (Server rules: ZIP files in uploads). */
+  .ts-row--sub {
+    margin-left: 20px;
+    padding-left: 14px;
+    border-left: 3px solid var(--ts-line);
   }
 
   /* Info ( i ) help tip + popover. */
@@ -1220,6 +1375,144 @@ body.admin-color-midnight #loyalsec-app {
     flex-shrink: 0;
     min-width: max-content;
   }
+  /* Bot Management tiles and their popups. */
+  .ts-bot-tiles {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+    gap: 12px;
+  }
+  .ts-bot-tile {
+    border-top-width: 3px;
+    padding: 12px 10px;
+  }
+  .ts-bot-tile--ok {
+    border-top-color: var(--ts-good);
+  }
+  .ts-bot-tile--warn {
+    border-top-color: var(--ts-mid);
+  }
+  .ts-bot-tile--off,
+  .ts-bot-tile--neutral {
+    border-top-color: var(--ts-muted);
+  }
+  .ts-bot-tile .ts-tile__value {
+    font-size: 18px;
+    margin: 2px 0;
+  }
+  .ts-bot-popup__rows {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 8px 16px;
+    margin: 0 0 12px;
+  }
+  .ts-bot-popup__rows dt {
+    color: var(--ts-muted);
+    margin: 0;
+  }
+  .ts-bot-popup__rows dd {
+    margin: 0;
+    font-weight: 700;
+    text-align: right;
+    overflow-wrap: anywhere;
+  }
+  .ts-bot-popup__names {
+    list-style: none;
+    margin: 0 0 12px;
+    padding: 0;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .ts-bot-popup__names code {
+    overflow-wrap: anywhere;
+  }
+  .ts-bot-popup__foot {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 10px;
+    margin-top: 14px;
+  }
+  /* "Show me what to set" dialog (server-redirect notice). */
+  .ts-redirect-help__table-wrap {
+    overflow-x: auto;
+    margin: 12px 0;
+  }
+  .ts-redirect-help__table-wrap th,
+  .ts-redirect-help__table-wrap td {
+    min-width: 9em;
+  }
+  .ts-redirect-help__block {
+    margin-top: 16px;
+  }
+  .ts-redirect-help__h {
+    margin: 0 0 6px;
+    font-size: 14px;
+    color: var(--ts-ink);
+  }
+  .ts-redirect-help .ts-details pre {
+    margin-top: 0;
+    white-space: pre;
+  }
+  .ts-redirect-help__copy {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 10px;
+    margin-top: 8px;
+  }
+  .ts-redirect-help ol {
+    margin: 0 0 0 20px;
+    padding: 0;
+    list-style: decimal;
+  }
+  .ts-redirect-help li {
+    margin-bottom: 6px;
+  }
+  .ts-redirect-help code {
+    overflow-wrap: anywhere;
+  }
+  .ts-redirect-help__foot {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 10px;
+    margin-top: 18px;
+  }
+  .ts-redirect-help__foot a.ts-btn {
+    text-decoration: none;
+    display: inline-block;
+  }
+  /* The "last N hours" window a Dashboard tile opened the log with. */
+  .ts-log-window {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 0 4px 0 10px;
+    border: 1px solid var(--ts-line);
+    border-radius: 999px;
+    background: var(--ts-surface);
+    color: var(--ts-ink);
+    font-size: 13px;
+    font-weight: 600;
+  }
+  .ts-log-window__x {
+    border: 0;
+    background: transparent;
+    color: var(--ts-ink);
+    cursor: pointer;
+    font-size: 16px;
+    line-height: 1;
+    padding: 4px 6px;
+    border-radius: 999px;
+  }
+  .ts-log-window__x:hover {
+    background: var(--ts-line);
+  }
+  .ts-log-window__x:focus-visible {
+    outline: 2px solid var(--ts-brand);
+    outline-offset: 1px;
+  }
   .ts-uri {
     max-width: 280px;
     overflow: hidden;
@@ -1282,7 +1575,7 @@ body.admin-color-midnight #loyalsec-app {
   }
   .ts-pager__btn:hover:not(:disabled) {
     border-color: #2271b1;
-    color: #2271b1;
+    color: var(--ts-link);
   }
   .ts-pager__btn:disabled {
     opacity: 0.5;
@@ -1343,7 +1636,7 @@ body.admin-color-midnight #loyalsec-app {
   .ts-details summary {
     cursor: pointer;
     font-weight: 600;
-    color: var(--ts-brand);
+    color: var(--ts-link);
   }
   .ts-details pre,
   .ts-login-nginx pre {
@@ -1393,7 +1686,7 @@ body.admin-color-midnight #loyalsec-app {
     text-align: center;
   }
   .ts-warn {
-    color: var(--ts-bad);
+    color: var(--ts-bad-text);
     font-weight: 600;
   }
   .ts-backup {
@@ -1439,7 +1732,7 @@ body.admin-color-midnight #loyalsec-app {
     color: #fff;
   }
   .ts-tab--danger {
-    color: #d63638;
+    color: var(--ts-bad-text);
     border-color: #d63638;
     margin-left: auto;
   }
@@ -1466,7 +1759,7 @@ body.admin-color-midnight #loyalsec-app {
 
   /* Card header link (e.g. "View all"). */
   .ts-card__link {
-    color: var(--ts-brand);
+    color: var(--ts-link);
     text-decoration: none;
     font-size: 13px;
     font-weight: 600;
@@ -1895,7 +2188,7 @@ body.admin-color-midnight #loyalsec-app {
   }
   .ts-otpauth-details summary {
     cursor: pointer;
-    color: var(--ts-link, #2563eb);
+    color: var(--ts-link);
     font-size: 0.85rem;
   }
   .ts-otpauth-details summary:hover {
@@ -1947,7 +2240,7 @@ body.admin-color-midnight #loyalsec-app {
   .ts-health__toggle {
     background: none;
     border: 0;
-    color: var(--ts-brand);
+    color: var(--ts-link);
     cursor: pointer;
     font-size: 13px;
   }
@@ -2001,7 +2294,7 @@ body.admin-color-midnight #loyalsec-app {
     color: var(--ts-good);
   }
   .ts-health__checks li.is-fail .ts-health__icon {
-    color: var(--ts-bad);
+    color: var(--ts-bad-text);
   }
   .ts-health__icon {
     font-weight: 700;
@@ -2010,7 +2303,7 @@ body.admin-color-midnight #loyalsec-app {
   }
   .ts-health__impact {
     margin-left: auto;
-    color: var(--ts-bad);
+    color: var(--ts-bad-text);
     font-variant-numeric: tabular-nums;
   }
 
@@ -2066,7 +2359,7 @@ body.admin-color-midnight #loyalsec-app {
     right: 0;
     top: 12px;
     font-size: 12px;
-    color: var(--ts-muted);
+    color: var(--ts-text);
   }
   .ts-onboarding__next {
     display: flex;
@@ -2125,6 +2418,23 @@ body.admin-color-midnight #loyalsec-app {
     top: 14px;
     right: 14px;
   }
+  /* Plain links inside the plugin screens use the link token (core's blue is too dark on the dark card). */
+  a:not([class]),
+  .ts-pro-gate .ts-pro-cta,
+  .ts-upgrade-footnote a {
+    color: var(--ts-link);
+  }
+  a:not([class]):hover,
+  .ts-pro-gate .ts-pro-cta:hover,
+  .ts-upgrade-footnote a:hover {
+    color: var(--ts-link);
+    text-decoration: underline;
+  }
+  /* Notices keep a pale tint in every scheme, so a link inside one needs a dark blue, not the light one. */
+  .ts-notice a:not([class]),
+  .ts-notice a:not([class]):hover {
+    color: #1d4ed8;
+  }
   .ts-pro-gate .ts-pro-cta {
     display: inline-block;
     margin-top: 10px;
@@ -2133,7 +2443,7 @@ body.admin-color-midnight #loyalsec-app {
   .ts-nav__tag {
     margin-left: auto;
     background: #f59e0b;
-    color: #fff;
+    color: #1e293b;
     font-weight: 700;
     font-size: 9px;
     letter-spacing: 0.04em;
@@ -2147,7 +2457,7 @@ body.admin-color-midnight #loyalsec-app {
     right: 0;
     z-index: 5;
     background: #f59e0b;
-    color: #fff;
+    color: #1e293b;
     font-weight: 700;
     font-size: 10px;
     letter-spacing: 0.04em;
@@ -2174,7 +2484,7 @@ body.admin-color-midnight #loyalsec-app {
     content: "✓";
     position: absolute;
     left: 0;
-    color: var(--ts-brand, #2b59ff);
+    color: var(--ts-link);
   }
 
   .ts-pro-modal-overlay {
@@ -2217,7 +2527,7 @@ body.admin-color-midnight #loyalsec-app {
     display: block;
     width: 100%;
     background: #f59e0b;
-    color: #fff;
+    color: #1e293b;
     font-weight: 700;
     padding: 0.75rem;
     border-radius: 8px;
@@ -2232,7 +2542,7 @@ body.admin-color-midnight #loyalsec-app {
     display: block;
     width: 100%;
     text-align: center;
-    color: #6b7280;
+    color: var(--ts-muted);
     font-size: 0.85rem;
     cursor: pointer;
     margin-top: 0.5rem;
@@ -2247,7 +2557,7 @@ body.admin-color-midnight #loyalsec-app {
     border: none;
     font-size: 1.2rem;
     cursor: pointer;
-    color: #6b7280;
+    color: var(--ts-muted);
     line-height: 1;
   }
 
@@ -2476,6 +2786,29 @@ body.admin-color-midnight #loyalsec-app {
     color: #92400e;
   }
 
+  /* Suggested domain alias: the notice is a fixed light tint in every theme, so the ghost button
+     must use fixed dark text too (the theme text colour is light in dark and Midnight). */
+  .ts-alias-suggest {
+    margin-bottom: 16px;
+  }
+  .ts-alias-suggest .ts-btn--ghost {
+    color: #0c4a6e;
+    text-decoration: underline;
+  }
+  .ts-alias-suggest .ts-btn--ghost:hover {
+    background: rgba(3, 105, 161, 0.1);
+  }
+
+  /* Audit log storage card: what fills the log. */
+  .ts-log-fills {
+    margin-top: 10px;
+    font-size: 13px;
+  }
+  .ts-log-fills ul {
+    margin: 4px 0 0;
+    padding-left: 18px;
+  }
+
   /* Auto-drafted virtual-patch suggestion item (FirewallPanel) */
   .ts-patch-suggestion__box {
     background: #eff6ff;
@@ -2587,7 +2920,7 @@ body.admin-color-midnight #loyalsec-app {
     color: var(--ts-muted);
   }
   .ts-rest-type--plugin {
-    color: var(--ts-brand);
+    color: var(--ts-link);
   }
   .ts-rest-type--theme {
     color: var(--ts-good);
@@ -2754,6 +3087,12 @@ body.admin-color-midnight #loyalsec-app {
     letter-spacing: 0.04em;
     margin-top: 2px;
   }
+  /* The tinted stat boxes keep a fixed light background in every theme, so their label needs a fixed dark grey. */
+  .ts-traffic-stat--danger .ts-traffic-stat__label,
+  .ts-traffic-stat--warning .ts-traffic-stat__label,
+  .ts-traffic-stat--info .ts-traffic-stat__label {
+    color: #475569;
+  }
 
   /* Filter bar — extends .ts-filters base */
   .ts-traffic-filters {
@@ -2817,6 +3156,12 @@ body.admin-color-midnight #loyalsec-app {
     user-select: none;
   }
   .ts-table-wrap {
+    overflow-x: auto;
+  }
+  /* A wide table that scrolls inside its card on a narrow screen (no wrapper element needed). */
+  .ts-table--scroll {
+    display: block;
+    max-width: 100%;
     overflow-x: auto;
   }
 
@@ -3012,6 +3357,10 @@ body.admin-color-midnight #loyalsec-app {
     color: var(--ts-muted);
     margin-top: 3px;
   }
+  /* The selected mode keeps a fixed light tint (see above), so its hint needs a fixed dark grey. */
+  .ts-csp-mode--active .ts-csp-mode__hint {
+    color: #475569;
+  }
 
   /* Preset grid */
   .ts-csp-presets-grid {
@@ -3066,7 +3415,7 @@ body.admin-color-midnight #loyalsec-app {
     top: 5px;
     right: 6px;
     font-size: 12px;
-    color: var(--ts-good);
+    color: #15803d;
     font-weight: 700;
   }
 
@@ -3215,11 +3564,11 @@ body.admin-color-midnight #loyalsec-app {
 
   /* Alert badge on tab when there are pending items */
   .ts-tab--alert {
-    color: #b45309;
+    color: var(--ts-warn-text);
     font-weight: 600;
   }
   .ts-tab--alert.ts-tab--active {
-    border-bottom-color: #b45309;
+    border-bottom-color: var(--ts-warn-text);
   }
 
   /* Tab bar (shared but used here too) */
@@ -3243,7 +3592,7 @@ body.admin-color-midnight #loyalsec-app {
     color: var(--ts-text);
   }
   .ts-tab--active {
-    color: var(--ts-brand);
+    color: var(--ts-link);
     border-bottom-color: var(--ts-brand);
     font-weight: 600;
   }
@@ -3278,10 +3627,10 @@ body.admin-color-midnight #loyalsec-app {
     font-weight: 700;
     letter-spacing: 0.06em;
     text-transform: uppercase;
-    color: #64748b;
+    color: #94a3b8;
   }
   .ts-nav-group__title:hover {
-    color: #94a3b8;
+    color: #cbd5e1;
   }
   .ts-nav-group__toggle {
     font-size: 10px;
@@ -3457,10 +3806,17 @@ body.admin-color-midnight #loyalsec-app {
   .ts-recovery-otp input {
     width: auto;
   }
+  /* Vulnerability findings grouped per plugin: the expanded entries sit indented under their group row. */
+  .ts-vuln-group > td {
+    background: var(--ts-bg);
+  }
+  .ts-vuln-entry > td:nth-child(2) {
+    padding-inline-start: 28px;
+  }
   .ts-linkbtn {
     background: none;
     border: 0;
-    color: var(--ts-brand);
+    color: var(--ts-link);
     text-decoration: underline;
     cursor: pointer;
     padding: 0;
@@ -3594,7 +3950,7 @@ body.admin-color-midnight #loyalsec-app {
     color: var(--ts-ink);
   }
   .ts-job-progress__step--err {
-    color: var(--ts-bad);
+    color: var(--ts-bad-text);
   }
   .ts-job-progress__pct {
     font-size: 12px;
@@ -3611,7 +3967,7 @@ body.admin-color-midnight #loyalsec-app {
     font-weight: 700;
   }
   .ts-job-icon--err {
-    color: var(--ts-bad);
+    color: var(--ts-bad-text);
     font-weight: 700;
   }
   .ts-job-steps {
@@ -3836,6 +4192,9 @@ body.admin-color-midnight #loyalsec-app {
 	padding: 8px 24px 16px;
 	font-size: 12px;
 	color: var(--ts-muted);
+}
+#loyalsec-app .ts-footer-credit a {
+	color: var(--ts-link);
 }
 
 /* Setup Wizard, "Whitelist your IP": the managed list of allowed addresses (WhitelistManager.js). */
@@ -4304,7 +4663,7 @@ body.admin-color-midnight #loyalsec-app {
     cursor: pointer;
     font-size: 13px;
     font-weight: 600;
-    color: var(--ts-brand);
+    color: var(--ts-link);
   }
   .ts-csp-learn p {
     margin: 8px 0 0;
@@ -4388,7 +4747,7 @@ body.admin-color-midnight #loyalsec-app {
     cursor: pointer;
   }
   .ts-bans__sort:hover {
-    color: var(--ts-brand);
+    color: var(--ts-link);
   }
   .ts-bans__sort:focus-visible {
     outline: 2px solid var(--ts-brand);

@@ -32,6 +32,9 @@ class CspModule extends AbstractModule {
 	/** Cron hook name for draining the report spool the Optimized Mode firewall fills (KAN-121). */
 	public const CRON_DRAIN = 'loyalsec_csp_drain_reports';
 
+	/** Most spool batches one cron drain works off (the spool holds about 500 reports when full). */
+	public const DRAIN_BATCHES = 5;
+
 	/** Allowed `violations_sample` values: report-uri is sent on about 1 in N responses. */
 	public const SAMPLE_CHOICES = array( 1, 2, 5, 10, 20, 50, 100 );
 
@@ -99,6 +102,58 @@ class CspModule extends AbstractModule {
 		) + CspLimits::defaults(); // The report endpoint's limits (KAN-213), each with a range: see CspLimits.
 	}
 
+	/**
+	 * Hooks that run whether or not the CSP manager is on.
+	 */
+	public function register_hooks(): void {
+		// KAN-184: the Google Analytics service can be switched off in the same save that turns the CSP manager off, so
+		// this cannot wait for boot(). After Settings refreshed its copy (priority 0).
+		add_action( 'update_option_' . LOYALSEC_OPTION_SETTINGS, array( $this, 'drop_auto_hosts' ), 20, 2 );
+		// The spool drain runs with the CSP manager off as well: it then throws away what the firewall spooled before its
+		// config caught up (KAN-194). With nothing waiting that costs one option read and two stat calls.
+		add_action( self::CRON_DRAIN, array( $this, 'run_drain' ) );
+	}
+
+	/**
+	 * `update_option_{settings}`: once the Google Analytics service is off, take the Google country sites the plugin
+	 * added for it out of the custom sources again (never a source the owner added: see {@see CspAutoHosts}).
+	 *
+	 * @param mixed $old Previous settings.
+	 * @param mixed $new New settings.
+	 */
+	public function drop_auto_hosts( $old, $new ): void {
+		unset( $old );
+		try {
+			$custom = CspAutoHosts::reconcile( is_array( $new ) && is_array( $new['csp'] ?? null ) ? $new['csp'] : array() );
+			if ( null !== $custom ) {
+				$this->settings()->set( 'csp', 'custom_directives', $custom ); // Runs this hook once more, which then finds nothing to do.
+			}
+		} catch ( \Throwable $e ) {
+			unset( $e ); // The sources stay as they are; the next save tries again.
+		}
+	}
+
+	/**
+	 * Whether a site with these CSP settings takes violation reports at all (KAN-194): the CSP manager is on, violation
+	 * logging is on, and the policy asks browsers to report (Enforce always does; Report-Only unless the sampling is
+	 * "never"). When it does not, a report is answered and nothing in it is stored or counted. The same rule decides
+	 * whether the Optimized Mode firewall answers reports (FirewallModule::export_csp_report()).
+	 *
+	 * @param array<string, mixed> $csp The `csp` settings (an absent key takes its default).
+	 */
+	public static function accepts_reports( array $csp ): bool {
+		if ( empty( $csp['enabled'] ) ) {
+			return false;
+		}
+		if ( array_key_exists( 'violations_log', $csp ) && ! $csp['violations_log'] ) {
+			return false;
+		}
+		if ( 'enforce' === ( $csp['mode'] ?? 'report-only' ) ) {
+			return true;
+		}
+		return self::normalise_sample( $csp['violations_sample'] ?? self::SAMPLE_DEFAULT ) > 0;
+	}
+
 	public function boot(): void {
 		// Register the hourly cron for pending-domain notification checks.
 		if ( ! wp_next_scheduled( self::CRON_NOTIFY ) ) {
@@ -109,8 +164,8 @@ class CspModule extends AbstractModule {
 		// Optimized Mode: the pre-WordPress firewall spools CSP reports to a file (KAN-121); this drains them into the
 		// Violations/Pending stores every five minutes. The CSP screens drain too, so what they show is current. The
 		// event is only ever scheduled in Optimized Mode; one left behind by a switch back to Standard finds nothing
-		// (two stat calls) and still empties a spool that was left over. Deactivator sweeps it with the others.
-		add_action( self::CRON_DRAIN, array( $this, 'run_drain' ) );
+		// (two stat calls) and still empties a spool that was left over. Deactivator sweeps it with the others. The
+		// callback itself is hooked in register_hooks(), so the event still runs while the CSP manager is off.
 		if ( 'optimized' === \LoyalSecurity\Setup\PrependInstaller::local_mode() && ! wp_next_scheduled( self::CRON_DRAIN ) ) {
 			wp_schedule_event( time() + MINUTE_IN_SECONDS, 'loyalsec_5min', self::CRON_DRAIN );
 		}
@@ -171,7 +226,9 @@ class CspModule extends AbstractModule {
 	 */
 	public function run_drain(): void {
 		try {
-			( new \LoyalSecurity\Rest\Controllers\CspController( $this->container ) )->drain_spool();
+			// The cron run works the spool off completely (a few batches inside a time budget), not one batch: on a busy
+			// site 200 reports per five minutes could fall behind and leave the spool full (KAN-194).
+			( new \LoyalSecurity\Rest\Controllers\CspController( $this->container ) )->drain_spool( self::DRAIN_BATCHES );
 		} catch ( \Throwable $e ) {
 			unset( $e ); // A spool that cannot be read waits for the next run.
 		}
@@ -449,6 +506,15 @@ class CspModule extends AbstractModule {
 	 *       send "policy is stable and ready to apply" alert.
 	 */
 	public function run_notify_check(): void {
+		// Entries the policy already allows (a service switched on later, a source added from the violation log, a
+		// wildcard) are settled first, so the email, the dashboard badge and the Pro watcher do not count them until
+		// someone opens the CSP screen (KAN-185). Read-only towards the policy: nothing is added to it here.
+		try {
+			( new \LoyalSecurity\Rest\Controllers\CspController( $this->container ) )->settle_covered_pending();
+		} catch ( \Throwable $e ) {
+			unset( $e ); // The counts stay as they are until the next run or the screen.
+		}
+
 		if ( ! $this->setting( 'notify_new_domains', true ) ) {
 			return;
 		}
@@ -610,7 +676,7 @@ class CspModule extends AbstractModule {
 			);
 		}
 		printf(
-			'<div class="notice notice-warning"><p><strong>%1$s</strong> %2$s%7$s <a href="%3$s">%4$s</a> <a href="%5$s" class="button-link">%6$s</a></p></div>',
+			'<div class="notice loyalsec-notice notice-warning"><p><strong>%1$s</strong> %2$s%7$s <a href="%3$s">%4$s</a> <a href="%5$s" class="button-link">%6$s</a></p></div>',
 			esc_html__( 'Loyal Security CSP Monitor:', 'loyal-security' ),
 			esc_html(
 				sprintf(

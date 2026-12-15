@@ -45,6 +45,23 @@ class TrustedDevice {
 	private const UPGRADE_OPTION = 'loyalsec_td_epoch_upgraded';
 
 	/**
+	 * Seconds a trusted device stays trusted, as issue_token() will set them (the `loyalsec_trusted_device_ttl` filter
+	 * included, asked for no particular user). Used by the suggested privacy-policy text, which words it exactly (days,
+	 * hours or minutes) rather than rounding it.
+	 */
+	public static function lifetime_seconds(): int {
+		try {
+			$ttl = (int) apply_filters( 'loyalsec_trusted_device_ttl', self::COOKIE_TTL, 0 );
+		} catch ( \Throwable $e ) {
+			// A site's filter that expects a real user (it asks for the user's roles, say) must not break the settings
+			// screens that only want the default: the text then states the default.
+			unset( $e );
+			$ttl = self::COOKIE_TTL;
+		}
+		return $ttl > 0 ? $ttl : self::COOKIE_TTL;
+	}
+
+	/**
 	 * Issue a fresh trusted-device token for a user: persist its hash in usermeta and set the
 	 * browser cookie.
 	 */

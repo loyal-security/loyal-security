@@ -182,7 +182,7 @@ function suffixMessage( code, input ) {
 		case 'suffix_single_label':
 			return sprintf( /* translators: %s: the text the owner typed. */ __( '"%s" is too short: a suffix needs a domain and its ending, for example example.com. A bare ending such as com would trust every site that ends in it.', 'loyal-security' ), input );
 		case 'suffix_public':
-			return sprintf( /* translators: %s: the text the owner typed. */ __( '"%s" is an ending shared by many unrelated sites. Use your own domain under it, for example example.co.uk.', 'loyal-security' ), input );
+			return sprintf( /* translators: %s: the text the owner typed. */ __( '"%s" is an ending under which other people get names of their own (such as co.uk or github.io), so it proves nothing about who runs a server. Enter the exact domain your bot’s reverse DNS ends in, for example crawl.example.com.', 'loyal-security' ), input );
 		case 'suffix_label_long':
 			return sprintf( /* translators: %s: the text the owner typed. */ __( '"%s" has a part longer than 63 characters, which a domain name cannot have.', 'loyal-security' ), input );
 		default:

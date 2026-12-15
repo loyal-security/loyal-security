@@ -76,11 +76,12 @@ export function BansList( { group, reloadKey = 0, onAnswer, onChanged, emptyTitl
 	};
 
 	// Lift a ban. The same request for both lists: the server removes it from the database, the firewall's file,
-	// the web server's block and Cloudflare, exactly as before.
+	// the web server's block and Cloudflare, exactly as before. It names the entry the row shows (the range for a
+	// range), so a row that moved since the list was loaded still lifts that entry and nothing else.
 	const remove = async ( ban ) => {
 		setBusy( ban.id );
 		try {
-			await api.post( '/firewall/bans/delete', { ip: ban.ip } );
+			await api.post( '/firewall/bans/delete', { ip: ban.cidr || ban.ip } );
 			store.toast( feed
 				? __( 'Ban removed. The next feed refresh will ban it again if it is still listed; use "Allow" to keep it off.', 'loyal-security' )
 				: __( 'Ban removed.', 'loyal-security' ), 'success' );
@@ -97,7 +98,7 @@ export function BansList( { group, reloadKey = 0, onAnswer, onChanged, emptyTitl
 		setBusy( ban.id );
 		setAllowError( '' );
 		try {
-			await api.post( '/firewall/bans/allow', { ip: ban.ip } );
+			await api.post( '/firewall/bans/allow', { ip: ban.cidr || ban.ip } );
 			store.toast( __( 'Allowed. The ban is removed and the feed will not ban it again.', 'loyal-security' ), 'success' );
 			refresh();
 		} catch ( e ) {

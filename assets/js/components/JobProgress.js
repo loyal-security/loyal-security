@@ -8,7 +8,7 @@
  *               Designed to be embedded inline in a Card body, not shown as a modal.
  */
 import { h, useState, useEffect, useRef } from '../el.js';
-import { api } from '../api.js';
+import { api, everyWhileVisible } from '../api.js';
 import { __ } from '../i18n.js';
 
 /**
@@ -18,7 +18,6 @@ import { __ } from '../i18n.js';
  */
 export function useJobPoller( jobId, { onDone, onError, interval = 2000 } = {} ) {
 	const [ job, setJob ] = useState( null );
-	const timer           = useRef( null );
 	const alive           = useRef( true );
 
 	useEffect( () => {
@@ -27,28 +26,43 @@ export function useJobPoller( jobId, { onDone, onError, interval = 2000 } = {} )
 			return;
 		}
 		alive.current = true;
+		let stop      = null;
+		let settled   = false;
+		let busy      = false;
+
+		const finish = () => {
+			settled = true;
+			if ( stop ) stop();
+		};
 
 		const poll = async () => {
+			// One read at a time: a slow answer is waited for, not stacked behind a second one.
+			if ( busy || settled ) return;
+			busy = true;
 			try {
 				const j = await api.get( '/jobs/' + jobId );
 				if ( ! alive.current ) return;
 				setJob( j );
 				if ( j.status === 'done' ) {
-					clearInterval( timer.current );
+					finish();
 					if ( onDone ) onDone( j );
 				} else if ( j.status === 'error' ) {
-					clearInterval( timer.current );
+					finish();
 					if ( onError ) onError( j );
 				}
-			} catch ( _ ) { /* ignore transient poll failures */ }
+			} catch ( _ ) { /* ignore transient poll failures */ } finally {
+				busy = false;
+			}
 		};
 
 		poll(); // immediate first hit
-		timer.current = setInterval( poll, interval );
+		// A hidden browser tab makes no requests; the poll runs again as soon as the tab is visible.
+		stop = everyWhileVisible( poll, interval );
+		if ( settled ) stop();
 
 		return () => {
 			alive.current = false;
-			clearInterval( timer.current );
+			if ( stop ) stop();
 		};
 	}, [ jobId ] );
 

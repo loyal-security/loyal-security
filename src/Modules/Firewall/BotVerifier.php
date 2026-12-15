@@ -86,7 +86,50 @@ class BotVerifier {
 		if ( ! (bool) $this->settings->get( 'firewall', 'bot_verify_enabled', true ) ) {
 			return;
 		}
-		$this->run_batch( new FileStore( BanStore::storage_dir() ), array( self::class, 'forward_confirm' ), self::TIME_BUDGET_SECONDS );
+		// During an update the previous version's BotTrust may already be in memory while this file is new: skip
+		// this tick instead of calling a method it does not have (KAN-237). The next run has the new class.
+		if ( ! method_exists( BotTrust::class, 'is_public_suffix' ) ) {
+			return;
+		}
+		$store = new FileStore( BanStore::storage_dir() );
+		if ( ! get_option( self::PUBLIC_SUFFIX_CHECK_OPTION ) ) {
+			self::forget_public_suffix_verdicts( $store, ( new CustomBotRules() )->all() ); // Once; the rules are read only then.
+		}
+		$this->run_batch( $store, array( self::class, 'forward_confirm' ), self::TIME_BUDGET_SECONDS );
+	}
+
+	/** Option: the one-time check below ran (KAN-162). */
+	public const PUBLIC_SUFFIX_CHECK_OPTION = 'loyalsec_bot_psl_checked';
+
+	/**
+	 * Once, after the update that refuses public suffixes (KAN-162): when a stored custom rule still trusts one
+	 * (`github.io`, `duckdns.org`), drop the cached verdicts, because some may have been earned under it. Every
+	 * address is simply checked again; bots with published IP ranges are verified by range meanwhile.
+	 *
+	 * @param FileStore                         $store Verdict cache.
+	 * @param array<int, array<string, mixed>> $rules Stored custom bot rules.
+	 * @return bool Whether verdicts were dropped.
+	 */
+	public static function forget_public_suffix_verdicts( FileStore $store, array $rules ): bool {
+		if ( get_option( self::PUBLIC_SUFFIX_CHECK_OPTION ) ) {
+			return false;
+		}
+		if ( ! BotTrust::public_suffix_list_loaded() ) {
+			return false; // The list file is missing or unreadable: not marked as done, a later run checks again.
+		}
+		update_option( self::PUBLIC_SUFFIX_CHECK_OPTION, '1', false );
+		foreach ( $rules as $rule ) {
+			if ( ! is_array( $rule ) || 'verified' !== ( $rule['type'] ?? '' ) ) {
+				continue;
+			}
+			foreach ( CustomBotRules::suffixes_of( $rule ) as $suffix ) {
+				if ( BotTrust::is_public_suffix( $suffix ) ) {
+					$store->gc_bot_verdicts( -1 ); // Every verdict file (the queue is kept).
+					return true;
+				}
+			}
+		}
+		return false;
 	}
 
 	/**
@@ -257,6 +300,10 @@ class BotVerifier {
 	 * @param array<string> $suffixes Trusted hostname suffixes, e.g. `['googlebot.com']`.
 	 */
 	public static function forward_confirm( string $ip, array $suffixes ): bool {
+		// A public suffix (`github.io`, `duckdns.org`) proves nothing: anyone can get a name under it and point
+		// their own server's reverse DNS at it (KAN-162). A rule saved before that was refused keeps it stored,
+		// so it is dropped here as well.
+		$suffixes = array_values( array_filter( array_map( 'strval', $suffixes ), static fn( string $s ): bool => '' !== $s && ! BotTrust::is_public_suffix( $s ) ) );
 		if ( ! $suffixes ) {
 			return false;
 		}

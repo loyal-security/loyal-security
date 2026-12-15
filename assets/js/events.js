@@ -151,6 +151,7 @@ const EVENT_META = {
 	// Hardening (more).
 	'hardening.ssrf.blocked': { icon: '🛡️', label: __( 'Request to an internal address blocked', 'loyal-security' ) },
 	'hardening.host_injection': { icon: '🛡️', label: __( 'Forged Host header blocked', 'loyal-security' ) },
+	'hardening.host_redirect': { icon: '↪️', label: __( 'Visitor sent to your main domain', 'loyal-security' ) },
 	'hardening.xmlrpc.probe': { icon: '🛡️', label: __( 'XML-RPC probe blocked', 'loyal-security' ) },
 	'hardening.xmlrpc.multicall': { icon: '🛡️', label: __( 'XML-RPC multicall blocked', 'loyal-security' ) },
 	'hardening.rest.learning': { icon: '📚', label: __( 'REST API route learned', 'loyal-security' ) },
@@ -166,6 +167,7 @@ const EVENT_META = {
 	'incident.backup.incomplete_removed': { icon: '🗂️', label: __( 'Unfinished backup folder removed', 'loyal-security' ) },
 	'audit.log.cleared': { icon: '🧹', label: __( 'Audit log cleared', 'loyal-security' ) },
 	'audit.log.dropped': { icon: '📦', label: __( 'Firewall events dropped (log file full)', 'loyal-security' ) },
+	'privacy.erased': { icon: '🔏', label: __( 'Personal data erased on request', 'loyal-security' ) },
 	'audit.option.critical': { icon: '⚙️', label: __( 'Critical setting changed', 'loyal-security' ) },
 	'audit.option.suspicious': { icon: '⚠️', label: __( 'Setting changed to a suspicious value', 'loyal-security' ) },
 	'audit.post.created': { icon: '📝', label: __( 'Post created', 'loyal-security' ) },

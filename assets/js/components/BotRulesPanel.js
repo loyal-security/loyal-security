@@ -254,7 +254,7 @@ export function BotRulesPanel( { rules, setRules, error, reload } ) {
 
 		h(
 			Card,
-			{ title: __( 'All Bot Rules', 'loyal-security' ) },
+			{ id: 'ts-bot-sec-rules', title: __( 'All Bot Rules', 'loyal-security' ) },
 			! rules
 				? ( error ? h( LoadError, { message: error, onRetry: reload } ) : h( Spinner, null ) )
 				: ( rules.length

@@ -131,6 +131,11 @@ class TwoFactor {
 		if ( ! $row ) {
 			return array( 'ok' => false, 'message' => __( 'Begin enrollment first.', 'loyal-security' ) );
 		}
+		// An account that already has two-factor on is never re-confirmed: that would replace its backup codes and
+		// sign out its trusted devices on the strength of a single authenticator code.
+		if ( 1 === (int) $row['enabled'] ) {
+			return array( 'ok' => false, 'message' => __( 'Two-factor is already active. Disable it before starting a new enrollment.', 'loyal-security' ) );
+		}
 		$secret = Crypto::decrypt( (string) $row['secret'], '2fa' );
 		if ( ! $this->totp->verify( $secret, $code ) ) {
 			return array( 'ok' => false, 'message' => __( 'Invalid code. Check your authenticator and try again.', 'loyal-security' ) );
@@ -147,7 +152,7 @@ class TwoFactor {
 				'confirmed_at' => gmdate( 'Y-m-d H:i:s' ),
 				'backup_codes' => wp_json_encode( $hashed ),
 			),
-			array( 'user_id' => $user_id )
+			array( 'user_id' => $user_id, 'enabled' => 0 )
 		);
 
 		if ( false === $updated || 0 === $updated ) {

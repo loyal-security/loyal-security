@@ -10,6 +10,7 @@ namespace LoyalSecurity\Rest\Controllers;
 defined( 'ABSPATH' ) || exit;
 
 use LoyalSecurity\Rest\AbstractController;
+use LoyalSecurity\Modules\Csp\CspAutoHosts;
 use LoyalSecurity\Modules\Csp\CspModule;
 use LoyalSecurity\Modules\Csp\CspPolicy;
 use LoyalSecurity\Modules\Csp\CspNonce;
@@ -340,7 +341,8 @@ class CspController extends AbstractController {
 		$preview = CspPolicy::build(
 			array(
 				'presets'           => $presets,
-				'custom_directives' => $clean_custom,
+				// As stored: switching the Google Analytics service off also takes out the country sites it added (KAN-184).
+				'custom_directives' => (array) $settings->get( 'csp', 'custom_directives', $clean_custom ),
 			),
 			$nonce_inline ? CspNonce::value() : '',
 			$strict_eval
@@ -397,6 +399,11 @@ class CspController extends AbstractController {
 		if ( 0 !== strcasecmp( rtrim( (string) $request->get_route(), '/' ), '/' . $this->namespace() . '/csp/report' ) ) {
 			return $result;
 		}
+		// A site that takes no reports (CSP off, violation logging off, or sampling set to "never") answers here, before
+		// the body is read or decoded, and stores nothing (KAN-194).
+		if ( ! $this->reports_wanted() ) {
+			return new WP_REST_Response( null, 204 );
+		}
 		$max = CspLimits::get( 'limit_report_bytes' );
 		if ( (int) $request->get_header( 'content_length' ) > $max || strlen( (string) $request->get_body() ) > $max ) {
 			return new WP_REST_Response( null, 204 );
@@ -418,9 +425,13 @@ class CspController extends AbstractController {
 	 * counted in a small state file and added to `hits` by the next report that is written, while
 	 * the first report of a violation is always written ({@see CspReportThrottle}). Hits are scaled
 	 * up by the Report-Only sampling rate, so the counts in the Violations tab are estimates.
-	 * Every dropped report still answers 204, exactly like a stored one.
+	 * Every dropped report still answers 204, exactly like a stored one. Nothing at all is stored while the site takes
+	 * no reports ({@see reports_wanted()}): the route stays public, because browsers post reports anonymously.
 	 */
 	public function receive_report( WP_REST_Request $request ): WP_REST_Response {
+		if ( ! $this->reports_wanted() ) {
+			return new WP_REST_Response( null, 204 ); // Also checked one step earlier ({@see cap_report_body()}).
+		}
 		$length = (int) $request->get_header( 'content_length' );
 		$max    = CspLimits::get( 'limit_report_bytes' );
 		$body   = $length > $max ? '' : (string) $request->get_body();
@@ -452,22 +463,62 @@ class CspController extends AbstractController {
 	 * Move the reports the Optimized Mode firewall spooled into the stores (KAN-121), a batch at a time.
 	 * Called from WP-Cron and at the start of the screens that show the data. Never throws.
 	 *
+	 * While the site takes no reports ({@see reports_wanted()}) what waits is thrown away unread: the firewall may
+	 * still have spooled a few between the settings change and its next config (KAN-194).
+	 *
+	 * @param int $batches Most batches to work off (the screens take one; the cron run works the spool off).
 	 * @return int Reports handled.
 	 */
-	public function drain_spool(): int {
+	public function drain_spool( int $batches = 1 ): int {
 		try {
 			$spool = new CspReportSpool( CspReportSpool::dir_in( BanStore::storage_dir() ) );
+			if ( ! $this->reports_wanted() ) {
+				$spool->discard();
+				return 0;
+			}
 			// The address is not passed on to the report throttle: the firewall already limited each address when it
 			// accepted the report, and a batch handled in one second would otherwise look like a flood from it. It IS
 			// whose new-domain budget a report spends (KAN-120), so a flood through the spool is bounded like one through REST.
-			return $spool->drain(
-				function ( string $body, int $factor, string $client = '' ): void {
-					$this->process_report( $body, $factor, '', $client );
+			// A report is dated when the firewall took it, not when it is drained (up to five minutes later).
+			$handler = function ( string $body, int $factor, string $client = '', int $at = 0 ): void {
+				$this->process_report( $body, $factor, '', $client, $at > 0 ? $at : null );
+			};
+			$done  = 0;
+			$until = microtime( true ) + self::DRAIN_SECONDS;
+			for ( $i = 0; $i < max( 1, $batches ); $i++ ) {
+				if ( $i > 0 && ( microtime( true ) >= $until || ! $spool->has_work() ) ) {
+					break;
 				}
-			);
+				$done += $spool->drain( $handler );
+			}
+			return $done;
 		} catch ( \Throwable $e ) {
 			unset( $e );
 			return 0;
+		}
+	}
+
+	/** Seconds after which a drain of several batches stops starting new ones. */
+	private const DRAIN_SECONDS = 20;
+
+	/**
+	 * Whether the site takes CSP violation reports right now (see {@see CspModule::accepts_reports()}). Settings that
+	 * cannot be read count as "no": a report is then answered and nothing is stored.
+	 */
+	private function reports_wanted(): bool {
+		try {
+			$settings = $this->container->make( 'settings' );
+			return CspModule::accepts_reports(
+				array(
+					'enabled'           => (bool) $settings->get( 'csp', 'enabled', false ),
+					'violations_log'    => (bool) $settings->get( 'csp', 'violations_log', true ),
+					'mode'              => (string) $settings->get( 'csp', 'mode', 'report-only' ),
+					'violations_sample' => $settings->get( 'csp', 'violations_sample', CspModule::SAMPLE_DEFAULT ),
+				)
+			);
+		} catch ( \Throwable $e ) {
+			unset( $e );
+			return false;
 		}
 	}
 
@@ -480,8 +531,9 @@ class CspController extends AbstractController {
 	 * @param int         $factor How many reports this one stands for: the sampling denominator (hits are scaled by it).
 	 * @param string|null $ip     Client address for the per-address limit; null = the current request's, '' = none.
 	 * @param string|null $budget Address whose new-domain budget a new pending domain spends; null = the one used for the limit.
+	 * @param int|null    $at     When the report arrived (unix time; the spool's stamp); null = now.
 	 */
-	public function process_report( string $body, int $factor, ?string $ip = null, ?string $budget = null ): void {
+	public function process_report( string $body, int $factor, ?string $ip = null, ?string $budget = null, ?int $at = null ): void {
 		// A report the firewall kept is its slimmed copy (the fields the plugin reads, JSON-escaped), so the cap is never
 		// tighter than 4 KB here: the owner's limit already ran on the body as it was posted.
 		if ( strlen( $body ) > max( 4096, CspLimits::get( 'limit_report_bytes' ) ) ) {
@@ -546,7 +598,8 @@ class CspController extends AbstractController {
 			$blocked,
 			$doc_uri,
 			esc_url_raw( (string) ( $report['referrer'] ?? '' ) ),
-			$weight
+			$weight,
+			$at
 		);
 
 		// URI-scheme keywords (blob, data, etc.) are not hostnames but they may indicate
@@ -796,7 +849,8 @@ class CspController extends AbstractController {
 	 * Runs only from the signed-in review screen (never from the public report endpoint, so a forged
 	 * report cannot change the policy or trigger the settings hooks), writes the settings once, and adds
 	 * at most MAX_AUTO_GOOGLE_HOSTS hosts per directive. Only hosts on Google's published list qualify.
-	 * Filterable.
+	 * Filterable. The hosts added here are remembered ({@see CspAutoHosts}) and leave the policy again when the
+	 * service is switched off; a host already in the policy (the owner's own) is never touched.
 	 *
 	 * @param array<int, array<string, mixed>> $pending  Pending entries.
 	 * @param object                           $settings Settings repository.
@@ -808,6 +862,7 @@ class CspController extends AbstractController {
 		}
 		$custom = (array) $settings->get( 'csp', 'custom_directives', array() );
 		$added  = 0;
+		$hosts  = array(); // Directive => hosts added here, remembered so they leave again with the service (KAN-184).
 		foreach ( $pending as $entry ) {
 			$host = (string) ( $entry['domain'] ?? '' );
 			if ( ! \LoyalSecurity\Modules\Csp\CspPolicy::is_google_country_host( $host ) ) {
@@ -837,12 +892,15 @@ class CspController extends AbstractController {
 				if ( ! apply_filters( 'loyalsec_csp_auto_allow_google_domains', true, $host, $dir ) ) {
 					continue;
 				}
-				$list[]        = $host;
+				$list[]         = $host;
 				$custom[ $dir ] = $list;
+				$hosts[ $dir ][] = $host;
 				++$added;
 			}
 		}
 		if ( $added ) {
+			// Remembered before the settings are written: the save runs the hook that would otherwise not know them.
+			CspAutoHosts::remember( $hosts );
 			$settings->set( 'csp', 'custom_directives', $custom );
 		}
 		return $added;
@@ -918,6 +976,7 @@ class CspController extends AbstractController {
 		if ( ! in_array( $value, $custom[ $directive ], true ) ) {
 			$custom[ $directive ][] = $value;
 		}
+		CspAutoHosts::forget( array( $directive => array( $value ) ) ); // The owner's choice now, whoever added it first.
 		$settings->set( 'csp', 'custom_directives', $custom );
 
 		return $this->ok( array( 'applied' => 'custom', 'directive' => $directive, 'value' => $value ) );
@@ -1021,6 +1080,7 @@ class CspController extends AbstractController {
 		if ( $apply && $items ) {
 			$presets = (array) $settings->get( 'csp', 'presets', array() );
 			$custom  = (array) $settings->get( 'csp', 'custom_directives', array() );
+			$chosen  = array();
 			foreach ( $items as $item ) {
 				if ( 'preset' === $item['kind'] ) {
 					if ( ! in_array( $item['preset'], $presets, true ) ) {
@@ -1028,6 +1088,7 @@ class CspController extends AbstractController {
 					}
 					continue;
 				}
+				$chosen[ $item['directive'] ][] = $item['value'];
 				if ( ! isset( $custom[ $item['directive'] ] ) || ! is_array( $custom[ $item['directive'] ] ) ) {
 					$custom[ $item['directive'] ] = array();
 				}
@@ -1035,6 +1096,7 @@ class CspController extends AbstractController {
 					$custom[ $item['directive'] ][] = $item['value'];
 				}
 			}
+			CspAutoHosts::forget( $chosen ); // The owner's choice now (KAN-184).
 			$settings->set( 'csp', 'presets', $presets );
 			$settings->set( 'csp', 'custom_directives', $custom );
 		}
@@ -1072,15 +1134,8 @@ class CspController extends AbstractController {
 		$this->drain_spool(); // Domains seen in spooled reports become pending entries first.
 		$store    = new CspPendingStore();
 		$settings = $this->container->make( 'settings' );
-		$pending  = $store->get_pending();
-		$this->auto_allow_google_pending( $pending, $settings );
-		$settled = array();
-		foreach ( $pending as $entry ) {
-			if ( $this->pending_entry_covered( $entry, $settings ) ) {
-				$settled[] = (string) $entry['domain'];
-			}
-		}
-		$store->approve_many( $settled );
+		$this->auto_allow_google_pending( $store->get_pending(), $settings );
+		$this->settle_covered_pending( $store );
 		$items = $store->get_pending();
 		// The count shown is the one the Violations tab adds up for that host (both are estimates scaled
 		// by the sampling rate); the pending entry alone can miss repeats that were only counted.
@@ -1098,6 +1153,28 @@ class CspController extends AbstractController {
 			'items' => $items,
 			'total' => count( $items ),
 		) );
+	}
+
+	/**
+	 * Mark the pending entries the active policy already allows as approved, so nothing counts them as waiting for a
+	 * review: the CSP screen, and the hourly check behind the email, the dashboard badge and Pro's watcher (KAN-185).
+	 * Read-only towards the policy: nothing is added to it here (the Google country sites are added only by the
+	 * signed-in screen, {@see get_pending()}). One option write at most.
+	 *
+	 * @param CspPendingStore|null $store The pending list (a new handle when omitted).
+	 * @return int Entries settled.
+	 */
+	public function settle_covered_pending( ?CspPendingStore $store = null ): int {
+		$store    = $store ?? new CspPendingStore();
+		$settings = $this->container->make( 'settings' );
+		$settled  = array();
+		foreach ( $store->get_pending() as $entry ) {
+			if ( $this->pending_entry_covered( $entry, $settings ) ) {
+				$settled[] = (string) $entry['domain'];
+			}
+		}
+		$store->approve_many( $settled );
+		return count( $settled );
 	}
 
 	/**
@@ -1138,6 +1215,7 @@ class CspController extends AbstractController {
 			// Add the domain directly to custom_directives for each affected directive.
 			$directives = $entry ? (array) ( $entry['directives'] ?? array() ) : array( 'default-src' );
 			$custom     = (array) $settings->get( 'csp', 'custom_directives', array() );
+			$chosen     = array();
 			foreach ( $directives as $dir ) {
 				// Normalise in case older entries stored full directive values, and fold the -elem/-attr
 				// names into the directive the policy actually defines.
@@ -1152,7 +1230,9 @@ class CspController extends AbstractController {
 				if ( ! in_array( $domain, $custom[ $dir ], true ) ) {
 					$custom[ $dir ][] = $domain;
 				}
+				$chosen[ $dir ] = array( $domain );
 			}
+			CspAutoHosts::forget( $chosen ); // Approved by the owner: theirs now, even if the plugin added it first (KAN-184).
 			$settings->set( 'csp', 'custom_directives', $custom );
 		}
 

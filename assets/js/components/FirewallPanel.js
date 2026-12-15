@@ -12,6 +12,8 @@ import { BotRulesPanel } from './BotRulesPanel.js';
 import { BansPanel } from './BansPanel.js';
 import { DdosPanel } from './DdosPanel.js';
 import { CampaignsCard } from './CampaignsCard.js';
+import { BotTiles } from './BotTiles.js';
+import { RangeSuggestions } from './RangeSuggestions.js';
 import { __, _n, sprintf, interpolate } from '../i18n.js';
 
 export function FirewallPanel() {
@@ -44,9 +46,19 @@ export function FirewallPanel() {
 	// Summary stats for the collapsed Bot Management card — the detailed cards (rules table, AI
 	// suggestions, faceted-search settings) still load their data on panel mount as before; only
 	// their on-screen presentation moved into the popup, so these counts are ready before it opens.
-	const botTrustedCount = ( botRules || [] ).filter( ( r ) => 'verified' === r.type && r.enabled ).length;
-	const botBlockedCount = ( botRules || [] ).filter( ( r ) => 'blocked' === r.type && r.enabled ).length;
-	const botFacetedOn = settings ? ( settings.query_cardinality_enabled !== false ) : null;
+	// "Open full settings" from a tile's popup: open the Bot Management popup and scroll to the card, or (for the range
+	// suggestions, which sit on this screen) scroll to it. The card takes focus so the next Tab starts there.
+	const openFullSettings = ( section ) => {
+		if ( ! section ) return;
+		if ( section.inModal ) setBotModalOpen( true );
+		setTimeout( () => {
+			const el = document.getElementById( section.id );
+			if ( el ) {
+				el.scrollIntoView( { block: 'start' } );
+				el.focus( { preventScroll: true } );
+			}
+		}, section.inModal ? 150 : 0 );
+	};
 	// Real evidence this specific site would benefit from Sentinel AI's bot suggestions —
 	// only shown when it's true, tied to this site's own last-7-days activity, not a generic
 	// upsell shown to everyone regardless of whether it applies to them.
@@ -309,7 +321,7 @@ export function FirewallPanel() {
 					? __( 'Want it in a specific spot instead of floating? Place it yourself with this shortcode:', 'loyal-security' )
 					: __( 'Place it yourself with this shortcode:', 'loyal-security' )
 			),
-			h( 'div', { style: { display: 'flex', gap: '8px', alignItems: 'center', opacity: trustBadgeEnabled ? 1 : 0.5 } },
+			h( 'div', { style: { display: 'flex', gap: '8px', alignItems: 'center' } },
 				h( 'code', { style: { flex: '1 1 auto', background: 'var(--ts-bg)', padding: '8px 10px', borderRadius: '6px', fontSize: '13px' } }, '[loyal_security_badge]' ),
 				h( Button, {
 					variant: 'ghost',
@@ -349,7 +361,7 @@ export function FirewallPanel() {
 			h( 'p', null,
 				firewallEnabled
 					? __( 'The firewall is actively protecting your site. Toggle off to temporarily disable all WAF checks.', 'loyal-security' )
-					: h( 'strong', { style: { color: '#dc2626' } }, __( '⚠️ Firewall is disabled. Your site is not protected by the Loyal Security firewall.', 'loyal-security' ) )
+					: h( 'strong', { style: { color: 'var(--ts-bad-text)' } }, __( '⚠️ Firewall is disabled. Your site is not protected by the Loyal Security firewall.', 'loyal-security' ) )
 			)
 		),
 
@@ -485,13 +497,9 @@ export function FirewallPanel() {
 				actions: h( Button, { variant: 'primary', onClick: () => setBotModalOpen( true ) }, __( 'Manage bot rules', 'loyal-security' ) ),
 			},
 			h( 'p', { className: 'ts-hint', style: { marginTop: 0 } },
-				__( 'Trusted crawlers, blocked signatures, the verified-bot rate tier and faceted-search abuse protection, all in one place.', 'loyal-security' )
+				__( 'Trusted crawlers, blocked signatures, the verified-bot rate tier, faceted-search abuse protection and filter campaigns. Select a tile for a summary.', 'loyal-security' )
 			),
-			h( 'div', { style: { display: 'flex', gap: '10px', flexWrap: 'wrap' } },
-				h( Badge, { tone: 'success' }, sprintf( /* translators: %s: number of trusted bots. */ __( '%s trusted', 'loyal-security' ), botTrustedCount ) ),
-				h( Badge, { tone: botBlockedCount ? 'danger' : 'neutral' }, sprintf( /* translators: %s: number of blocked bots. */ __( '%s blocked', 'loyal-security' ), botBlockedCount ) ),
-				null !== botFacetedOn && h( Badge, { tone: botFacetedOn ? 'success' : 'neutral' }, botFacetedOn ? __( 'Faceted-search: On', 'loyal-security' ) : __( 'Faceted-search: Off', 'loyal-security' ) )
-			),
+			h( BotTiles, { rules: botRules, settings, stats, onOpenFull: openFullSettings } ),
 			botBlocks7dCount > 0 && h( 'p', { className: 'ts-hint', style: { marginTop: '12px', marginBottom: 0 } },
 				interpolate(
 					sprintf(
@@ -521,7 +529,7 @@ export function FirewallPanel() {
 		} ),
 		h(
 			Card,
-			{ title: __( '🤖 Verified Bots', 'loyal-security' ) },
+			{ id: 'ts-bot-sec-verified', title: __( '🤖 Verified Bots', 'loyal-security' ) },
 			settings === null
 				? h( Spinner, null )
 				: h(
@@ -608,7 +616,7 @@ export function FirewallPanel() {
 
 		h(
 			Card,
-			{ title: __( '🧩 Faceted-Search Abuse Protection', 'loyal-security' ) },
+			{ id: 'ts-bot-sec-faceted', title: __( '🧩 Faceted-Search Abuse Protection', 'loyal-security' ) },
 			settings === null
 				? h( Spinner, null )
 				: h(
@@ -855,6 +863,9 @@ export function FirewallPanel() {
 						: h( EmptyState, { icon: '🌿', title: __( 'Nothing here', 'loyal-security' ), hint: __( 'No offenders recorded.', 'loyal-security' ) } ) )
 			)
 		),
+
+		// Ranges a filter-walking bot keeps coming from (a suggestion; nothing is banned until the person confirms).
+		stats && h( RangeSuggestions, { data: stats, store, onBanned: loadBans } ),
 
 		h(
 			Card,

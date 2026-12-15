@@ -142,7 +142,7 @@ final class StaleKernelGuard {
 				$text = __( 'The firewall copy shared by the whole network is out of date. Loyal Security resumes on this site once the main site has handled its next request; if it stays paused, open the main site’s dashboard. Your site itself is not affected.', 'loyal-security' );
 		}
 		printf(
-			'<div class="notice notice-error"><p><strong>%1$s</strong> %2$s</p></div>',
+			'<div class="notice loyalsec-notice notice-error"><p><strong>%1$s</strong> %2$s</p></div>',
 			esc_html__( 'Loyal Security is paused on this page load.', 'loyal-security' ),
 			esc_html( $text )
 		);

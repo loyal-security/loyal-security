@@ -174,7 +174,7 @@ class EventThrottle {
 			return array();
 		}
 		$now   = $now ?? time();
-		$files = glob( $this->dir . '/*.json' );
+		$files = self::bucket_files( $this->dir );
 		if ( ! $files ) {
 			return array();
 		}
@@ -231,6 +231,32 @@ class EventThrottle {
 	 * @param resource                            $fh      Locked handle.
 	 * @param array<string, array<string, mixed>> $entries Bucket contents.
 	 */
+	/**
+	 * The bucket files (`*.json`) of the throttle folder, in name order. Not glob(), which reads `[`, `]`, `*`,
+	 * `?` and `{` in the folder path as pattern characters (KAN-142). Kept here rather than calling
+	 * FileStore::files_in(): an update can load this class next to the previous version's FileStore, which
+	 * lacks that method (KAN-237).
+	 *
+	 * @param string $dir Throttle folder.
+	 * @return string[]
+	 */
+	private static function bucket_files( string $dir ): array {
+		$out = array();
+		try {
+			foreach ( new \DirectoryIterator( $dir ) as $entry ) {
+				$name = $entry->getFilename();
+				if ( ! $entry->isDot() && '.' !== $name[0] && $entry->isFile() && '.json' === substr( $name, -5 ) ) {
+					$out[] = $dir . '/' . $name;
+				}
+			}
+		} catch ( \Throwable $e ) {
+			unset( $e );
+			return array();
+		}
+		sort( $out, SORT_STRING );
+		return $out;
+	}
+
 	private static function rewrite( $fh, array $entries ): void {
 		ftruncate( $fh, 0 );
 		rewind( $fh );

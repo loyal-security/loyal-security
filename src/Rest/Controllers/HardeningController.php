@@ -105,6 +105,14 @@ class HardeningController extends AbstractController {
 			return $this->fail( 'loyalsec_hardening_off', __( 'Hardening module disabled.', 'loyal-security' ), 409 );
 		}
 		$action = (string) $request->get_param( 'action' );
+		if ( 'group' === $action ) {
+			// One rule group on or off (KAN-228). A missing "on" must not mean "off".
+			$on = $request->get_param( 'on' );
+			if ( null === $on || ! is_scalar( $on ) ) {
+				return $this->fail( 'loyalsec_bad_request', __( 'Say whether the rule should be on or off.', 'loyal-security' ), 400 );
+			}
+			return $this->ok( $m->set_server_rule_group( sanitize_key( (string) $request->get_param( 'group' ) ), rest_sanitize_boolean( $on ) ) );
+		}
 		return $this->ok( 'revert' === $action ? $m->revert_server_rules() : $m->apply_server_rules() );
 	}
 

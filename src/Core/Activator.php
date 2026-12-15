@@ -33,11 +33,12 @@ class Activator {
 			);
 		}
 
-		Installer::install();
+		// A schema that could not be completed is not recorded as done: the next request retries it.
+		$schema = Installer::install();
 		// Re-activating over an older install skips Installer::maybe_install(), so its data
 		// upgrade runs here too (idempotent; nothing to do on a fresh install).
-		if ( Installer::upgrade_data() ) {
-			update_option( 'loyalsec_db_version', LOYALSEC_DB_VERSION, true );
+		if ( $schema && Installer::upgrade_data() ) {
+			Installer::record_version();
 		}
 
 		Capabilities::grant();

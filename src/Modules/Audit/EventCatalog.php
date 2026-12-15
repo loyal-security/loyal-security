@@ -93,6 +93,7 @@ final class EventCatalog {
 	public const CRITICAL_OPTION_CHANGED = 'audit.option.critical';
 	public const SSRF_BLOCKED            = 'hardening.ssrf.blocked';
 	public const HOST_INJECTION          = 'hardening.host_injection';
+	public const HOST_CANONICAL_REDIRECT = 'hardening.host_redirect';
 	public const XMLRPC_PROBE            = 'hardening.xmlrpc.probe';
 	public const XMLRPC_MULTICALL        = 'hardening.xmlrpc.multicall';
 	public const REST_LEARNING           = 'hardening.rest.learning';
@@ -178,6 +179,9 @@ final class EventCatalog {
 	/* The audit log itself. */
 	public const AUDIT_LOG_CLEARED    = 'audit.log.cleared';
 	public const AUDIT_EVENTS_DROPPED = 'audit.log.dropped';
+
+	/* Personal data. Used by its literal outside this class ({@see \LoyalSecurity\Core\PersonalData::ERASED_EVENT}): new in 1.6.2 (KAN-237). */
+	public const PRIVACY_ERASED = 'privacy.erased';
 
 	/**
 	 * The translated, capitalised name of a severity, for display (emails, the notification

@@ -26,7 +26,8 @@ defined( 'ABSPATH' ) || exit;
  * Optimized Mode), a range may not be wider than IPv4 /8 or IPv6 /16 (refused: it would trust a large part of
  * the internet; `/0` never), and a range wider than IPv4 /16 or IPv6 /32 is accepted only after the owner has
  * confirmed it. A suffix needs a domain and its ending (`example.com`), never a bare ending (`com`) or a public
- * ending shared by unrelated sites (`co.uk`): anyone with such a domain can give a server a matching reverse DNS.
+ * ending shared by unrelated sites (`co.uk`, `github.io`, `duckdns.org`; the bundled Public Suffix List, KAN-162):
+ * anyone with a domain under it can give a server a matching reverse DNS.
  */
 final class BotTrust {
 
@@ -50,8 +51,15 @@ final class BotTrust {
 	public const WIDE_BITS_V4 = 16;
 	public const WIDE_BITS_V6 = 32;
 
-	/** Second-level labels that, under a two-letter country ending, make a public suffix (`co.uk`, `com.au`). */
+	/**
+	 * Second-level labels that, under a two-letter country ending, make a public suffix (`co.uk`, `com.au`). The
+	 * browser's quick check (assets/js/bot-trust.js) knows only these; the server also has the whole Public
+	 * Suffix List ({@see is_public_suffix()}).
+	 */
 	private const PUBLIC_SECOND_LEVEL = array( 'co', 'com', 'org', 'net', 'gov', 'edu', 'ac', 'or', 'ne', 'go', 'gob', 'mil', 'nom' );
+
+	/** @var array<string, int>|null The rules of data/public_suffix_list.dat, once read ({@see public_suffix_table()}). */
+	private static ?array $public_suffixes = null;
 
 	/**
 	 * Turn the two inputs into clean lists, or errors.
@@ -252,10 +260,132 @@ final class BotTrust {
 		if ( 1 !== preg_match( '/^(?:[a-z]{2,63}|xn--[a-z0-9-]+)$/', end( $labels ) ) ) {
 			return $fail( 'suffix_invalid' );
 		}
-		if ( 2 === count( $labels ) && 1 === preg_match( '/^[a-z]{2}$/', $labels[1] ) && in_array( $labels[0], self::PUBLIC_SECOND_LEVEL, true ) ) {
+		if ( self::is_public_suffix( $s ) ) {
 			return $fail( 'suffix_public' );
 		}
 		return array( 'suffix' => $s, 'error' => null );
+	}
+
+	/**
+	 * Whether a DNS suffix is a public suffix: an ending under which anyone can get a name, so anyone could make
+	 * their own server's reverse DNS end in it (KAN-162). That covers country endings (`co.uk`, `me.uk`) and
+	 * privately run ones such as hosting and dynamic-DNS services (`github.io`, `duckdns.org`, `uk.com`), from the
+	 * Public Suffix List bundled unchanged as data/public_suffix_list.dat, plus a bare ending (`com`). A name under
+	 * one of them (`example.co.uk`, `mybot.github.io`) belongs to one owner and is not public. A name with
+	 * public suffixes beneath it (`kawasaki.jp` with its `*.kawasaki.jp` rule, `amazonaws.com` with its hosting
+	 * endings) is refused as well: anything under it may be someone else's public suffix. An international
+	 * name matches in either form (`公司.cn` or `xn--55qx5d.cn`).
+	 *
+	 * Only called when a rule is saved and by the background verification, never on a visitor's request: the
+	 * list is read on the first call of a request and kept for the rest of it.
+	 *
+	 * @param string $suffix Suffix, as {@see parse_suffix()} cleans it (or as a stored rule holds it).
+	 */
+	public static function is_public_suffix( string $suffix ): bool {
+		$s = self::to_ascii( strtolower( trim( trim( $suffix ), '.' ) ) );
+		if ( '' === $s || false === strpos( $s, '.' ) ) {
+			return true; // A bare ending (the list's implicit "*" rule), or a name that cannot be read: never trusted.
+		}
+		$labels = explode( '.', $s );
+		if ( 2 === count( $labels ) && 1 === preg_match( '/^[a-z]{2}$/', $labels[1] ) && in_array( $labels[0], self::PUBLIC_SECOND_LEVEL, true ) ) {
+			return true; // The short list the browser checks too (kept when the list file is missing).
+		}
+		$list  = self::public_suffix_table();
+		$flags = (int) ( $list[ $s ] ?? 0 );
+		if ( $flags & ( 1 | 2 | 8 ) ) {
+			return true; // A rule, a wildcard parent, or a name with public suffixes beneath it.
+		}
+		// "*.parent": every name one label below `parent` is public, except the names listed as exceptions ("!name").
+		$parent = substr( $s, strpos( $s, '.' ) + 1 );
+		return 0 !== ( (int) ( $list[ $parent ] ?? 0 ) & 2 ) && 0 === ( $flags & 4 );
+	}
+
+	/**
+	 * The rules of data/public_suffix_list.dat, read once per request: name (ASCII, its xn-- form for an
+	 * international name) => flags. 1 = a public suffix, 2 = every name one label below it is one ("*.name"),
+	 * 4 = an exception ("!name", registrable although a wildcard covers it), 8 = a rule or wildcard lies beneath
+	 * the name. An empty array when the file is missing or cannot be read.
+	 *
+	 * @return array<string, int>
+	 */
+	private static function public_suffix_table(): array {
+		if ( null !== self::$public_suffixes ) {
+			return self::$public_suffixes;
+		}
+		$table = array();
+		$file  = dirname( __DIR__, 3 ) . '/data/public_suffix_list.dat';
+		$lines = is_readable( $file ) ? file( $file, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES ) : false;
+		foreach ( is_array( $lines ) ? $lines : array() as $line ) {
+			// The list's format: one rule per line, read up to the first white space; "//" starts a comment line.
+			$rule = strtok( trim( (string) $line ), " \t" );
+			if ( false === $rule || '' === $rule || 0 === strpos( $rule, '//' ) ) {
+				continue;
+			}
+			$bit = 1;
+			if ( '!' === $rule[0] ) {
+				$bit  = 4;
+				$rule = substr( $rule, 1 );
+			} elseif ( 0 === strpos( $rule, '*.' ) ) {
+				$bit  = 2;
+				$rule = substr( $rule, 2 );
+			}
+			if ( false !== strpos( $rule, '*' ) ) {
+				continue; // A wildcard inside a rule: the list has none, and none is guessed at.
+			}
+			$name = self::to_ascii( $rule );
+			if ( '' !== $name ) {
+				$table[ $name ] = ( $table[ $name ] ?? 0 ) | $bit;
+			}
+		}
+		// Every name above a rule or a wildcard (`amazonaws.com` above `compute.amazonaws.com`) is marked too.
+		foreach ( $table as $name => $bits ) {
+			if ( 0 === ( $bits & 3 ) ) {
+				continue;
+			}
+			$name = (string) $name;
+			for ( $dot = strpos( $name, '.' ); false !== $dot; $dot = strpos( $name, '.', $dot + 1 ) ) {
+				$above           = substr( $name, $dot + 1 );
+				$table[ $above ] = ( $table[ $above ] ?? 0 ) | 8;
+			}
+		}
+		self::$public_suffixes = $table;
+		return $table;
+	}
+
+	/**
+	 * Whether the bundled Public Suffix List could be read. Without it only the short built-in list applies, so a
+	 * one-time check that depends on the list (BotVerifier's clean-up) should wait for a run where it loads.
+	 */
+	public static function public_suffix_list_loaded(): bool {
+		return array() !== self::public_suffix_table();
+	}
+
+	/**
+	 * A host name in its ASCII form (`公司.cn` becomes `xn--55qx5d.cn`), lower case; '' when it cannot be converted.
+	 * Uses PHP's intl extension when the server has it, else the converter WordPress ships with its HTTP library.
+	 *
+	 * @param string $name Host name or suffix.
+	 */
+	private static function to_ascii( string $name ): string {
+		if ( 1 === preg_match( '/^[a-z0-9.-]*$/', $name ) ) {
+			return $name;
+		}
+		if ( 1 !== preg_match( '//u', $name ) ) {
+			return ''; // Not UTF-8.
+		}
+		$name = function_exists( 'mb_strtolower' ) ? mb_strtolower( $name, 'UTF-8' ) : strtolower( $name );
+		$ascii = false;
+		if ( function_exists( 'idn_to_ascii' ) && defined( 'INTL_IDNA_VARIANT_UTS46' ) ) {
+			$ascii = idn_to_ascii( $name, IDNA_DEFAULT, INTL_IDNA_VARIANT_UTS46 );
+		} elseif ( class_exists( 'WpOrg\Requests\IdnaEncoder' ) ) {
+			try {
+				$ascii = \WpOrg\Requests\IdnaEncoder::encode( $name );
+			} catch ( \Throwable $e ) {
+				$ascii = false;
+			}
+		}
+		$ascii = is_string( $ascii ) ? strtolower( $ascii ) : '';
+		return 1 === preg_match( '/^[a-z0-9.-]+$/', $ascii ) ? $ascii : '';
 	}
 
 	/** @param string $code Error code of parse_suffix(). */
@@ -272,7 +402,7 @@ final class BotTrust {
 				return sprintf( __( '"%s" is too short: a suffix needs a domain and its ending, for example example.com. A bare ending such as com would trust every site that ends in it.', 'loyal-security' ), $input );
 			case 'suffix_public':
 				/* translators: %s: the text the owner typed. */
-				return sprintf( __( '"%s" is an ending shared by many unrelated sites. Use your own domain under it, for example example.co.uk.', 'loyal-security' ), $input );
+				return sprintf( __( '"%s" is an ending under which other people get names of their own (such as co.uk or github.io), so it proves nothing about who runs a server. Enter the exact domain your bot’s reverse DNS ends in, for example crawl.example.com.', 'loyal-security' ), $input );
 			case 'suffix_label_long':
 				/* translators: %s: the text the owner typed. */
 				return sprintf( __( '"%s" has a part longer than 63 characters, which a domain name cannot have.', 'loyal-security' ), $input );

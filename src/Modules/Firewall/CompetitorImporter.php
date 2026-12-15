@@ -84,13 +84,23 @@ class CompetitorImporter {
 
 		$result['found'] = count( $data['blocked'] ) + count( $data['whitelisted'] );
 
+		// One bulk write (KAN-164): a long list from another plugin takes seconds, and the firewall's ban file
+		// and the web-server block are rewritten once.
+		/* translators: %s: security plugin name, e.g. Wordfence. */
+		$reason = sprintf( __( 'Imported from %s', 'loyal-security' ), $this->label( $slug ) );
+		$bans   = array();
 		foreach ( array_unique( $data['blocked'] ) as $ip ) {
-			if ( ! Ip::is_valid( $ip ) ) {
-				continue;
+			if ( Ip::is_valid( (string) $ip ) ) {
+				$bans[] = array(
+					'ip'     => (string) $ip,
+					'reason' => $reason,
+					'type'   => 'permanent',
+					'source' => 'imported',
+				);
 			}
-			if ( $this->bans->add( $ip, /* translators: %s: security plugin name, e.g. Wordfence. */ sprintf( __( 'Imported from %s', 'loyal-security' ), $this->label( $slug ) ), 'permanent', null, 'imported' ) ) {
-				++$result['imported'];
-			}
+		}
+		if ( $bans ) {
+			$result['imported'] = $this->bans->add_many( $bans );
 		}
 
 		if ( ! empty( $data['whitelisted'] ) ) {

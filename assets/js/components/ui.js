@@ -21,10 +21,11 @@ export function FieldRow( { label, hint, children, id } ) {
 	);
 }
 
-export function Card( { title, actions, children, className } ) {
+export function Card( { title, actions, children, className, id } ) {
 	return h(
 		'section',
-		{ className: cx( 'ts-card', className ) },
+		// An id makes a card a target: "Open full settings" in the Bot Management tiles scrolls to it and focuses it.
+		{ className: cx( 'ts-card', className ), id: id || undefined, tabIndex: id ? -1 : undefined },
 		( title || actions ) &&
 			h(
 				'header',
@@ -72,27 +73,76 @@ export function Badge( { children, tone = 'neutral' } ) {
 let toggleAutoId = 0;
 
 /**
- * A switch (a native checkbox, so its on/off state is announced as checked / not checked).
- * `ariaLabel` names what it switches when the visible label alone ("On" / "Off") would not.
+ * The title of the row a control sits in, to name the control by (aria-labelledby): the bold title first, so an info tip or a hint
+ * beside it is not read out as part of the name.
+ *
+ * @param {Element|null} control The control.
+ * @return {Element|null}
  */
-export function Toggle( { checked, onChange, label, disabled, id, name, describedBy, ariaLabel } ) {
+export function rowNameNode( control ) {
+	const row = control && control.closest ? control.closest( '.ts-row' ) : null;
+	if ( ! row ) return null;
+	return row.querySelector( '.ts-row__name strong' ) || row.querySelector( '.ts-row__name' ) || row.querySelector( '.ts-row__label strong' );
+}
+
+/**
+ * The name of a setting row. For a switch it is plain text that names the switch (aria-labelledby), never a <label for>: only the
+ * switch itself is a click target, so a mis-click on the name cannot change a setting. For any other control it stays a label, so a
+ * click on it moves focus to the field.
+ *
+ * @param {Object}  props
+ * @param {string}  props.id       The control's id.
+ * @param {boolean} props.toggle   Whether the control is a switch.
+ * @param {*}       props.children The name (and anything beside it, such as an info tip).
+ * @param {*}       props.title    The visible title; it is what names a switch.
+ */
+export function RowName( { id, toggle, children, title } ) {
+	if ( toggle ) {
+		return h( 'span', { className: 'ts-row__name' }, h( 'strong', { id: id + '-name' }, title ), children );
+	}
+	return h( 'label', { className: 'ts-row__name', htmlFor: id }, h( 'strong', null, title ), children );
+}
+
+/**
+ * A switch (a native checkbox, so its on/off state is announced as checked / not checked). Only the switch itself is clickable (the
+ * invisible checkbox covers the track and nothing else): the text beside it is not a label, so clicking the text does nothing.
+ * The switch is named for assistive technology by `ariaLabel` (when the visible text alone, "On" / "Off", would not say what it
+ * switches), else by the text beside it, else by `labelledBy`, else by the title of the row it sits in.
+ */
+export function Toggle( { checked, onChange, label, disabled, id, name, describedBy, ariaLabel, labelledBy } ) {
 	const [ autoId ] = useState( () => 'ts-toggle-' + ( ++toggleAutoId ) );
 	const fieldId = id || autoId;
+	const labelId = fieldId + '-label';
+	const ref = useRef( null );
+	useEffect( () => {
+		const el = ref.current;
+		if ( ! el || label || ariaLabel || labelledBy ) return;
+		const node = rowNameNode( el );
+		if ( ! node ) return;
+		if ( ! node.id ) node.id = fieldId + '-name';
+		el.setAttribute( 'aria-labelledby', node.id );
+	} );
 	return h(
-		'label',
-		{ className: cx( 'ts-toggle', { 'ts-toggle--disabled': !! disabled } ), htmlFor: fieldId },
-		h( 'input', {
-			id: fieldId,
-			name: name || fieldId,
-			type: 'checkbox',
-			checked: !! checked,
-			disabled: !! disabled,
-			'aria-describedby': describedBy || undefined,
-			'aria-label': ariaLabel || undefined,
-			onChange: disabled ? undefined : ( e ) => onChange( e.target.checked ),
-		} ),
-		h( 'span', { className: 'ts-toggle__track' }, h( 'span', { className: 'ts-toggle__thumb' } ) ),
-		label && h( 'span', { className: 'ts-toggle__label' }, label )
+		'span',
+		{ className: cx( 'ts-toggle', { 'ts-toggle--disabled': !! disabled } ) },
+		h(
+			'span',
+			{ className: 'ts-toggle__box' },
+			h( 'input', {
+				ref,
+				id: fieldId,
+				name: name || fieldId,
+				type: 'checkbox',
+				checked: !! checked,
+				disabled: !! disabled,
+				'aria-describedby': describedBy || undefined,
+				'aria-label': ariaLabel || undefined,
+				'aria-labelledby': ariaLabel ? undefined : ( label ? labelId : ( labelledBy || undefined ) ),
+				onChange: disabled ? undefined : ( e ) => onChange( e.target.checked ),
+			} ),
+			h( 'span', { className: 'ts-toggle__track' }, h( 'span', { className: 'ts-toggle__thumb' } ) )
+		),
+		label && h( 'span', { className: 'ts-toggle__label', id: labelId }, label )
 	);
 }
 

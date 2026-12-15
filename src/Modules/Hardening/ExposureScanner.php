@@ -32,7 +32,7 @@ class ExposureScanner {
 	// Bumped to 5 when check_readme_license() started live-probing on a server that ignores
 	// .htaccess instead of assuming reachable: an older cached "unverified, assume exposed"
 	// result for readme_license is stale and would otherwise sit there until the next manual scan.
-	private const CACHE_SCHEMA = 5;
+	private const CACHE_SCHEMA = 6;
 
 	/** Backup/secret file patterns checked in the web root (non-recursive). */
 	private const BACKUP_PATTERNS = array(
@@ -58,6 +58,13 @@ class ExposureScanner {
 	 *
 	 * @return array<string, mixed>
 	 */
+	/**
+	 * Drop the stored results, so the next look rescans: a server rule changed outside a fix.
+	 */
+	public static function forget(): void {
+		delete_option( self::OPT_CACHE );
+	}
+
 	public function cached(): array {
 		$cache = get_option( self::OPT_CACHE, array() );
 		// Results stored by an older version, or while the server looked different, are not
@@ -129,27 +136,52 @@ class ExposureScanner {
 			return $this->fix_backup_file( substr( $id, strlen( 'backup_file:' ) ) );
 		}
 
-		if ( in_array( $id, array( 'readme_license', 'installer_scripts', 'dotfiles' ), true ) ) {
+		// Ids from a scan cached by 1.6.1 name the finding, not the rule group.
+		$legacy = array(
+			'readme_license'    => 'rule:version_files',
+			'installer_scripts' => 'rule:installer',
+			'dotfiles'          => 'rule:dotfiles',
+		);
+		$id = $legacy[ $id ] ?? $id;
+
+		// One server-rule group on ("rule:") or off ("unrule:") — never the whole set (KAN-228).
+		if ( 0 === strpos( $id, 'rule:' ) || 0 === strpos( $id, 'unrule:' ) ) {
 			if ( null === $module ) {
 				return array( 'ok' => false, 'message' => __( 'Hardening module is unavailable.', 'loyal-security' ) );
 			}
 			if ( ! ServerRules::htaccess_honoured() ) {
 				return array( 'ok' => false, 'message' => __( "This server ignores .htaccess files, so the rules can't be applied from here. Add the Nginx rules to your server configuration instead.", 'loyal-security' ) );
 			}
-			$res = $module->apply_server_rules();
-			$this->scan(); // Refresh cache so the dashboard reflects the fix immediately.
-			// apply_server_rules() itself carries 'ok' — a failed post-apply health check
-			// auto-reverts and reports ok:false, which must win here, not the optimistic default
-			// this array literal used to always return regardless of what actually happened.
+			$on    = 0 === strpos( $id, 'rule:' );
+			$group = substr( $id, strpos( $id, ':' ) + 1 );
+			$res   = $module->set_server_rule_group( $group, $on );
+			$this->scan(); // Refresh cache so the dashboard reflects the change immediately.
+			// set_server_rule_group() carries 'ok' — a failed post-apply health check puts the
+			// files back and reports ok:false, which must win over an optimistic message.
 			if ( empty( $res['ok'] ) ) {
 				$reason = (string) ( $res['result']['error'] ?? '' );
 				return array(
 					'ok'      => false,
-					'message' => '' !== $reason ? $reason : __( 'Could not apply server rules.', 'loyal-security' ),
+					'message' => '' !== $reason ? $reason : __( 'Could not change the server rules.', 'loyal-security' ),
 					'result'  => $res['result'] ?? array(),
 				);
 			}
-			return array( 'ok' => true, 'message' => __( 'Server rules applied.', 'loyal-security' ), 'result' => $res['result'] ?? array() );
+			return array(
+				'ok'      => true,
+				'message' => $on ? __( 'Rule applied.', 'loyal-security' ) : __( 'Rule removed.', 'loyal-security' ),
+				'result'  => $res['result'] ?? array(),
+			);
+		}
+
+		// Undo of a settings-backed fix: switch the protection off again.
+		if ( 'unset:xmlrpc' === $id || 'unset:author_enum' === $id ) {
+			if ( null === $module ) {
+				return array( 'ok' => false, 'message' => __( 'Hardening module is unavailable.', 'loyal-security' ) );
+			}
+			$key = 'unset:xmlrpc' === $id ? 'disable_xmlrpc' : 'block_author_enum';
+			Plugin::instance()->container()->make( 'settings' )->set( 'hardening', $key, false );
+			$this->scan();
+			return array( 'ok' => true, 'message' => __( 'Setting turned off — applies on the next page load.', 'loyal-security' ) );
 		}
 
 		if ( 'debug_log' === $id ) {
@@ -208,7 +240,7 @@ class ExposureScanner {
 	private function check_readme_license(): array {
 		$readme  = is_file( \LoyalSecurity\Support\Paths::root() . 'readme.html' );
 		$license = is_file( \LoyalSecurity\Support\Paths::root() . 'license.txt' );
-		$applied = ( new ServerRules() )->is_applied();
+		$applied = ( new ServerRules() )->is_group_applied( 'version_files' );
 		$title   = __( 'Version disclosure via readme.html / license.txt', 'loyal-security' );
 
 		if ( ! $readme && ! $license ) {
@@ -219,6 +251,7 @@ class ExposureScanner {
 				'status'   => 'protected',
 				'detail'   => __( 'readme.html and license.txt were not found.', 'loyal-security' ),
 				'fix'      => null,
+				'undo'     => $applied ? self::undo_rule( 'version_files' ) : null,
 			);
 		}
 
@@ -230,6 +263,7 @@ class ExposureScanner {
 				'status'   => 'protected',
 				'detail'   => __( 'Server rules are applied and block direct access to these files.', 'loyal-security' ),
 				'fix'      => null,
+				'undo'     => self::undo_rule( 'version_files' ),
 			);
 		}
 
@@ -243,7 +277,8 @@ class ExposureScanner {
 				'readme_license',
 				$title,
 				EventCatalog::SEV_WARNING,
-				__( 'readme.html/license.txt are present and directly reachable, revealing the exact WordPress version to attackers.', 'loyal-security' )
+				__( 'readme.html/license.txt are present and directly reachable, revealing the exact WordPress version to attackers.', 'loyal-security' ),
+				'version_files'
 			);
 		}
 
@@ -276,7 +311,8 @@ class ExposureScanner {
 				/* translators: %s: comma-separated list of confirmed-reachable file names */
 				__( '%s confirmed publicly reachable, revealing the exact WordPress version to attackers.', 'loyal-security' ),
 				implode( ', ', $reachable )
-			)
+			),
+			'version_files'
 		);
 	}
 
@@ -316,6 +352,7 @@ class ExposureScanner {
 				'status'   => 'protected',
 				'detail'   => __( 'No dot file or dot directory in the site root was publicly readable.', 'loyal-security' ),
 				'fix'      => null,
+				'undo'     => ( new ServerRules() )->is_group_applied( 'dotfiles' ) ? self::undo_rule( 'dotfiles' ) : null,
 			);
 		}
 
@@ -327,19 +364,20 @@ class ExposureScanner {
 				/* translators: %s: comma-separated list of file paths */
 				__( 'These are publicly readable and should not be: %s. They expose server configuration or repository contents.', 'loyal-security' ),
 				implode( ', ', $reachable )
-			)
+			),
+			'dotfiles'
 		);
 	}
 
 	/**
 	 * A not-yet-protected server-rule finding. Where the web server reads .htaccess this is
-	 * "exposed" with the one-click "Apply all server rules" fix. Where it does not (Nginx and
+	 * "exposed" with a one-click fix that applies only the rule group behind it. Where it does not (Nginx and
 	 * similar) the plugin cannot write or verify the rules, so the status is "unverified", there
 	 * is no fix button, and the Nginx snippet is attached to copy into the server config.
 	 *
 	 * @return array<string, mixed>
 	 */
-	private function server_rule_item( string $id, string $title, int $severity, string $detail ): array {
+	private function server_rule_item( string $id, string $title, int $severity, string $detail, string $group ): array {
 		if ( ! ServerRules::htaccess_honoured() ) {
 			return array(
 				'id'       => $id,
@@ -356,9 +394,18 @@ class ExposureScanner {
 			'title'    => $title,
 			'severity' => $severity,
 			'status'   => 'exposed',
-			'detail'   => $detail . ' ' . ServerRules::coverage(),
-			'fix'      => array( 'id' => $id, 'label' => __( 'Apply all server rules', 'loyal-security' ) ),
+			'detail'   => $detail . ' ' . ( ServerRules::group_info()[ $group ]['help'] ?? '' ),
+			'fix'      => array( 'id' => 'rule:' . $group, 'label' => ServerRules::group_info()[ $group ]['label'] ?? __( 'Apply', 'loyal-security' ) ),
 		);
+	}
+
+	/**
+	 * The Undo action of a finding protected by one of our rule groups.
+	 *
+	 * @return array{id: string, label: string}
+	 */
+	private static function undo_rule( string $group ): array {
+		return array( 'id' => 'unrule:' . $group, 'label' => __( 'Undo', 'loyal-security' ) );
 	}
 
 	/**
@@ -370,7 +417,7 @@ class ExposureScanner {
 	 * @return array<string, mixed>
 	 */
 	private function check_installer_scripts(): array {
-		$applied = ( new ServerRules() )->is_applied();
+		$applied = ( new ServerRules() )->is_group_applied( 'installer' );
 		$title   = __( 'Installer scripts reachable (wp-admin/install.php, setup-config.php)', 'loyal-security' );
 		if ( $applied ) {
 			return array(
@@ -380,13 +427,15 @@ class ExposureScanner {
 				'status'   => 'protected',
 				'detail'   => __( 'Server rules block direct access to the installer scripts.', 'loyal-security' ),
 				'fix'      => null,
+				'undo'     => self::undo_rule( 'installer' ),
 			);
 		}
 		return $this->server_rule_item(
 			'installer_scripts',
 			$title,
 			EventCatalog::SEV_NOTICE,
-			__( 'WordPress core normally refuses to re-run these once installed, but if the database connection ever drops they briefly become live.', 'loyal-security' )
+			__( 'WordPress core normally refuses to re-run these once installed, but if the database connection ever drops they briefly become live.', 'loyal-security' ),
+			'installer'
 		);
 	}
 
@@ -407,7 +456,7 @@ class ExposureScanner {
 		// .htaccess, so it does not count.
 		$private      = Storage::is_private_path( $log_path );
 		$relocated    = defined( 'WP_DEBUG_LOG' ) && is_string( WP_DEBUG_LOG ) && ( $private || ! $under_root );
-		$applied      = ( new ServerRules() )->is_applied();
+		$applied      = ( new ServerRules() )->is_group_applied( 'backups' );
 		// A log at a public place is exposed whatever the setting says now: one written before
 		// the log was moved, or before debug logging was switched off, is still downloadable.
 		$public       = $this->public_debug_logs();
@@ -561,6 +610,7 @@ class ExposureScanner {
 				? __( 'XML-RPC is disabled.', 'loyal-security' )
 				: __( 'xmlrpc.php is enabled and is a common brute-force amplification target (system.multicall).', 'loyal-security' ),
 			'fix'      => $disabled ? null : array( 'id' => 'xmlrpc', 'label' => __( 'Disable XML-RPC', 'loyal-security' ) ),
+			'undo'     => $disabled ? array( 'id' => 'unset:xmlrpc', 'label' => __( 'Allow XML-RPC again', 'loyal-security' ) ) : null,
 		);
 	}
 
@@ -578,6 +628,7 @@ class ExposureScanner {
 				? __( 'Author enumeration (?author=N and the REST users endpoint) is blocked.', 'loyal-security' )
 				: __( '?author=N and the REST users endpoint can reveal valid usernames for credential-stuffing/brute-force targeting.', 'loyal-security' ),
 			'fix'      => $blocked ? null : array( 'id' => 'author_enum', 'label' => __( 'Block author enumeration', 'loyal-security' ) ),
+			'undo'     => $blocked ? array( 'id' => 'unset:author_enum', 'label' => __( 'Allow again', 'loyal-security' ) ) : null,
 		);
 	}
 

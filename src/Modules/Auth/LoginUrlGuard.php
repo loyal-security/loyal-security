@@ -289,7 +289,7 @@ class LoginUrlGuard {
 		// FastCGI location; verify() checks that spoofing it cannot impersonate the slug.
 		$raw = LoginUrlInstaller::is_nginx() && isset( $_SERVER['HTTP_X_LOYALSEC_ORIGINAL_URI'] )
 			? sanitize_text_field( wp_unslash( (string) $_SERVER['HTTP_X_LOYALSEC_ORIGINAL_URI'] ) )
-			: ( isset( $_SERVER['REQUEST_URI'] ) ? sanitize_text_field( wp_unslash( (string) $_SERVER['REQUEST_URI'] ) ) : '' );
+			: \LoyalSecurity\Support\RequestVars::raw_uri(); // The path as sent: a rewritten slug request matches the slug byte for byte.
 		$uri = (string) strtok( $raw, '?' );
 		$home_path = (string) wp_parse_url( home_url( '/' ), PHP_URL_PATH );
 		if ( '' !== $home_path && 0 === strpos( $uri, $home_path ) ) {

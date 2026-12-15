@@ -33,7 +33,10 @@ class SessionManager {
 			add_action( 'init', array( $this, 'enforce_idle_timeout' ) );
 		}
 		if ( $this->settings->get( 'auth', 'block_concurrent', false ) ) {
-			add_filter( 'wp_authenticate_user', array( $this, 'block_concurrent' ), 20, 1 );
+			// Only once a login has really succeeded and WordPress issues the session cookie. The earlier
+			// `wp_authenticate_user` filter runs before the password is checked, so a typed username alone
+			// would have ended that user's sessions.
+			add_action( 'set_logged_in_cookie', array( $this, 'block_concurrent' ), 10, 6 );
 		}
 	}
 
@@ -63,18 +66,34 @@ class SessionManager {
 	}
 
 	/**
-	 * Destroy other sessions when a user logs in (one active session per user).
+	 * Keep only the session that was just created when a user logs in (one active session per user).
 	 *
-	 * @param mixed $user Authenticated user (or WP_Error).
-	 * @return mixed
+	 * Hooked on `set_logged_in_cookie`, which WordPress fires after the credentials (and any second factor) have
+	 * been verified and the new session token exists. A failed login never reaches it.
+	 *
+	 * @param string $logged_in_cookie The logged-in cookie value (unused).
+	 * @param int    $expire           Cookie expiry (unused).
+	 * @param int    $expiration       Session expiry (unused).
+	 * @param int    $user_id          User the session belongs to.
+	 * @param string $scheme           Cookie scheme (unused).
+	 * @param string $token            The new session token.
 	 */
-	public function block_concurrent( $user ) {
-		if ( $user instanceof \WP_User ) {
-			$manager = \WP_Session_Tokens::get_instance( $user->ID );
-			$manager->destroy_all();
-			$this->logger->log( EventCatalog::SESSION_DESTROYED, array( 'user_id' => $user->ID, 'reason' => 'concurrent_block' ) );
+	public function block_concurrent( $logged_in_cookie = '', $expire = 0, $expiration = 0, $user_id = 0, $scheme = '', $token = '' ): void {
+		$user_id = (int) $user_id;
+		if ( $user_id <= 0 ) {
+			return;
 		}
-		return $user;
+		// WordPress 4.7+ always passes the new token; without it nothing can be told apart, so do nothing.
+		if ( ! is_string( $token ) || '' === $token ) {
+			return;
+		}
+		$manager = \WP_Session_Tokens::get_instance( $user_id );
+		$others  = count( (array) $manager->get_all() ) > 1;
+		$manager->destroy_others( $token );
+		if ( ! $others ) {
+			return;
+		}
+		$this->logger->log( EventCatalog::SESSION_DESTROYED, array( 'user_id' => $user_id, 'reason' => 'concurrent_block' ) );
 	}
 
 	/**

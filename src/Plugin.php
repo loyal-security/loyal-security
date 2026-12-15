@@ -153,6 +153,9 @@ final class Plugin {
 		$this->container->make( 'assets' )->register_hooks();
 		$this->container->make( 'rest' )->register_hooks();
 
+		// Tools > Export / Erase Personal Data (two add_filter calls; the callbacks only run from those screens).
+		\LoyalSecurity\Core\PersonalData::register_hooks();
+
 		// Admin-bar score badge. Registered unconditionally because the admin bar renders on
 		// the front end too; the node is capability-gated inside the class.
 		( new \LoyalSecurity\Admin\AdminBarScore() )->register_hooks();
@@ -160,6 +163,7 @@ final class Plugin {
 		if ( is_admin() ) {
 			$this->container->make( 'admin_menu' )->register_hooks();
 			$this->container->make( 'notices' )->register_hooks();
+			( new \LoyalSecurity\Admin\ProVersionNotice() )->register_hooks();
 			$this->container->make( 'uninstall_prompt' )->register_hooks();
 		}
 	}

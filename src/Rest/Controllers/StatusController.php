@@ -24,6 +24,9 @@ use WP_REST_Request;
  */
 class StatusController extends AbstractController {
 
+	/** Firewall blocks in the last 24 hours from which the dashboard suggests Optimized Mode (filterable). */
+	private const OPTIMIZED_SUGGEST_BLOCKS = 2000;
+
 	public function register_routes(): void {
 		register_rest_route(
 			$this->namespace(),
@@ -100,7 +103,21 @@ class StatusController extends AbstractController {
 	 * Free: A–F security health score.
 	 */
 	public function health_score( WP_REST_Request $request ) {
-		return $this->ok( ( new HealthScore() )->compute() );
+		$health = ( new HealthScore() )->compute();
+		$this->share_score_with_admin_bar( $health );
+		return $this->ok( $health );
+	}
+
+	/**
+	 * Hand the live score to the admin-bar shield, so the bar shows on the next page load what the app shows now. The guard keeps a
+	 * request that runs while an update is replacing files (this controller new, the bar class still the old one) from failing.
+	 *
+	 * @param array $health Result of HealthScore::compute().
+	 */
+	private function share_score_with_admin_bar( array $health ): void {
+		if ( class_exists( \LoyalSecurity\Admin\AdminBarScore::class ) && method_exists( \LoyalSecurity\Admin\AdminBarScore::class, 'remember' ) ) {
+			\LoyalSecurity\Admin\AdminBarScore::remember( $health['score'] ?? null );
+		}
 	}
 
 	/**
@@ -171,7 +188,7 @@ class StatusController extends AbstractController {
 		}
 
 		$counters = $this->counters();
-		$score    = $this->score();
+		$score    = $this->score( (int) ( $counters['waf_blocks_24h'] ?? 0 ) );
 
 		return $this->ok(
 			array(
@@ -249,8 +266,9 @@ class StatusController extends AbstractController {
 	 *
 	 * @return array{score:int,grade:string,trend:?int,recommendations:array<int,array{text:string,action:string,route:string}>}
 	 */
-	private function score(): array {
-		$health  = ( new HealthScore() )->compute();
+	private function score( int $blocks_24h = 0 ): array {
+		$health = ( new HealthScore() )->compute();
+		$this->share_score_with_admin_bar( $health );
 		$actions = array(
 			'settings'   => __( 'Open settings', 'loyal-security' ),
 			'scanner'    => __( 'Review findings', 'loyal-security' ),
@@ -273,11 +291,65 @@ class StatusController extends AbstractController {
 			);
 		}
 
+		$optimized = $this->optimized_mode_recommendation( $blocks_24h );
+		if ( null !== $optimized ) {
+			$recommendations[] = $optimized;
+		}
+
 		return array(
 			'score'           => $health['score'],
 			'grade'           => $health['grade'],
 			'trend'           => $health['trend'],
 			'recommendations' => $recommendations,
+		);
+	}
+
+	/** The server detection the setup wizard uses (a method of its own so a test can stand in for the host). */
+	protected function server_probe(): \LoyalSecurity\Setup\ServerProbe {
+		return new \LoyalSecurity\Setup\ServerProbe();
+	}
+
+	/**
+	 * A site that is blocking a lot of requests in Standard Mode is told that Optimized Mode would
+	 * stop them before WordPress loads. Only offered where the setup wizard could deploy it: not
+	 * when it is already on, on a subsite of a network (the main site owns it) or on a host where
+	 * the wizard can only show manual steps. `$blocks_24h` is the figure the dashboard tile shows.
+	 *
+	 * @param int $blocks_24h Firewall blocks in the last 24 hours.
+	 * @return array{text:string,action:string,route:string}|null
+	 */
+	protected function optimized_mode_recommendation( int $blocks_24h ): ?array {
+		/**
+		 * Filters how many firewall blocks in 24 hours make the dashboard suggest Optimized Mode.
+		 *
+		 * @since 1.6.2
+		 *
+		 * @param int $threshold Blocks in the last 24 hours (default 2000).
+		 */
+		$threshold = (int) apply_filters( 'loyalsec_optimized_suggest_blocks', self::OPTIMIZED_SUGGEST_BLOCKS );
+		if ( $threshold < 1 || $blocks_24h < $threshold ) {
+			return null;
+		}
+		if ( 'optimized' === \LoyalSecurity\Setup\PrependInstaller::effective_mode() || \LoyalSecurity\Setup\PrependInstaller::is_network_subsite() ) {
+			return null;
+		}
+		$server = $this->server_probe()->detect();
+		if ( ! empty( $server['playground'] ) || ! in_array( (string) ( $server['strategy'] ?? '' ), array( 'htaccess', 'user_ini' ), true ) ) {
+			return null;
+		}
+		return $this->rec(
+			sprintf(
+				/* translators: %s: number of blocked requests in the last 24 hours. */
+				_n(
+					'This site blocked %s request in the last day. Optimized Mode stops them before WordPress loads, using less server time. Open the Setup Wizard.',
+					'This site blocked %s requests in the last day. Optimized Mode stops them before WordPress loads, using less server time. Open the Setup Wizard.',
+					$blocks_24h,
+					'loyal-security'
+				),
+				number_format_i18n( $blocks_24h )
+			),
+			__( 'Open Setup Wizard', 'loyal-security' ),
+			'wizard'
 		);
 	}
 

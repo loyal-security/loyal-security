@@ -8,7 +8,9 @@ import { Card, Spinner, Badge, Button, EmptyState, ScrollPanel } from './ui.js';
 import { ActivityItem } from './ActivityItem.js';
 import { useStore } from '../store.js';
 import { useIsPro } from './ProGate.js';
+import { DomainAliasSuggestion } from './DomainAliasSuggestion.js';
 import { __, sprintf, interpolate } from '../i18n.js';
+import { tileHref, tileAriaLabel } from '../dashboard-tiles.js';
 
 export function Dashboard() {
 	const store = useStore();
@@ -75,6 +77,9 @@ export function Dashboard() {
 			! isPro && h( 'a', { href: upgradeUrl, className: 'ts-plan-banner__cta' }, __( 'About Pro →', 'loyal-security' ) )
 		),
 
+		/* ---- A domain that real visitors arrive under, offered as a domain alias ---- */
+		h( DomainAliasSuggestion, { store } ),
+
 		/* ---- Pro teaser --------------------------------------------------- */
 		! isPro && h(
 			Card,
@@ -132,11 +137,12 @@ export function Dashboard() {
 			h(
 				'div',
 				{ className: 'ts-tiles' },
-				tile( '', counters.waf_blocks_24h ?? 0, __( 'WAF blocks (24h)', 'loyal-security' ) ),
-				tile( '', counters.active_bans ?? 0, __( 'Active bans', 'loyal-security' ) ),
-				tile( '', counters.open_findings ?? 0, __( 'Open findings', 'loyal-security' ) ),
-				tile( '', counters.quarantined ?? 0, __( 'Quarantined', 'loyal-security' ) ),
-				tile( '', counters.failed_logins_24h ?? 0, __( 'Failed logins (24h)', 'loyal-security' ) ),
+				// Each counter is a link to the screen that lists what it counts (dashboard-tiles.js).
+				tile( '', counters.waf_blocks_24h ?? 0, __( 'WAF blocks (24h)', 'loyal-security' ), 'waf_blocks_24h' ),
+				tile( '', counters.active_bans ?? 0, __( 'Active bans', 'loyal-security' ), 'active_bans' ),
+				tile( '', counters.open_findings ?? 0, __( 'Open findings', 'loyal-security' ), 'open_findings' ),
+				tile( '', counters.quarantined ?? 0, __( 'Quarantined', 'loyal-security' ), 'quarantined' ),
+				tile( '', counters.failed_logins_24h ?? 0, __( 'Failed logins (24h)', 'loyal-security' ), 'failed_logins_24h' ),
 				// Only surfaced when at least one installed plugin is in a patch gap, so the row
 				// stays quiet otherwise. Clickable through to Threat Intelligence for detail.
 				( counters.patch_gap ?? 0 ) > 0 && tile( '🛡️', counters.patch_gap, __( 'Patch-gap shielded', 'loyal-security' ), 'threatintel' )
@@ -228,13 +234,14 @@ function tile( icon, value, label, route ) {
 		h( 'div', { className: 'ts-tile__label' }, label ),
 	];
 	if ( route ) {
+		// A real link (hash route): Enter works, it can be opened in a new tab, and the name reads the number with the label.
 		return h(
-			'button',
+			'a',
 			{
-				type: 'button',
 				className: 'ts-tile ts-tile--link',
+				href: tileHref( route ),
 				title: __( 'View details', 'loyal-security' ),
-				onClick: () => { window.location.hash = '#/' + route; },
+				'aria-label': tileAriaLabel( value, label ),
 			},
 			...inner
 		);

@@ -182,11 +182,30 @@ class TrafficController extends AbstractController {
 		}
 
 		$reason = sanitize_text_field( (string) ( $request->get_param( 'reason' ) ?: __( 'Blocked from Live Traffic monitor', 'loyal-security' ) ) );
-		if ( ! ( new BanStore() )->add( $ip, $reason, 'permanent', null, 'manual' ) ) {
+		if ( BanStore::is_proxy_address( $ip ) ) {
 			return $this->fail( 'loyalsec_ban_failed', __( 'This address cannot be blocked: it belongs to a proxy in front of your site.', 'loyal-security' ), 400 );
 		}
+		if ( ! ( new BanStore() )->add( $ip, $reason, 'permanent', null, 'manual' ) ) {
+			return $this->fail( 'loyalsec_ban_failed', __( 'Could not add the ban.', 'loyal-security' ), 500 );
+		}
 
+		// The same audit entry as a ban added on the Firewall screen.
+		$this->log_ban_event( \LoyalSecurity\Modules\Audit\EventCatalog::WAF_BAN_ADDED, array( 'ip' => $ip, 'type' => 'permanent', 'reason' => $reason ) );
 		return $this->ok( array( 'blocked' => $ip ) );
+	}
+
+	/**
+	 * Write a ban event to the security log. Never fails the request: the ban itself is already made or lifted.
+	 *
+	 * @param string               $type    Event type.
+	 * @param array<string, mixed> $context Event context.
+	 */
+	private function log_ban_event( string $type, array $context ): void {
+		try {
+			$this->container->make( 'logger' )->log( $type, $context );
+		} catch ( \Throwable $e ) {
+			unset( $e );
+		}
 	}
 
 	/** Remove an IP ban (database, firewall file, web-server block and hooks, through the ban store). */
@@ -202,6 +221,9 @@ class TrafficController extends AbstractController {
 		// Only the address's own ban can be lifted here. An address inside a banned range stays banned by the
 		// range, so say so instead of reporting it unblocked (KAN-168).
 		$result = ( new BanStore() )->lift_address( $ip );
+		if ( $result['removed'] ) {
+			$this->log_ban_event( \LoyalSecurity\Modules\Audit\EventCatalog::WAF_BAN_REMOVED, array( 'ip' => $ip ) );
+		}
 		if ( '' !== $result['covered_by'] ) {
 			$message = sprintf(
 				/* translators: 1: IP address, 2: banned IP range, such as 203.0.113.0/24. */

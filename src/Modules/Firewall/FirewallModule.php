@@ -302,6 +302,7 @@ class FirewallModule extends AbstractModule {
 		// on a settings save (turning the feature on or off); gc() also rebuilds it to drop expiries.
 		add_action( 'loyalsec_ban_added', array( $this, 'refresh_webserver_bans' ), 20, 0 );
 		add_action( 'loyalsec_ban_removed', array( $this, 'refresh_webserver_bans' ), 20, 0 );
+		add_action( 'loyalsec_bans_bulk_written', array( $this, 'refresh_webserver_bans' ), 20, 0 ); // Once after a bulk write (KAN-164).
 		add_action( 'update_option_' . LOYALSEC_OPTION_SETTINGS, array( $this, 'refresh_webserver_bans' ), 20, 0 );
 
 		// Auto-whitelist admins on login so they can never lock themselves out.
@@ -326,6 +327,9 @@ class FirewallModule extends AbstractModule {
 			add_action( 'init', array( $this, 'inspect_request' ), 1 );
 		}
 
+		// Remember untrusted proxies from visitors' requests, not only the admin's (KAN-227).
+		add_action( 'init', array( $this, 'observe_proxy_peer' ), 2 );
+
 		// A block on a REST call with Basic credentials waits until WordPress has checked them
 		// (both modes: the prepend hands such blocks over the same way).
 		add_filter( 'rest_authentication_errors', array( $this, 'resolve_deferred_block' ), 200 );
@@ -344,6 +348,18 @@ class FirewallModule extends AbstractModule {
 		// touches these rules either, so this is their only enforcement path there too — not
 		// just Optimized Mode's. Cheap when no such rules exist (one early-out array_filter).
 		add_action( 'init', array( $this, 'enforce_auth_gate' ), 1 );
+	}
+
+	/**
+	 * Record this request's peer when it is a proxy that is not trusted ({@see ProxyPeerWatch}).
+	 * Fail-open: a problem here must never affect the request.
+	 */
+	public function observe_proxy_peer(): void {
+		try {
+			ProxyPeerWatch::observe_request( $this->ip, $this->settings() );
+		} catch ( \Throwable $e ) {
+			\LoyalSecurity\Support\Debug::log( 'Proxy peer watch failed: ' . $e->getMessage() );
+		}
 	}
 
 	/**
@@ -1658,15 +1674,18 @@ class FirewallModule extends AbstractModule {
 				'created_at'  => isset( $ev['ts'] ) ? (string) $ev['ts'] : gmdate( 'Y-m-d H:i:s' ),
 			);
 			$ok = $wpdb->insert( $table, $data ); // phpcs:ignore WordPress.DB
-			if ( ! $ok ) {
-				continue;
+			$id = $ok ? (int) $wpdb->insert_id : 0;
+			if ( 0 === $id ) {
+				\LoyalSecurity\Support\Debug::log( 'audit row not written for "' . $type . '" (prepend): ' . $wpdb->last_error );
 			}
 
 			// The same hook every other event fires through Logger::log(), so alerts, the
 			// dashboard and add-ons see blocks made before WordPress loaded too (see
-			// PREPEND_EVENTS_FIRE_HOOK).
+			// PREPEND_EVENTS_FIRE_HOOK). Like Logger::log() it also fires when the audit row could not be
+			// written (`$id` 0): the event was already taken out of the prepend log, and an alert or a ban
+			// that hangs off it must not be lost because the audit table is unwell.
 			/** This action is documented in src/Modules/Audit/Logger.php */
-			do_action( 'loyalsec_event_logged', $type, $data, (int) $wpdb->insert_id );
+			do_action( 'loyalsec_event_logged', $type, $data, $id );
 
 			// A DDoS burst ban the prepend added lives only in bans.json until now; record it in
 			// the authoritative BanStore (DB) so the next DB -> file re-sync preserves it instead
@@ -1706,6 +1725,9 @@ class FirewallModule extends AbstractModule {
 	 * A no-op write when nothing changed; removes the block when the feature is off.
 	 */
 	public function refresh_webserver_bans(): void {
+		if ( BanStore::in_bulk() ) {
+			return; // A bulk write announcing its bans: rebuilt once, on loyalsec_bans_bulk_written.
+		}
 		( new WebServerBan( $this->settings() ) )->refresh();
 	}
 
@@ -1731,16 +1753,18 @@ class FirewallModule extends AbstractModule {
 	/**
 	 * Build the configuration array consumed by the standalone prepend.
 	 *
+	 * @param string $kernel_dir The firewall copy's release folder the config points at (see
+	 *                           WafKernelBundler::sync()); '' for the one the deployed config uses now.
 	 * @return array<string, mixed>
 	 */
-	public function export_waf_config(): array {
+	public function export_waf_config( string $kernel_dir = '' ): array {
 		$s               = $this->settings();
 		$trust_effective = ( new IpResolver( $s ) )->trust();
 
 		// Paths MUST be derived from this server's runtime constants at write time and
 		// normalized to forward slashes (never carried over from another machine — a stale
 		// Windows path baked into the deployed config silently fails the prepend open).
-		$kernel_dir           = trailingslashit( ( new \LoyalSecurity\Setup\WafKernelBundler() )->deploy_dir() );
+		$kernel_dir           = trailingslashit( '' !== $kernel_dir ? $kernel_dir : ( new \LoyalSecurity\Setup\WafKernelBundler() )->live_kernel_dir() );
 		$src_dir              = wp_normalize_path( $kernel_dir . 'src' );
 		$signatures_file      = wp_normalize_path( $kernel_dir . 'data/waf-signatures.php' );
 		$virtual_patches_file = wp_normalize_path( $kernel_dir . 'data/virtual-patches.php' );
@@ -2064,24 +2088,31 @@ class FirewallModule extends AbstractModule {
 	 * snapshot) would otherwise fail SILENTLY here — the operator sees success in the dashboard
 	 * while Optimized Mode keeps enforcing the old config. When that happens under Optimized
 	 * Mode we raise a persistent flag (surfaced by Admin\Notices) instead of failing quietly.
+	 *
+	 * Takes no arguments on purpose: it is hooked on actions that pass their own.
 	 */
 	public function write_waf_config(): bool {
-		$config = $this->export_waf_config();
-		$php    = "<?php\n// Auto-generated by Loyal Security. Do not edit.\nreturn "
-			. var_export( $config, true ) . ";\n"; // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_var_export -- deliberate PHP-literal serialization of the WAF config array for the generated prepend/waf-config.php file, not debug output.
+		return $this->write_waf_config_for( '' );
+	}
+
+	/**
+	 * {@see write_waf_config()} for a given release folder of the firewall copy. WafKernelBundler::sync()
+	 * calls it with the folder it has just built: writing this file is the moment the copy switches to it,
+	 * with the current settings (KAN-143).
+	 *
+	 * @param string $kernel_dir Release folder, or '' for the one the deployed config uses now.
+	 */
+	public function write_waf_config_for( string $kernel_dir ): bool {
+		$config = $this->export_waf_config( $kernel_dir );
+		$php    = \LoyalSecurity\Setup\WafKernelBundler::config_source( $config );
 
 		$path     = $this->waf_config_path();
 		$writable = is_writable( dirname( $path ) ) || ( is_file( $path ) && is_writable( $path ) ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_is_writable -- read-only pre-flight check, not a write.
 
-		if ( $writable && false !== file_put_contents( $path, $php, LOCK_EX ) ) { // phpcs:ignore WordPress.WP.AlternativeFunctions
-			// Without this, a server running opcache.validate_timestamps=0 (common in
-			// production for performance) keeps serving the OLD compiled bytecode of this file
-			// forever — a freshly-approved virtual patch would silently never take effect in
-			// the prepend (which `include`s this file on every request) despite the file on
-			// disk being correct.
-			if ( function_exists( 'opcache_invalidate' ) ) {
-				opcache_invalidate( $path, true );
-			}
+		// Replaced by rename, so a request never includes a half-written file (a parse error there lets the
+		// request through). The helper also drops the compiled copy: a server running
+		// opcache.validate_timestamps=0 otherwise keeps serving the OLD bytecode of this file forever.
+		if ( $writable && \LoyalSecurity\Setup\WafKernelBundler::write_config_file( $path, $php ) ) {
 			// A previously-flagged stale state is now resolved.
 			if ( false !== get_option( self::CONFIG_STALE_OPTION, false ) ) {
 				delete_option( self::CONFIG_STALE_OPTION );
@@ -2144,11 +2175,26 @@ class FirewallModule extends AbstractModule {
 		if ( get_option( self::WAF_KERNEL_VERSION_OPTION, '' ) === $stamp ) {
 			$track = get_option( self::DRIFT_OPTION, false ); // Autoloaded, so reading it costs nothing.
 			$track = ( is_array( $track ) && $stamp === ( $track['stamp'] ?? '' ) ) ? $track : array( 'stamp' => $stamp, 'attempts' => 0, 'at' => 0, 'gave_up' => false );
-			if ( ! \LoyalSecurity\Setup\KernelFingerprint::loaded_copy_differs() ) {
+			$differs     = \LoyalSecurity\Setup\KernelFingerprint::loaded_copy_differs();
+			$checked_now = false;
+			if ( ! $differs && time() - (int) ( $track['checked'] ?? 0 ) >= 600 ) {
+				// The bootstrapper that ran is current, but its classes come from the folder the config names. Code of the
+				// previous version still in memory (an automatic or bulk update finishing in one process) can write a
+				// config pointing back at its own folder after this version switched, and the stamp above still says
+				// synced. At most every 10 minutes, check that the config names a release folder of this build.
+				$track['checked'] = time();
+				$track['pinned']  = ! ( new \LoyalSecurity\Setup\WafKernelBundler() )->config_on_current_release();
+				$checked_now      = true;
+				update_option( self::DRIFT_OPTION, $track, true );
+			}
+			if ( ! $differs && empty( $track['pinned'] ) ) {
 				// The copy that ran matches (or was not judged): forget earlier drift, so a later one on the same
-				// stamp is refreshed again instead of being treated as already given up on.
-				if ( defined( 'LOYALSEC_WAF_KERNEL_ISOLATED' ) && ( ! empty( $track['gave_up'] ) || (int) $track['attempts'] > 0 ) ) {
-					update_option( self::DRIFT_OPTION, array( 'stamp' => $stamp, 'attempts' => 0, 'at' => 0, 'gave_up' => false ), true );
+				// stamp is refreshed again instead of being treated as already given up on. After a repair the
+				// config check asked for, only once a later check found the config current: otherwise a config
+				// that keeps being pointed back would be repaired every 10 minutes forever, never reaching the cap.
+				$resettable = empty( $track['pin_fix'] ) || $checked_now;
+				if ( $resettable && defined( 'LOYALSEC_WAF_KERNEL_ISOLATED' ) && ( ! empty( $track['gave_up'] ) || (int) $track['attempts'] > 0 ) ) {
+					update_option( self::DRIFT_OPTION, array( 'stamp' => $stamp, 'attempts' => 0, 'at' => 0, 'gave_up' => false, 'checked' => (int) ( $track['checked'] ?? 0 ), 'pinned' => false ), true );
 				}
 				return;
 			}
@@ -2158,7 +2204,9 @@ class FirewallModule extends AbstractModule {
 			// stop after a few tries and tell the admin once. An attempt only counts once it really ran
 			// (below, after the lock is taken and the copy was written), not when a self-test request, a
 			// retry delay or another request holding the lock stops it first.
-			if ( ! empty( $track['gave_up'] ) || time() - (int) $track['at'] < 600 ) {
+			// A config found pointing away from this build is repaired at once (the check that found it runs at most
+			// every 10 minutes, and the repair restarts that clock); a differing copy waits 10 minutes between tries.
+			if ( ! empty( $track['gave_up'] ) || ( $differs && time() - (int) $track['at'] < 600 ) ) {
 				return;
 			}
 			if ( (int) $track['attempts'] >= self::DRIFT_MAX_ATTEMPTS ) {
@@ -2166,6 +2214,9 @@ class FirewallModule extends AbstractModule {
 				update_option( self::DRIFT_OPTION, $track, true );
 				\LoyalSecurity\Support\Debug::log( 'firewall copy still differs from the recorded stamp after ' . self::DRIFT_MAX_ATTEMPTS . ' refreshes; giving up' );
 				return;
+			}
+			if ( ! $differs ) {
+				$track['pin_fix'] = true; // This refresh is the config check's: see the reset above.
 			}
 			$drift = true;
 		}
@@ -2193,8 +2244,16 @@ class FirewallModule extends AbstractModule {
 				return;
 			}
 
+			// The config is written as part of the switch, with this version's settings, BEFORE the new
+			// bootstrapper (KAN-143); when it cannot be written the previous copy stays live and this retries.
 			$bundler = new \LoyalSecurity\Setup\WafKernelBundler();
-			if ( ! $bundler->sync() ) {
+			if ( ! $bundler->sync( array( $this, 'write_waf_config_for' ) ) ) {
+				if ( $drift && ! empty( $track['pin_fix'] ) ) {
+					// Not repaired: the config check runs again in 10 minutes instead of every request trying now.
+					$track['pinned']  = false;
+					$track['checked'] = time();
+					update_option( self::DRIFT_OPTION, $track, true );
+				}
 				$attempts = (int) ( $retry['attempts'] ?? 0 ) + 1;
 				update_option(
 					self::RESYNC_RETRY_OPTION,
@@ -2215,12 +2274,16 @@ class FirewallModule extends AbstractModule {
 			if ( $drift ) {
 				$track['attempts'] = (int) $track['attempts'] + 1;
 				$track['at']       = time();
+				if ( ! empty( $track['pin_fix'] ) ) {
+					// The config was just written onto this build; the next check, 10 minutes on, confirms it held.
+					$track['pinned']  = false;
+					$track['checked'] = time();
+				}
 				update_option( self::DRIFT_OPTION, $track, true );
 			} else {
 				update_option( self::DRIFT_OPTION, array( 'stamp' => $stamp, 'attempts' => 0, 'at' => 0, 'gave_up' => false ), true );
 			}
 			delete_option( self::RESYNC_RETRY_OPTION );
-			$this->write_waf_config();
 
 			// Redeploy the auto_prepend_file directive unconditionally — idempotent (PrependInstaller
 			// strips and re-adds its own marked block) and the only way to guarantee an install whose

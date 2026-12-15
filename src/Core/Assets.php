@@ -20,6 +20,9 @@ class Assets {
 	/** Module id of the dashboard entry point (assets/js/app.js). */
 	private const ENTRY_MODULE = 'loyal-security-dashboard';
 
+	/** Days after which the Attack Surface Scan result is called out as old (filterable). */
+	private const EXPOSURE_STALE_DAYS = 7;
+
 	/** Classic (non-module) scripts in assets/js that are enqueued on their own screens. */
 	private const CLASSIC_SCRIPTS = array( 'app.js', '2fa-enroll-prompt.js', 'passkey-login.js', 'uninstall-prompt.js' );
 
@@ -80,6 +83,16 @@ class Assets {
 			'telemetry'   => $this->telemetry_state(),
 			'tier'        => $tier,
 			'brand_name'  => \LoyalSecurity\Support\Brand::name(),
+			// A domain that real visitors keep arriving under, offered as a domain alias (null when there is none).
+			'domain_alias_suggestion' => class_exists( \LoyalSecurity\Modules\Hardening\DomainAliasSuggester::class ) ? \LoyalSecurity\Modules\Hardening\DomainAliasSuggester::for_dashboard() : null,
+			/**
+			 * Filters the age, in days, after which the Attack Surface Scan result is shown as old.
+			 *
+			 * @since 1.6.2
+			 *
+			 * @param int $days Days (default 7).
+			 */
+			'exposure_stale_days' => max( 1, (int) apply_filters( 'loyalsec_exposure_stale_days', self::EXPOSURE_STALE_DAYS ) ),
 			// Role slug => WordPress's own translated role name, for the 2FA role lists.
 			'roles'       => array_map( 'translate_user_role', wp_roles()->get_names() ),
 			'upgrade_url'  => admin_url( 'admin.php?page=loyal-security' ) . '#/upgrade',

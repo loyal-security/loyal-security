@@ -96,8 +96,8 @@ class Redactor {
 			return $value;
 		}
 
-		// Emails.
-		$value = preg_replace( '/[A-Z0-9._%+\-]+@[A-Z0-9.\-]+\.[A-Z]{2,}/i', self::MASK, $value );
+		// Emails: written out, or with the @ percent-encoded (a query string or form body: bob%40x.test), escaped in JSON or an HTML entity. The parts are length-bounded (local part 64, domain 255): attacker-controlled text must not make the match slow.
+		$value = preg_replace( '/[A-Z0-9._%+\-]{1,64}(?:@|%40|%2540|\\\\u0040|&#0{0,8}64;|&commat;)[A-Z0-9.\-]{1,255}\.[A-Z]{2,}/i', self::MASK, $value );
 		// 13–19 digit runs (payment-card-like), allowing spaces/dashes.
 		$value = preg_replace( '/\b(?:\d[ \-]?){13,19}\b/', self::MASK, (string) $value );
 		// secret-ish key=value or key:value pairs in raw bodies / query strings.

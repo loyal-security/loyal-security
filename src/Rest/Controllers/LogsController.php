@@ -365,6 +365,18 @@ class LogsController extends AbstractController {
 		return max( 1, $days );
 	}
 
+	/**
+	 * The `since_hours` window, or 0 for none. The guard keeps a request that runs while an update is replacing files (this
+	 * controller new, the repository class still the old one in memory) from calling a method that is not there yet.
+	 *
+	 * @param mixed $raw The request value.
+	 */
+	private function since_hours( $raw ): int {
+		return method_exists( LogRepository::class, 'normalize_since_hours' )
+			? LogRepository::normalize_since_hours( $raw, $this->audit_retention_days() )
+			: 0;
+	}
+
 	private function filters( WP_REST_Request $request ): array {
 		return array(
 			'search'       => (string) $request->get_param( 'search' ),
@@ -372,6 +384,8 @@ class LogsController extends AbstractController {
 			'ip'           => (string) $request->get_param( 'ip' ),
 			'country'      => strtoupper( (string) $request->get_param( 'country' ) ),
 			'min_severity' => (int) $request->get_param( 'min_severity' ),
+			// Optional "last N hours" window (a deep link from the Dashboard tiles); an invalid value is ignored.
+			'since_hours'  => $this->since_hours( $request->get_param( 'since_hours' ) ),
 			'page'         => (int) ( $request->get_param( 'page' ) ?: 1 ),
 			'per_page'     => (int) ( $request->get_param( 'per_page' ) ?: 50 ),
 		);

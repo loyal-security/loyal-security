@@ -212,17 +212,10 @@ class Cron {
 	}
 
 	/**
-	 * Remove expired temporary bans.
+	 * Remove expired temporary bans, and rewrite the firewall's ban file when any were removed (a temporary
+	 * range ban leaves Optimized Mode's file only then).
 	 */
 	public function gc_bans(): void {
-		global $wpdb;
-		$table = $wpdb->prefix . 'loyalsec_bans';
-		$wpdb->query( // phpcs:ignore PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- table name built from $wpdb->prefix, not user input.
-			$wpdb->prepare(
-				"DELETE FROM %i WHERE type = %s AND expires_at IS NOT NULL AND expires_at < %s", $table,
-				'temporary',
-				gmdate( 'Y-m-d H:i:s' )
-			)
-		);
+		( new \LoyalSecurity\Modules\Firewall\BanStore() )->purge_expired();
 	}
 }

@@ -33,17 +33,22 @@ class CspViolationStore {
 	/**
 	 * Record (or bump the hit count of) a violation.
 	 *
-	 * @param int $hits Reports this write stands for: 1, or 1 plus the repeats the endpoint
-	 *                  throttle suppressed since the last write ({@see CspReportThrottle}).
+	 * @param int      $hits Reports this write stands for: 1, or 1 plus the repeats the endpoint
+	 *                       throttle suppressed since the last write ({@see CspReportThrottle}).
+	 * @param int|null $at   When the report arrived (unix time), for a report the Optimized Mode firewall kept and the
+	 *                       plugin writes down later; null = now. A time in the future or more than a day old is
+	 *                       not believed (now is used).
 	 */
-	public function record( string $directive, string $blocked_uri, string $doc_uri, string $referrer, int $hits = 1 ): void {
+	public function record( string $directive, string $blocked_uri, string $doc_uri, string $referrer, int $hits = 1, ?int $at = null ): void {
 		global $wpdb;
 
 		$directive   = substr( $directive, 0, 60 );
 		$blocked_uri = substr( $blocked_uri, 0, self::MAX_LEN );
 		$doc_uri     = substr( $doc_uri, 0, self::MAX_LEN );
 		$referrer    = substr( $referrer, 0, self::MAX_LEN );
-		$now         = current_time( 'mysql', true );
+		$now         = ( null !== $at && $at <= time() && $at > time() - DAY_IN_SECONDS )
+			? gmdate( 'Y-m-d H:i:s', $at )
+			: current_time( 'mysql', true );
 		$table       = $this->table();
 		// One write stands for a handful of reports, but the column is an unsigned 32-bit integer and a count scaled up
 		// by the sampling rate could pass it: strict SQL mode would then stop the row updating at all (KAN-126).
@@ -53,7 +58,7 @@ class CspViolationStore {
 			$wpdb->prepare(
 				"INSERT INTO %i (directive, blocked_uri, doc_uri, referrer, hits, first_seen, last_seen)"
 				. ' VALUES (%s, %s, %s, %s, %s, %s, %s)'
-				. ' ON DUPLICATE KEY UPDATE hits = LEAST( CAST( hits AS UNSIGNED ) + VALUES(hits), CAST( %s AS UNSIGNED ) ), doc_uri = VALUES(doc_uri), referrer = VALUES(referrer), last_seen = VALUES(last_seen)', $table,
+				. ' ON DUPLICATE KEY UPDATE hits = LEAST( CAST( hits AS UNSIGNED ) + VALUES(hits), CAST( %s AS UNSIGNED ) ), doc_uri = VALUES(doc_uri), referrer = VALUES(referrer), last_seen = GREATEST( last_seen, VALUES(last_seen) ), first_seen = LEAST( first_seen, VALUES(first_seen) )', $table,
 				$directive,
 				$blocked_uri,
 				$doc_uri,

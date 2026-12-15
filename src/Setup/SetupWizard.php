@@ -70,8 +70,11 @@ class SetupWizard {
 			return array( 'ok' => false, 'code' => 'network_managed', 'message' => PrependInstaller::message_for( 'network_managed' ) );
 		}
 		// The bundle is now this version's: record it before the deploy, as the resync on `init`
-		// does, so neither the deploy's own self-test nor the next visitor redeploys it.
-		if ( ( new WafKernelBundler() )->sync() ) {
+		// does, so neither the deploy's own self-test nor the next visitor redeploys it. The config is
+		// written as the switch to the new files, before the bootstrapper (see WafKernelBundler::sync()).
+		$firewall = Plugin::instance()->module( 'firewall' );
+		$writer   = $firewall instanceof FirewallModule ? array( $firewall, 'write_waf_config_for' ) : null;
+		if ( ( new WafKernelBundler() )->sync( $writer ) ) {
 			update_option( FirewallModule::WAF_KERNEL_VERSION_OPTION, KernelFingerprint::stamp(), false );
 		}
 		$this->write_config();
