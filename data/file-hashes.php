@@ -11,7 +11,7 @@ defined( 'ABSPATH' ) || exit;
 
 return array(
 	'slug'    => 'loyal-security',
-	'version' => '1.6.2',
+	'version' => '1.6.3',
 	'files'   => array(
 		'assets/css/admin.css' => '8280f63f2ba68b71ec48a9c3383227463182c54ea12f063fcfb78d450333e97f',
 		'assets/css/passkey-login.css' => '9334d3dd6f81e64cb675943f3eaec4b88bef78a97e036612fd004806d7ac97fe',
@@ -90,7 +90,7 @@ return array(
 		'data/malware-signatures.php' => '8561cf2ca4fc8635d36b916ce66c350895dfeee1ed4dfa9bf6e81943f32d6df3',
 		'data/virtual-patches.php' => 'd525c37007533c5d49deb554261a9d557f50bd012bef9f039e71f666d31cd70e',
 		'data/waf-signatures.php' => 'e48bb4d2e9f3cdff9d2d78e4dbed36f0fed42e814d52af6fff59ca2e548e088f',
-		'loyal-security.php' => 'a4404a6db99c53babc7e3454e2a79b61a0aa0f81429c8cebd2ed3ec74b788a3c',
+		'loyal-security.php' => 'a48404ce3b28e506161da55777eb71cd89328c81741447a313b650668363fcd0',
 		'src/Admin/AdminBarScore.php' => 'd64e2f0673fa1ccbdeb7fd35c5334ac2b5b67471313f3e4c3495e5129e8feea1',
 		'src/Admin/AdminMenu.php' => 'dffa83627df4d2edd9d143e9cf764760eb5f8beb0dc22e9d7c5a50de44646647',
 		'src/Admin/DashboardPage.php' => '41db298112a8c2f7697da49ddead80a83a199549e1ff853328ce6b7d25f67587',
@@ -126,7 +126,7 @@ return array(
 		'src/Modules/Audit/Subscribers.php' => '23602d0401bd854f45ad1ba0b62d0fcc369fcc3ccaebc7bbdda2a97a8c1a6680',
 		'src/Modules/Auth/AuthModule.php' => '650fc48a0aa6c618e170ce8ab462041d2567fc9d3be08486f3d2d6c8b90a4882',
 		'src/Modules/Auth/BreachCheck.php' => 'e3eadcbc0c6a6d71556e517fa678aa2a5e81aab556dbab375a350f0fe465ebbe',
-		'src/Modules/Auth/Captcha.php' => '78d07e4d9ea5b8b37fd69b126b33119aff53a84e23b0ac5672e953cbc1c92239',
+		'src/Modules/Auth/Captcha.php' => 'f72dcdec360c2acede57b744976191881078ffb04777ed520e9483109c4c6305',
 		'src/Modules/Auth/LoginGuard.php' => '77e5cea3acd2f39335c9e0bcb5eb910bdfddf1ef9f91cb949c194bb52f1a0e92',
 		'src/Modules/Auth/LoginUrlGuard.php' => 'c1e9f2ee57545047f84cc367df413f57ade3d2b2212cac90a365ee1c6a32680e',
 		'src/Modules/Auth/LoginUrlInstaller.php' => '7d5e4604c33cdb559db7ce1a715fd8c24f57d71a96c52f68409e9d223d481fc6',

@@ -4,7 +4,7 @@ Tags: security, firewall, malware scanner, waf, two factor authentication
 Requires at least: 6.6
 Tested up to: 7.2
 Requires PHP: 8.0
-Stable tag: 1.6.2
+Stable tag: 1.6.3
 License: GPL-2.0-or-later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -195,6 +195,9 @@ Please report it privately through our [support page](https://loyalsecuritywp.co
 
 == Changelog ==
 
+= 1.6.3 =
+* Fix: With a CAPTCHA switched on, password reset and new account emails are sent again from WooCommerce, from the Users screens in wp-admin and after registration.
+
 = 1.6.2 =
 * Improvement: Visitors who type your address with or without "www" are sent to your main address without a "forged Host header" warning in the activity log.
 * New: Domain aliases. List your other domains under Settings > Hardening and visits on them are sent to your main domain without a warning. If these visits keep reaching WordPress, the dashboard explains how to set the redirect on your server instead.
@@ -326,6 +329,9 @@ Please report it privately through our [support page](https://loyalsecuritywp.co
 * Initial releases introducing the dual-mode Web Application Firewall, heuristic malware detection, file integrity monitoring, two-factor authentication, database scanning, and live traffic monitoring.
 
 == Upgrade Notice ==
+
+= 1.6.3 =
+Recommended if you use a CAPTCHA: password reset and new account emails from WooCommerce and wp-admin are sent again. Coming from 1.6.1 or older with Loyal Security Pro? Update Pro to 1.11.5 too.
 
 = 1.6.2 =
 Update Loyal Security Pro to 1.11.5 with or before this release. Until then Erase Personal Data leaves log entries as they are; after updating Pro, make a new erasure request. Review the bot-verification domains under Firewall.

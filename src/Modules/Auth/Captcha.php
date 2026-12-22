@@ -26,6 +26,20 @@ class Captcha {
 
 	private Settings $settings;
 
+	/**
+	 * Whether this request's lost-password token was already verified, see verify_on_lostpassword().
+	 *
+	 * @var bool
+	 */
+	private bool $lostpassword_checked = false;
+
+	/**
+	 * The answer of that one verification: null when the token was valid.
+	 *
+	 * @var \WP_Error|null
+	 */
+	private ?\WP_Error $lostpassword_error = null;
+
 	public function __construct( Settings $settings ) {
 		$this->settings = $settings;
 	}
@@ -133,16 +147,60 @@ class Captcha {
 	}
 
 	/**
+	 * Answers core's `allow_password_reset` filter, but only for wp-login.php's own lost-password
+	 * form, the one form render_field() adds the field to.
+	 *
+	 * The filter is not specific to that form: core applies it inside get_password_reset_key(),
+	 * which also runs for wp-admin "Send password reset" (AJAX), the users.php bulk reset, the
+	 * new-user email (wp-admin Add New User and wp-login.php registration), and WooCommerce's
+	 * My Account lost-password form, new-account email and set-password link. None of those
+	 * carry a captcha field, so answering them refused the reset or silently dropped the email.
+	 *
+	 * The token is verified at most once per request (tokens are single-use at the provider) and
+	 * the answer is reused if the filter runs again.
+	 *
 	 * @param bool|\WP_Error $allow Whether the reset may proceed.
 	 * @param int            $user_id Unused.
 	 * @return bool|\WP_Error
 	 */
 	public function verify_on_lostpassword( $allow, $user_id ) {
 		unset( $user_id );
-		if ( 'POST' !== sanitize_text_field( wp_unslash( $_SERVER['REQUEST_METHOD'] ?? '' ) ) ) { // phpcs:ignore WordPress.Security.NonceVerification
+		if ( ! $allow || is_wp_error( $allow ) || ! self::is_login_lostpassword_post() ) {
+			// Another filter already refused it, or this is not wp-login.php's own form.
 			return $allow;
 		}
-		return $this->check_token() ?? $allow;
+		if ( ! $this->lostpassword_checked ) {
+			$this->lostpassword_checked = true;
+			$this->lostpassword_error   = $this->check_token();
+		}
+		return $this->lostpassword_error ?? $allow;
+	}
+
+	/**
+	 * True only for a POST to wp-login.php's lost-password form. `login_init` fires only in
+	 * wp-login.php (also when a custom login URL rewrites to it), before it handles the action.
+	 * The action is read exactly as core routes it: `key` or `checkemail` in the query string
+	 * replace it, and only `lostpassword` / `retrievepassword` call retrieve_password().
+	 *
+	 * Deliberately NO is_admin() / wp_doing_ajax() / wp_doing_cron() / REST_REQUEST / WP_CLI
+	 * exclusion: none of those can genuinely coincide with `login_init`, and the request can set
+	 * some of them (WooCommerce defines DOING_AJAX for any `?wc-ajax=` query, also on
+	 * wp-login.php), so they must never switch the check off.
+	 */
+	private static function is_login_lostpassword_post(): bool {
+		if ( 'POST' !== sanitize_text_field( wp_unslash( $_SERVER['REQUEST_METHOD'] ?? '' ) ) ) { // phpcs:ignore WordPress.Security.NonceVerification
+			return false;
+		}
+		if ( ! did_action( 'login_init' ) ) {
+			return false;
+		}
+		// phpcs:disable WordPress.Security.NonceVerification.Recommended -- routing only, read the way wp-login.php reads it; nothing is changed here.
+		$action = isset( $_REQUEST['action'] ) && is_string( $_REQUEST['action'] ) ? sanitize_text_field( wp_unslash( $_REQUEST['action'] ) ) : 'login';
+		if ( isset( $_GET['key'] ) || isset( $_GET['checkemail'] ) ) {
+			return false;
+		}
+		// phpcs:enable
+		return in_array( $action, array( 'lostpassword', 'retrievepassword' ), true );
 	}
 
 	/**
