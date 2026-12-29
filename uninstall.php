@@ -196,6 +196,8 @@ function loyalsec_uninstall_site( bool $delete_data ) {
 			$wpdb->esc_like( '_transient_timeout_loyalsec_' ) . '%'
 		)
 	);
+	// 3. What checkout protection and response scaling put on WooCommerce orders (KAN-299).
+	loyalsec_uninstall_order_meta();
 	wp_cache_flush();
 
 	// 4. Remove the management capability from all roles.
@@ -229,4 +231,38 @@ function loyalsec_uninstall_site( bool $delete_data ) {
 			@rmdir( $dir ); // phpcs:ignore WordPress.PHP.NoSilencedErrors, WordPress.WP.AlternativeFunctions.file_system_operations_rmdir -- see the file header note.
 		}
 	}
+}
+
+/**
+ * Delete what checkout protection and response scaling put on WooCommerce orders (`_loyalsec_checkout_addr`,
+ * `_loyalsec_checkout_net`, an earlier `_loyalsec_checkout_ip`): keyed hashes left on orders that were never paid. In
+ * batches, so a big shop's uninstall never runs one huge query; both order stores (posts and HPOS) when present. Returns
+ * the rows deleted.
+ *
+ * @param int $batch Rows per query.
+ */
+function loyalsec_uninstall_order_meta( int $batch = 1000 ): int {
+	global $wpdb;
+	$batch       = max( 1, $batch );
+	$total       = 0;
+	$meta_tables = array( $wpdb->postmeta );
+	$hpos_meta   = $wpdb->prefix . 'wc_orders_meta';
+	if ( $hpos_meta === $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $wpdb->esc_like( $hpos_meta ) ) ) ) { // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- uninstall.
+		$meta_tables[] = $hpos_meta;
+	}
+	foreach ( $meta_tables as $meta_table ) {
+		for ( $round = 0; $round < 10000; $round++ ) {
+			$deleted = $wpdb->query( // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- uninstall.
+				$wpdb->prepare( 'DELETE FROM %i WHERE meta_key LIKE %s LIMIT %d', $meta_table, $wpdb->esc_like( '_loyalsec_checkout_' ) . '%', $batch )
+			);
+			if ( ! $deleted ) {
+				break; // Done (or the table cannot be written: nothing more to try).
+			}
+			$total += (int) $deleted;
+			if ( $deleted < $batch ) {
+				break;
+			}
+		}
+	}
+	return $total;
 }

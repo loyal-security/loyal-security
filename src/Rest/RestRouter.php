@@ -21,6 +21,7 @@ use LoyalSecurity\Rest\Controllers\RepairController;
 use LoyalSecurity\Rest\Controllers\AuthController;
 use LoyalSecurity\Rest\Controllers\WizardController;
 use LoyalSecurity\Rest\Controllers\NotificationsController;
+use LoyalSecurity\Rest\Controllers\NotificationRulesController;
 use LoyalSecurity\Rest\Controllers\BackupController;
 use LoyalSecurity\Rest\Controllers\ThreatIntelController;
 use LoyalSecurity\Rest\Controllers\TrafficController;
@@ -55,6 +56,7 @@ class RestRouter {
 		AuthController::class,
 		WizardController::class,
 		NotificationsController::class,
+		NotificationRulesController::class,
 		BackupController::class,
 		ThreatIntelController::class,
 		TrafficController::class,

@@ -632,7 +632,12 @@ class CspModule extends AbstractModule {
 			. '<a href="' . esc_url( (string) admin_url( 'admin.php?page=loyal-security#/csp' ) ) . '">' . esc_html__( 'Manage CSP settings', 'loyal-security' ) . '</a></p>'
 			. '</body></html>';
 
-		wp_mail( $to, $subject, $body, array( 'Content-Type: text/html; charset=UTF-8' ) );
+		// Marked as the plugin's own, so that the watch on the site's mail leaves it alone.
+		if ( method_exists( '\\LoyalSecurity\\Modules\\Notifications\\EmailLayout', 'send_own' ) ) {
+			\LoyalSecurity\Modules\Notifications\EmailLayout::send_own( $to, $subject, $body, array( 'Content-Type: text/html; charset=UTF-8' ) );
+		} else {
+			wp_mail( $to, $subject, $body, array( 'Content-Type: text/html; charset=UTF-8' ) );
+		}
 	}
 
 	/* ------------------------------------------------------------------ */

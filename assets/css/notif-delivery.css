@@ -1,0 +1,40 @@
+/* Notifications, Delivery tab (components/NotifDelivery.js). Scope rules under .ts-notif-panel--delivery. */
+
+/* Each card ends with its own Save button and the "Not saved" badge. */
+.ts-notif-panel--delivery .ts-notif-savebar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+/* The test button of the main recipient, between the address and what it gets. */
+.ts-notif-panel--delivery .ts-notif-test {
+  margin-bottom: 14px;
+}
+
+/* Long choices (and long translations) must not push a narrow screen sideways. */
+.ts-notif-panel--delivery .ts-select {
+  min-width: 0;
+  max-width: 100%;
+  align-self: flex-start;
+}
+
+/* The recipients were changed elsewhere: what is stored now, before it can be replaced. */
+.ts-notif-panel--delivery .ts-notif-moved {
+  border: 1px solid var(--ts-line);
+  border-left: 4px solid #dba617;
+  border-radius: 8px;
+  padding: 10px 12px;
+  margin: 0 0 12px;
+  overflow-wrap: anywhere;
+}
+.ts-notif-panel--delivery .ts-notif-moved p {
+  margin: 0 0 8px;
+}
+
+/* A field that does nothing with the present choice has to look like it. */
+.ts-notif-panel--delivery .ts-input:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}

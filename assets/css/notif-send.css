@@ -1,0 +1,208 @@
+/* Notifications, What to send tab (components/NotifWhatToSend.js). Scope rules under .ts-notif-panel--send.
+   admin.css nests its rules under #loyalsec-app, so a rule that overrides one of them names the panel's id too. */
+
+.ts-notif-panel--send .ts-notice {
+  margin: 0 0 12px;
+}
+
+.ts-notif-panel--send .ts-ws-legend {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 2px 12px;
+  margin: 0 0 16px;
+  font-size: 13px;
+}
+.ts-notif-panel--send .ts-ws-legend dt {
+  font-weight: 700;
+}
+.ts-notif-panel--send .ts-ws-legend dd {
+  margin: 0;
+  color: var(--ts-muted);
+}
+
+.ts-notif-panel--send .ts-ws-heading {
+  margin: 0 0 8px;
+  font-size: 13px;
+}
+.ts-notif-panel--send .ts-ws-presets {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 10px;
+}
+.ts-notif-panel--send .ts-ws-preset {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  padding: 10px 12px;
+  border: 2px solid var(--ts-line);
+  border-radius: 10px;
+  background: var(--ts-surface);
+  color: var(--ts-ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.ts-notif-panel--send .ts-ws-preset[aria-pressed='true'] {
+  border-color: var(--ts-brand);
+  box-shadow: inset 0 0 0 1px var(--ts-brand);
+}
+.ts-notif-panel--send .ts-ws-preset span {
+  color: var(--ts-muted);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.ts-notif-panel--send .ts-ws-note {
+  margin: 6px 0;
+  color: var(--ts-muted);
+  font-size: 12px;
+}
+.ts-notif-panel--send .ts-ws-note:empty {
+  margin: 0;
+}
+
+.ts-notif-panel--send .ts-ws-search,
+.ts-notif-panel--send .ts-ws-field {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+}
+.ts-notif-panel--send .ts-ws-search label,
+.ts-notif-panel--send .ts-ws-field label {
+  font-weight: 600;
+}
+.ts-notif-panel--send .ts-ws-field .ts-ws-note {
+  margin: 0;
+}
+.ts-notif-panel--send .ts-ws-search .ts-input {
+  width: 100%;
+  max-width: 360px;
+}
+
+.ts-notif-panel--send .ts-ws-tree,
+.ts-notif-panel--send .ts-ws-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.ts-notif-panel--send .ts-ws-item {
+  margin: 0;
+  border-top: 1px solid var(--ts-line);
+}
+/* The level under a line is indented; the line down the side says what it belongs to. */
+.ts-notif-panel--send .ts-ws-list {
+  margin-left: 8px;
+  padding-left: 14px;
+  border-left: 2px solid var(--ts-line);
+}
+.ts-notif-panel--send .ts-ws-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  padding: 8px 0;
+}
+.ts-notif-panel--send .ts-ws-name {
+  display: flex;
+  flex: 1 1 200px;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.ts-notif-panel--send .ts-ws-expand {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 32px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--ts-ink);
+  font: inherit;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+.ts-notif-panel--send .ts-ws-expand::before {
+  content: '';
+  flex: none;
+  width: 6px;
+  height: 6px;
+  margin: 0 2px;
+  border: solid var(--ts-muted);
+  border-width: 2px 2px 0 0;
+  transform: rotate(45deg);
+}
+.ts-notif-panel--send .ts-ws-expand[aria-expanded='true']::before {
+  transform: rotate(135deg);
+}
+.ts-notif-panel--send#ts-notif-panel-send .ts-select {
+  width: 270px;
+  min-width: 0;
+  max-width: 100%;
+}
+.ts-notif-panel--send .ts-ws-row .ts-ws-note,
+.ts-notif-panel--send .ts-ws-row .ts-ws-warning {
+  flex: 1 0 100%;
+  margin: 0;
+}
+
+.ts-notif-panel--send .ts-ws-boxes {
+  margin: 16px 0 0;
+  padding: 0;
+  border: 0;
+}
+.ts-notif-panel--send .ts-ws-boxes legend {
+  padding: 0;
+  font-weight: 600;
+}
+
+/* With unsaved changes it stays in reach while the tree is long. Fixed, not sticky: .ts-app hides its overflow, which
+   stops sticky inside it. Below the confirmation dialog (z-index 300). */
+.ts-notif-panel--send .ts-ws-savebar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 16px;
+  padding: 12px;
+  border: 1px solid var(--ts-line);
+  border-radius: var(--ts-radius);
+  background: var(--ts-surface);
+  box-shadow: var(--ts-shadow);
+}
+.ts-notif-panel--send .ts-ws-savebar.is-floating {
+  position: fixed;
+  bottom: 16px;
+  left: 50%;
+  z-index: 200;
+  width: min(520px, calc(100vw - 24px));
+  transform: translateX(-50%);
+  box-shadow: 0 10px 30px rgba(16, 24, 40, 0.35);
+}
+/* Room under the last card, and no focused field hidden behind the bar. */
+.ts-notif-panel--send:has(.ts-ws-savebar.is-floating) {
+  padding-bottom: 90px;
+}
+.ts-notif-panel--send select,
+.ts-notif-panel--send input,
+.ts-notif-panel--send button {
+  scroll-margin-bottom: 100px;
+}
+
+@media (max-width: 600px) {
+  .ts-notif-panel--send .ts-ws-list {
+    margin-left: 2px;
+    padding-left: 10px;
+  }
+  .ts-notif-panel--send .ts-ws-name {
+    flex-basis: 100%;
+  }
+  .ts-notif-panel--send#ts-notif-panel-send .ts-select {
+    width: 100%;
+  }
+}

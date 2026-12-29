@@ -49,8 +49,9 @@ class FileWalker {
 	/**
 	 * Absolute folders this plugin writes itself and never needs scanning: the generated
 	 * firewall bundle (a copy of the plugin's own rules), the signed threat-feed rules (they
-	 * are detection patterns, so they match themselves), backups, quarantined files, and repair
-	 * snapshots. Every one of these is a byte-for-byte copy of a file scanned at its real, live
+	 * are detection patterns, so they match themselves), backups and quarantined files. Repair
+	 * snapshots are not on this list: they are skipped file by file, only when the plugin can show
+	 * it wrote them ({@see \LoyalSecurity\Modules\Incident\RepairBackup::is_own_copy()}). Every one of these is a byte-for-byte copy of a file scanned at its real, live
 	 * path — never a write surface of its own — and the containing storage dir is already
 	 * deny-all hardened ({@see \LoyalSecurity\Support\Storage::harden()}), so skipping them here
 	 * hides nothing that is reachable or that wasn't already caught at the original path.
@@ -69,9 +70,20 @@ class FileWalker {
 			$data    = untrailingslashit( wp_normalize_path( $data ) );
 			$skips[] = $data . '/backups';
 			$skips[] = $data . '/quarantine';
-			$skips[] = $data . '/repair-backups';
 		}
 		return $skips;
+	}
+
+	/**
+	 * Whether a file is one of the plugin's own repair snapshots. Guarded for a request that still has the previous
+	 * RepairBackup loaded during an update.
+	 *
+	 * @param string $path Absolute path.
+	 */
+	private function is_own_repair_copy( string $path ): bool {
+		return false !== strpos( $path, 'repair-backups' )
+			&& method_exists( \LoyalSecurity\Modules\Incident\RepairBackup::class, 'is_own_copy' )
+			&& \LoyalSecurity\Modules\Incident\RepairBackup::is_own_copy( $path );
 	}
 
 	/**
@@ -130,6 +142,9 @@ class FileWalker {
 					continue;
 				}
 				if ( ! in_array( $ext, self::PHP_EXTENSIONS, true ) && $this->in_cache_folder( $file->getPath() ) ) {
+					continue;
+				}
+				if ( $this->is_own_repair_copy( $file->getPathname() ) ) {
 					continue;
 				}
 				yield $file->getPathname();

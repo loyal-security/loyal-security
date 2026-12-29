@@ -1,0 +1,18 @@
+/* Notifications: the tab bar and the tab panels (components/NotificationsPanel.js). */
+
+/* The cards of a tab sit as far apart as cards do elsewhere (.ts-content). */
+.ts-notif-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  min-width: 0;
+}
+.ts-notif-panel[hidden] {
+  display: none;
+}
+
+.ts-notif-tabs .ts-tab:focus-visible,
+.ts-notif-panel:focus-visible {
+  outline: 2px solid var(--ts-brand);
+  outline-offset: 2px;
+}

@@ -130,6 +130,7 @@ class StatusController extends AbstractController {
 				'dismissed' => $checklist->is_dismissed(),
 				'percent'   => $checklist->completion_percent(),
 				'steps'     => $checklist->get_steps(),
+				'setup'     => $checklist->setup(),
 			)
 		);
 	}

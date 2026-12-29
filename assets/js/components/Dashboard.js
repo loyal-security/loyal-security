@@ -80,42 +80,6 @@ export function Dashboard() {
 		/* ---- A domain that real visitors arrive under, offered as a domain alias ---- */
 		h( DomainAliasSuggestion, { store } ),
 
-		/* ---- Pro teaser --------------------------------------------------- */
-		! isPro && h(
-			Card,
-			{
-				title: __( 'What Pro adds', 'loyal-security' ),
-				actions: h( Button, { variant: 'primary', onClick: () => { window.location.hash = '#/upgrade'; } }, __( 'See Pro', 'loyal-security' ) ),
-			},
-			h( 'ul', { className: 'ts-reclist' },
-				h( 'li', { className: 'ts-reclist__item' }, interpolate( __( '<strong>Under Attack Mode</strong> - one-click emergency lockdown when you are actively being targeted', 'loyal-security' ), { strong: h( 'strong' ) } ) ),
-				h( 'li', { className: 'ts-reclist__item' }, interpolate( __( '<strong>Sentinel AI</strong> - correlates attack signals into one verdict instead of a hundred raw log lines', 'loyal-security' ), { strong: h( 'strong' ) } ) ),
-				h( 'li', { className: 'ts-reclist__item' }, interpolate( __( '<strong>Daily scans & auto-quarantine</strong> - infected files isolated the moment they are found, not on your next login', 'loyal-security' ), { strong: h( 'strong' ) } ) ),
-				h( 'li', { className: 'ts-reclist__item' }, interpolate( __( '<strong>Agency tooling</strong> - white-label branding, staff roles, and a hub dashboard for managing client sites', 'loyal-security' ), { strong: h( 'strong' ) } ) )
-			)
-		),
-
-		/* ---- Setup Wizard quick-switch -------------------------------------
-		 * Re-running the wizard used to mean either hunting for a hidden sidebar link (hidden
-		 * entirely on Pro) or reinstalling the plugin. These jump straight to the Level step for
-		 * a given site type — one click fewer than the full wizard for anyone just switching
-		 * presets, not doing first-run setup. */
-		h(
-			Card,
-			{
-				title: __( '🚀 Setup Wizard', 'loyal-security' ),
-				actions: h( Button, { variant: 'ghost', onClick: () => { window.location.hash = '#/onboarding'; } }, __( 'Open full wizard →', 'loyal-security' ) ),
-			},
-			h( 'p', { className: 'ts-muted', style: { marginTop: 0 } },
-				__( 'Switch presets any time — this only changes what gets pre-checked next, nothing is applied until you confirm.', 'loyal-security' )
-			),
-			h( 'div', { className: 'ts-actions-row' },
-				h( Button, { variant: 'default', onClick: () => { window.location.hash = '#/onboarding?type=blog'; } }, __( 'Blog / content site', 'loyal-security' ) ),
-				h( Button, { variant: 'default', onClick: () => { window.location.hash = '#/onboarding?type=store'; } }, __( 'Store / eCommerce', 'loyal-security' ) ),
-				h( Button, { variant: 'default', onClick: () => { window.location.hash = '#/onboarding?type=agency'; } }, __( 'Agency-managed site', 'loyal-security' ) )
-			)
-		),
-
 		h(
 			'div',
 			{ className: 'ts-grid ts-grid--top' },
@@ -148,6 +112,22 @@ export function Dashboard() {
 				( counters.patch_gap ?? 0 ) > 0 && tile( '🛡️', counters.patch_gap, __( 'Patch-gap shielded', 'loyal-security' ), 'threatintel' )
 			)
 		),
+
+		/* ---- Pro teaser --------------------------------------------------- */
+		! isPro && h(
+			Card,
+			{
+				title: __( 'What Pro adds', 'loyal-security' ),
+				actions: h( Button, { variant: 'primary', onClick: () => { window.location.hash = '#/upgrade'; } }, __( 'See Pro', 'loyal-security' ) ),
+			},
+			h( 'ul', { className: 'ts-reclist' },
+				h( 'li', { className: 'ts-reclist__item' }, interpolate( __( '<strong>Under Attack Mode</strong> - one-click emergency lockdown when you are actively being targeted', 'loyal-security' ), { strong: h( 'strong' ) } ) ),
+				h( 'li', { className: 'ts-reclist__item' }, interpolate( __( '<strong>Sentinel AI</strong> - correlates attack signals into one verdict instead of a hundred raw log lines', 'loyal-security' ), { strong: h( 'strong' ) } ) ),
+				h( 'li', { className: 'ts-reclist__item' }, interpolate( __( '<strong>Daily scans & auto-quarantine</strong> - infected files isolated the moment they are found, not on your next login', 'loyal-security' ), { strong: h( 'strong' ) } ) ),
+				h( 'li', { className: 'ts-reclist__item' }, interpolate( __( '<strong>Agency tooling</strong> - white-label branding, staff roles, and a hub dashboard for managing client sites', 'loyal-security' ), { strong: h( 'strong' ) } ) )
+			)
+		),
+
 		h(
 			'div',
 			{ className: 'ts-grid ts-grid--cols' },

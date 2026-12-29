@@ -3,7 +3,7 @@
  * Plugin Name:       Loyal Security - Firewall & Malware Scanner
  * Plugin URI:        https://loyalsecuritywp.com
  * Description:       All-in-one WordPress security: dual-mode firewall (WAF), hardening, malware scanner and file integrity monitoring, incident response, two-factor login, backups and audit log.
- * Version:           1.6.3
+ * Version:           1.7.0
  * Requires at least: 6.6
  * Requires PHP:      8.0
  * Author:            Loyal Security
@@ -21,8 +21,8 @@ defined( 'ABSPATH' ) || exit;
 /* -------------------------------------------------------------------------
  * Constants
  * ---------------------------------------------------------------------- */
-define( 'LOYALSEC_VERSION', '1.6.3' );
-define( 'LOYALSEC_DB_VERSION', '1.4.2' );
+define( 'LOYALSEC_VERSION', '1.7.0' );
+define( 'LOYALSEC_DB_VERSION', '1.4.5' );
 define( 'LOYALSEC_MIN_PHP', '8.0' );
 define( 'LOYALSEC_FILE', __FILE__ );
 define( 'LOYALSEC_BASENAME', plugin_basename( __FILE__ ) );
@@ -115,6 +115,21 @@ try {
  * ---------------------------------------------------------------------- */
 register_activation_hook( __FILE__, array( \LoyalSecurity\Core\Activator::class, 'activate' ) );
 register_deactivation_hook( __FILE__, array( \LoyalSecurity\Core\Deactivator::class, 'deactivate' ) );
+
+/* -------------------------------------------------------------------------
+ * WooCommerce features this plugin works with: it reads and writes order data only through
+ * WooCommerce's own order objects (High-Performance Order Storage), and covers both the classic
+ * checkout and the Cart and Checkout blocks.
+ * ---------------------------------------------------------------------- */
+add_action(
+	'before_woocommerce_init',
+	static function () {
+		if ( class_exists( \Automattic\WooCommerce\Utilities\FeaturesUtil::class ) ) {
+			\Automattic\WooCommerce\Utilities\FeaturesUtil::declare_compatibility( 'custom_order_tables', LOYALSEC_FILE, true );
+			\Automattic\WooCommerce\Utilities\FeaturesUtil::declare_compatibility( 'cart_checkout_blocks', LOYALSEC_FILE, true );
+		}
+	}
+);
 
 /* -------------------------------------------------------------------------
  * Boot the plugin once all plugins are loaded.

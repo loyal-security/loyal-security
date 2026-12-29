@@ -60,6 +60,34 @@ final class FirewallLimits {
 		'impact_medium'            => array( 35, 10, 90, 'points' ),
 		'impact_customer_days'     => array( 30, 1, 180, 'days' ),
 		'impact_seen_hours'        => array( 24, 1, 72, 'hours' ),
+		// Checkout protection (KAN-289, see CheckoutGuard). One address (IPv4, or an IPv6 /64) earns a checkout pause only
+		// with an attack pattern: (a) this many card failures in an hour from at least `checkout_identities` different
+		// billing emails, (b) `checkout_failures` failures in an hour whatever the emails, or (c) `checkout_attempts` UNPAID
+		// attempts in 30 minutes. The lowest values are the owner rule "never a customer who mistypes a card a few times":
+		// no setting can pause one shopper (one email) below 10 failures or 10 unpaid attempts, nor several emails below
+		// 5 failures from 3 of them. The defaults of (a) leave room for a family or an office behind one carrier NAT, and for
+		// one shopper who retypes an email a few times. The budgets double for an address real customers are behind and for
+		// a signed-in customer who has paid before; (a) does not apply at all to such an address (CheckoutGuard).
+		'checkout_identity_failures' => array( 8, 5, 200, 'failures' ),
+		'checkout_identities'        => array( 5, 3, 50, 'emails' ),
+		'checkout_failures'          => array( 10, 10, 200, 'failures' ),
+		'checkout_attempts'          => array( 20, 10, 500, 'attempts' ),
+		// How long a pause lasts (and the window a "would pause" is reported once in).
+		'checkout_pause_minutes'     => array( 15, 5, 120, 'minutes' ),
+		// The shop-wide brake: unpaid attempts in 30 minutes of at least max( floor, multiplier x the usual unpaid attempts
+		// for this hour ) that are also at least `checkout_brake_ratio` percent of all attempts, with declines from at least
+		// CheckoutGuard::BRAKE_MIN_ADDRESSES different addresses (one address alone never brakes the shop). It lasts
+		// `checkout_brake_minutes`.
+		'checkout_brake_floor'       => array( 10, 10, 5000, 'attempts' ),
+		'checkout_brake_multiplier'  => array( 4, 2, 20, 'times' ),
+		'checkout_brake_ratio'       => array( 50, 50, 100, 'percent' ),
+		'checkout_brake_minutes'     => array( 60, 15, 240, 'minutes' ),
+		// Password guessing spread over many addresses (see LoginStuffing): failures of one username in an hour from several
+		// addresses, or failures across the site in 10 minutes, after which sign-ins need verification for a while. The
+		// lowest values keep a person who mistypes a password a few times far below both.
+		'login_stuffing_account_failures' => array( 10, 10, 200, 'failures' ),
+		'login_stuffing_site_failures'    => array( 50, 20, 5000, 'failures' ),
+		'login_stuffing_minutes'          => array( 30, 5, 240, 'minutes' ),
 	);
 
 	/**

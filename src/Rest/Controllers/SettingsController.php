@@ -370,6 +370,23 @@ class SettingsController extends AbstractController {
 		/** @var Settings $settings */
 		$settings = $this->container->make( 'settings' );
 		$params   = $request->get_json_params();
+		$values   = ( isset( $params['settings']['notifications'] ) && is_array( $params['settings']['notifications'] ) ) ? $params['settings']['notifications'] : null;
+		if ( null === $values ) {
+			return $this->apply_batch( $request );
+		}
+		return $this->with_settings_held(
+			$values,
+			$settings,
+			function () use ( $request ) {
+				return $this->apply_batch( $request );
+			}
+		);
+	}
+
+	private function apply_batch( WP_REST_Request $request ) {
+		/** @var Settings $settings */
+		$settings = $this->container->make( 'settings' );
+		$params   = $request->get_json_params();
 		$modules  = ( isset( $params['settings'] ) && is_array( $params['settings'] ) ) ? $params['settings'] : array();
 
 		if ( empty( $modules ) ) {
@@ -379,7 +396,7 @@ class SettingsController extends AbstractController {
 		// The allowed-IP list is checked first for the whole batch: a refused range applies nothing (KAN-159).
 		foreach ( $modules as $module => $values ) {
 			if ( is_string( $module ) && is_array( $values ) ) {
-				$refusal = $this->check_whitelist( $module, $values ) ?? $this->check_domain_aliases( $module, $values );
+				$refusal = $this->check_whitelist( $module, $values ) ?? $this->check_domain_aliases( $module, $values ) ?? $this->check_recipients( $module, $values, $settings );
 				if ( null !== $refusal ) {
 					return $refusal;
 				}
@@ -415,6 +432,7 @@ class SettingsController extends AbstractController {
 				}
 			}
 			if ( ! empty( $cleaned ) ) {
+				$cleaned = $this->unmute_levelled( $module, $cleaned, $settings );
 				$settings->update_module( $module, $cleaned );
 				$applied[ $module ] = array_keys( $cleaned );
 			}
@@ -441,9 +459,72 @@ class SettingsController extends AbstractController {
 			$values = $request->get_params();
 			unset( $values['module'] );
 		}
+		if ( 'notifications' !== $module ) {
+			return $this->apply_settings( $module, $values, $settings );
+		}
+		return $this->with_settings_held(
+			$values,
+			$settings,
+			function () use ( $module, $values, $settings ) {
+				return $this->apply_settings( $module, $values, $settings );
+			}
+		);
+	}
 
+	/** The notification settings that say who gets what: a save of one of them can name the revision it was made from. */
+	private const RECIPIENT_KEYS = array( 'email_to', 'main_levels', 'main_categories', 'recipients', 'main_language' );
+
+	/**
+	 * One save of the notification settings at a time, made from what is stored now: two at once would otherwise both
+	 * start from the same copy and the second would drop what the first added. A save of the recipients that names a
+	 * revision (`recipients_rev`) which is no longer the stored one is refused; its answer carries the new one.
+	 *
+	 * @param array<string,mixed> $values   Submitted notification values.
+	 * @param Settings            $settings Settings.
+	 * @param callable            $save     Does the save and returns its response.
+	 * @return mixed The response, or a 409.
+	 */
+	private function with_settings_held( array $values, $settings, callable $save ) {
+		global $wpdb;
+		$lock  = 'loyalsec_ntf_' . md5( DB_NAME . $wpdb->options );
+		$quiet = $wpdb->suppress_errors( true );
+		// A database that has no named locks answers with nothing: the save then goes on as before.
+		$held = (string) $wpdb->get_var( $wpdb->prepare( 'SELECT GET_LOCK( %s, %d )', $lock, 5 ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- a lock, not data.
+		$wpdb->suppress_errors( $quiet );
+		if ( '0' === $held ) {
+			return $this->fail( 'loyalsec_settings_busy', __( 'The notification settings are being saved by someone else. Nothing was saved: try again in a moment.', 'loyal-security' ), 409 );
+		}
+		try {
+			if ( method_exists( $settings, 'refresh_cache' ) ) {
+				wp_cache_delete( 'alloptions', 'options' );
+				wp_cache_delete( LOYALSEC_OPTION_SETTINGS, 'options' );
+				wp_cache_delete( 'notoptions', 'options' );
+				$settings->refresh_cache( null, get_option( LOYALSEC_OPTION_SETTINGS, array() ) );
+			}
+			$recipients = \LoyalSecurity\Modules\Notifications\Recipients::class;
+			$named      = isset( $values['recipients_rev'] ) && array_intersect( self::RECIPIENT_KEYS, array_keys( $values ) ) && method_exists( $recipients, 'revision' );
+			if ( $named && $recipients::revision( $settings->for_module( 'notifications' ) ) !== $values['recipients_rev'] ) {
+				return $this->fail( 'loyalsec_recipients_conflict', __( 'The recipients were changed elsewhere in the meantime, so nothing was saved. Load them again and repeat your change.', 'loyal-security' ), 409 );
+			}
+			$response = $save();
+			if ( $named && $response instanceof \WP_REST_Response ) {
+				$body = $response->get_data();
+				if ( is_array( $body['data'] ?? null ) ) {
+					$body['data']['recipients_rev'] = $recipients::revision( $settings->for_module( 'notifications' ) );
+					$response->set_data( $body );
+				}
+			}
+			return $response;
+		} finally {
+			if ( '1' === $held ) {
+				$wpdb->query( $wpdb->prepare( 'SELECT RELEASE_LOCK( %s )', $lock ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- a lock, not data.
+			}
+		}
+	}
+
+	private function apply_settings( string $module, array $values, $settings ) {
 		// The firewall's allowed-IP list: ranges are checked and normalised, a refused one is a 400 (KAN-159).
-		$refusal = $this->check_whitelist( $module, $values ) ?? $this->check_domain_aliases( $module, $values );
+		$refusal = $this->check_whitelist( $module, $values ) ?? $this->check_domain_aliases( $module, $values ) ?? $this->check_recipients( $module, $values, $settings );
 		if ( null !== $refusal ) {
 			return $refusal;
 		}
@@ -468,6 +549,7 @@ class SettingsController extends AbstractController {
 			return $this->fail( 'loyalsec_no_valid_keys', __( 'No recognised settings were provided.', 'loyal-security' ), 422 );
 		}
 
+		$cleaned = $this->unmute_levelled( $module, $cleaned, $settings );
 		$settings->update_module( $module, $cleaned );
 
 		/** @var Logger $logger */
@@ -533,6 +615,148 @@ class SettingsController extends AbstractController {
 	}
 
 	/**
+	 * Check the notification recipients: the main address must be usable (it is where everything nobody else takes goes),
+	 * the additional list is validated as a whole, and the main recipient's levels and categories are limited to known
+	 * ones. A value that is not what it should be is refused or left as it is, never stored as "nothing".
+	 *
+	 * @param string              $module   Module id.
+	 * @param array<string,mixed> &$values  Submitted values of that module.
+	 * @param Settings            $settings Settings.
+	 * @return WP_Error|null A 400 or 409, or null.
+	 */
+	private function check_recipients( string $module, array &$values, $settings ) {
+		if ( 'notifications' !== $module || ! class_exists( \LoyalSecurity\Modules\Notifications\Recipients::class ) ) {
+			return null;
+		}
+		$recipients = \LoyalSecurity\Modules\Notifications\Recipients::class;
+		$categories = array_keys( \LoyalSecurity\Modules\Notifications\Registry::categories() );
+		$stored     = (string) $settings->get( 'notifications', 'email_to', '' );
+		$to         = $stored;
+
+		if ( array_key_exists( 'email_to', $values ) ) {
+			$to = is_string( $values['email_to'] ) ? trim( $values['email_to'] ) : '';
+			if ( $to !== $stored && ( ! is_string( $values['email_to'] ) || ! $recipients::valid_main( $to ) ) ) {
+				return $this->fail( 'loyalsec_bad_recipient', __( 'The recipient email is not an email address.', 'loyal-security' ), 400 );
+			}
+			$values['email_to'] = $to;
+		}
+		// Who gets which alerts, and what is muted or unticked, is saved by itself. A write of the whole module (a screen
+		// loaded earlier) may hold the lists as they were then, so they are left out of it.
+		if ( isset( $values['enabled'], $values['email_enabled'], $values['digest_frequency'] ) ) {
+			// The categories are also a field of that screen, so a difference is refused out loud and not dropped:
+			// saying "saved" for a choice that was not stored would mislead.
+			if ( is_array( $values['email_categories'] ?? null ) ) {
+				$sent = self::names( $values['email_categories'] );
+				$kept = self::names( (array) $settings->get( 'notifications', 'email_categories', array() ) );
+				sort( $sent );
+				sort( $kept );
+				if ( $sent !== $kept ) {
+					return $this->fail( 'loyalsec_stale_categories', __( 'Email categories are chosen on the Notifications screen. Nothing was saved: reload this screen, then save your other changes.', 'loyal-security' ), 409 );
+				}
+			}
+			unset( $values['recipients'], $values['main_levels'], $values['main_categories'], $values['main_language'], $values['muted_events'], $values['email_categories'], $values['levels'] );
+		}
+		if ( array_key_exists( 'levels', $values ) ) {
+			$refusal = $this->check_levels( $values );
+			if ( null !== $refusal ) {
+				return $refusal;
+			}
+		}
+		// A screen that does not send languages keeps the stored ones.
+		if ( array_key_exists( 'recipients', $values ) && method_exists( $recipients, 'keep_languages' ) ) {
+			$values['recipients'] = $recipients::keep_languages( $values['recipients'], $settings->get( 'notifications', 'recipients', array() ) );
+		}
+		// An unchanged list is not judged again.
+		if ( array_key_exists( 'recipients', $values ) && $values['recipients'] !== $settings->get( 'notifications', 'recipients', array() ) ) {
+			$res = $recipients::clean( $values['recipients'], '' !== $to ? $to : (string) get_option( 'admin_email' ), $categories );
+			if ( '' !== $res['error'] ) {
+				return $this->fail( 'loyalsec_bad_recipient', $res['error'], 400 );
+			}
+			$values['recipients'] = $res['list'];
+		}
+		foreach ( array( 'main_levels' => $recipients::LEVELS, 'main_categories' => $categories ) as $key => $known ) {
+			if ( ! array_key_exists( $key, $values ) ) {
+				continue;
+			}
+			if ( is_array( $values[ $key ] ) ) {
+				$values[ $key ] = array_values( array_intersect( $known, array_filter( $values[ $key ], 'is_string' ) ) );
+			} else {
+				unset( $values[ $key ] );
+			}
+		}
+		return null;
+	}
+
+	/**
+	 * Check the delivery levels: a map of `cat:<category>`, `grp:<category>/<group>` or `type:<type>` to urgent, summary
+	 * or dashboard, which replaces the stored one. null means not set. Anything else is refused.
+	 *
+	 * @param array<string,mixed> &$values Submitted notification values.
+	 * @return WP_Error|null A 400, or null.
+	 */
+	private function check_levels( array &$values ) {
+		if ( ! method_exists( \LoyalSecurity\Modules\Notifications\Registry::class, 'clean_levels' ) ) {
+			unset( $values['levels'] ); // An update is replacing the files.
+			return null;
+		}
+		$bad  = $this->fail( 'loyalsec_bad_levels', __( 'The alert levels could not be read.', 'loyal-security' ), 400 );
+		$tree = \LoyalSecurity\Modules\Notifications\Registry::categories();
+		$sent = $values['levels'];
+		if ( ! is_array( $sent ) || count( $sent ) > 500 ) {
+			return $bad;
+		}
+		$levels = array();
+		foreach ( $sent as $key => $level ) {
+			if ( null === $level ) {
+				continue;
+			}
+			// A type nobody registers right now is kept: its add-on may be switched off.
+			$known = preg_match( '#^(?:cat:([a-z]+)|grp:([a-z]+)/([a-z]+)|type:[a-z0-9_.]{1,64})\z#', (string) $key, $m )
+				&& ( empty( $m[1] ) || isset( $tree[ $m[1] ] ) )
+				&& ( empty( $m[2] ) || isset( $tree[ $m[2] ]['groups'][ $m[3] ] ) );
+			if ( ! $known || ! in_array( $level, \LoyalSecurity\Modules\Notifications\Registry::LEVELS, true ) ) {
+				return $bad;
+			}
+			$levels[ $key ] = $level;
+		}
+		$values['levels'] = $levels;
+		return null;
+	}
+
+	/**
+	 * A type whose own level is set to send it is not muted any more. One that is muted by default goes back to being a
+	 * default mute, so that "not set" later means the default again.
+	 *
+	 * @param string              $module   Module id.
+	 * @param array<string,mixed> $cleaned  Values about to be stored.
+	 * @param Settings            $settings Settings.
+	 * @return array<string,mixed>
+	 */
+	private function unmute_levelled( string $module, array $cleaned, $settings ): array {
+		if ( 'notifications' !== $module || empty( $cleaned['levels'] ) || ! is_array( $cleaned['levels'] ) ) {
+			return $cleaned;
+		}
+		$stored     = $settings->for_module( 'notifications' );
+		$muted      = (array) ( $cleaned['muted_events'] ?? $stored['muted_events'] ?? array() );
+		$summary    = (array) ( $stored['summary_events'] ?? array() );
+		$by_default = \LoyalSecurity\Modules\Notifications\NotificationsModule::default_muted_events();
+		foreach ( $cleaned['levels'] as $key => $level ) {
+			$type = 0 === strpos( (string) $key, 'type:' ) ? substr( (string) $key, 5 ) : '';
+			if ( 'dashboard' === $level || ! in_array( $type, $muted, true ) ) {
+				continue;
+			}
+			if ( ! in_array( $type, $by_default, true ) ) {
+				$muted                   = array_values( array_diff( $muted, array( $type ) ) );
+				$cleaned['muted_events'] = $muted;
+			} elseif ( ! in_array( $type, $summary, true ) ) {
+				$summary[]                 = $type;
+				$cleaned['summary_events'] = array_values( $summary );
+			}
+		}
+		return $cleaned;
+	}
+
+	/**
 	 * Coerce one submitted setting, with the range rules of the few that have them. The CSP
 	 * readiness periods are clamped here as well as on the CSP screen's own route (and again when
 	 * they are read), so a value written through this generic route can never be 0 or absurd; a
@@ -545,6 +769,61 @@ class SettingsController extends AbstractController {
 	 * @return mixed
 	 */
 	private function coerce_setting( string $module, string $key, $current, $value ) {
+		// Cleaned as a whole by check_recipients().
+		if ( 'notifications' === $module && in_array( $key, array( 'recipients', 'main_levels', 'main_categories', 'levels' ), true ) ) {
+			return is_array( $value ) ? $value : $current;
+		}
+		// Kept by the mute route only: the screen posts its whole settings object, stale copies included.
+		if ( 'notifications' === $module && 'summary_events' === $key ) {
+			return $current;
+		}
+		if ( 'notifications' === $module && 'digest_frequency' === $key ) {
+			return in_array( $value, array( 'hourly', '6hours', 'daily', 'weekly' ), true ) ? $value : $current;
+		}
+		if ( 'notifications' === $module && in_array( $key, array( 'digest_time', 'quiet_start', 'quiet_end' ), true ) ) {
+			return is_string( $value ) && preg_match( '/^([01]\d|2[0-3]):[0-5]\d\z/', $value ) ? $value : $current;
+		}
+		if ( 'notifications' === $module && 'email_min_severity' === $key ) {
+			return is_numeric( $value ) && in_array( (int) $value, array( 10, 20, 30, 40 ), true ) ? (int) $value : $current;
+		}
+		// Kept inside their ranges; 0 for the hourly limit means no limit.
+		if ( 'notifications' === $module && 'throttle_max' === $key ) {
+			return is_numeric( $value ) ? max( 0, min( 1000, (int) $value ) ) : $current;
+		}
+		if ( 'notifications' === $module && 'throttle_window' === $key ) {
+			return is_numeric( $value ) ? max( MINUTE_IN_SECONDS, min( DAY_IN_SECONDS, (int) $value ) ) : $current;
+		}
+		// Never less than a day: a 0 typed to mean "keep everything" must not empty the history.
+		if ( 'notifications' === $module && 'history_retention_days' === $key ) {
+			return is_numeric( $value ) && (int) $value >= 1 ? min( 3650, (int) $value ) : $current;
+		}
+		if ( 'notifications' === $module && in_array( $key, array( 'muted_events', 'email_categories' ), true ) ) {
+			return is_array( $value ) ? self::names( $value ) : $current;
+		}
+		// Not used any more; kept as stored.
+		if ( 'notifications' === $module && 'routing_rules' === $key ) {
+			return $current;
+		}
+		if ( 'notifications' === $module && 'digest_day' === $key ) {
+			return is_numeric( $value ) && (int) $value >= 1 && (int) $value <= 7 ? (int) $value : $current;
+		}
+		if ( 'notifications' === $module && 'surge_threshold' === $key ) {
+			return is_numeric( $value ) ? max( 0, min( 100000, (int) $value ) ) : $current;
+		}
+		// The timings, inside the bounds they are read with ({@see \LoyalSecurity\Modules\Notifications\Center}).
+		if ( 'notifications' === $module && defined( '\LoyalSecurity\Modules\Notifications\Center::NUMBERS' ) ) {
+			$numbers = \LoyalSecurity\Modules\Notifications\Center::NUMBERS;
+			if ( isset( $numbers[ $key ] ) ) {
+				return is_numeric( $value ) ? max( $numbers[ $key ][1], min( $numbers[ $key ][2], (int) $value ) ) : $current;
+			}
+			$choices = \LoyalSecurity\Modules\Notifications\Center::CHOICES;
+			if ( isset( $choices[ $key ] ) ) {
+				return in_array( $value, $choices[ $key ], true ) ? $value : $current;
+			}
+		}
+		if ( 'notifications' === $module && 'main_language' === $key && method_exists( \LoyalSecurity\Modules\Notifications\Recipients::class, 'language' ) ) {
+			return '' === $value || '' !== \LoyalSecurity\Modules\Notifications\Recipients::language( $value ) ? $value : $current;
+		}
 		if ( 'csp' === $module && in_array( $key, array( 'cooldown_hours', 'enforce_ready_days' ), true ) ) {
 			if ( ! \LoyalSecurity\Modules\Csp\CspModule::is_window_input( $value ) ) {
 				return $current;
@@ -565,12 +844,38 @@ class SettingsController extends AbstractController {
 		if ( 'firewall' === $module && 'challenge_mode' === $key ) {
 			return is_string( $value ) && in_array( $value, \LoyalSecurity\Waf\Challenge::MODES, true ) ? $value : $current;
 		}
+		// Checkout protection is off, shadow or on; anything else leaves the stored mode alone (KAN-289).
+		if ( 'firewall' === $module && 'checkout_guard_mode' === $key ) {
+			return is_string( $value ) && in_array( $value, array( 'off', 'shadow', 'on' ), true ) ? $value : $current;
+		}
+		if ( 'firewall' === $module && 'login_stuffing_mode' === $key ) {
+			return is_string( $value ) && in_array( $value, array( 'off', 'shadow', 'on' ), true ) ? $value : $current;
+		}
 		// The filter cap is stored as it is enforced (4 to 500), so the screen never shows a value
 		// the firewall does not use.
 		if ( 'firewall' === $module && 'filter_cap_max' === $key ) {
 			return is_numeric( $value ) ? \LoyalSecurity\Modules\Firewall\FirewallModule::filter_cap_limit( (int) $value ) : $current;
 		}
 		return $this->coerce( $current, $value );
+	}
+
+	/**
+	 * A list of event types or category names: each once, only what such a name can hold, and not endless.
+	 *
+	 * @param array<mixed> $values Submitted list.
+	 * @return string[]
+	 */
+	private static function names( array $values ): array {
+		$out = array();
+		foreach ( $values as $value ) {
+			if ( is_string( $value ) && preg_match( '/^[a-z0-9_.\-]{1,80}\z/', $value ) ) {
+				$out[ $value ] = $value;
+			}
+			if ( count( $out ) >= 500 ) {
+				break;
+			}
+		}
+		return array_values( $out );
 	}
 
 	/**

@@ -68,6 +68,10 @@ class TrafficCapture {
 	 */
 	public static function on_event( $type, $data ): void {
 		$severity = (int) ( $data['severity'] ?? 0 );
+		// A refused banned address is quiet in the audit log, but it was still a blocked request.
+		if ( 'waf.ban.refused' === $type ) {
+			$severity = \LoyalSecurity\Modules\Audit\EventCatalog::SEV_WARNING;
+		}
 		if ( $severity < \LoyalSecurity\Modules\Audit\EventCatalog::SEV_NOTICE ) {
 			return;
 		}

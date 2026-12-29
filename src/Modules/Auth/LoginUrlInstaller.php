@@ -368,7 +368,8 @@ class LoginUrlInstaller {
 	 * @return array{subject:string,body:string}
 	 */
 	public function confirmation_email( string $site_name, string $url, string $slug, string $nginx_rules = '' ): array {
-		$path  = '/' . trim( $slug, '/' );
+		$path    = '/' . trim( $slug, '/' );
+		$snippet = array();
 		$parts = array(
 			sprintf(
 				/* translators: 1: site name, 2: new login URL */
@@ -397,7 +398,8 @@ class LoginUrlInstaller {
 				self::ORIGINAL_URI_HEADER,
 				self::ORIGINAL_URI_PARAM
 			);
-			$parts[] = __( 'The Nginx rules for this site:', 'loyal-security' ) . "\n\n" . rtrim( $nginx_rules );
+			$parts[] = __( 'The Nginx rules for this site:', 'loyal-security' );
+			$snippet = array( 'pre' => rtrim( $nginx_rules ) );
 		} else {
 			$parts[] = sprintf(
 				/* translators: %s: the custom login path, e.g. /my-login */
@@ -406,9 +408,17 @@ class LoginUrlInstaller {
 			);
 		}
 
+		$blocks = array( array( 'text' => implode( "\n\n", $parts ) ) );
+		$body   = implode( "\n\n", $parts ) . "\n";
+		if ( $snippet ) {
+			$blocks[] = $snippet;
+			$body    .= "\n" . $snippet['pre'] . "\n";
+		}
+
 		return array(
 			'subject' => __( '[Loyal Security] Your custom login URL', 'loyal-security' ),
-			'body'    => implode( "\n\n", $parts ) . "\n",
+			'body'    => $body,
+			'message' => array( 'title' => __( 'Your custom login URL', 'loyal-security' ), 'blocks' => $blocks ),
 		);
 	}
 

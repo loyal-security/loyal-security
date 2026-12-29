@@ -3,7 +3,7 @@
  */
 import { h, useState, useEffect, useRef, Fragment } from '../el.js';
 import { api, saveFile } from '../api.js';
-import { Card, Button, Badge, Spinner, EmptyState, Toggle, Modal, confirmAction } from './ui.js';
+import { Card, Button, Badge, Spinner, EmptyState, LoadError, Toggle, Modal, confirmAction } from './ui.js';
 import { useStore } from '../store.js';
 import { __, _n, sprintf, interpolate } from '../i18n.js';
 
@@ -210,7 +210,7 @@ const FORCE_2FA_ROLE_OPTIONS = [ 'administrator', 'editor', 'author', 'contribut
  * same setting (auth.force_2fa / auth.force_2fa_roles) still appears in Settings too, for
  * anyone who prefers managing every module from one place.
  */
-function ForceTwoFactorCard() {
+function ForceTwoFactorCard( { onSaved } ) {
 	const store = useStore();
 	const [ loaded, setLoaded ] = useState( false );
 	const [ enabled, setEnabled ] = useState( false );
@@ -234,6 +234,9 @@ function ForceTwoFactorCard() {
 		try {
 			await api.post( '/settings/auth', next );
 			store.toast( __( 'Saved.', 'loyal-security' ), 'success' );
+			if ( onSaved ) {
+				onSaved();
+			}
 		} catch ( e ) {
 			store.toast( e.message, 'error' );
 		} finally {
@@ -305,18 +308,39 @@ function ForceTwoFactorCard() {
  * Roll-out status for every user currently subject to force_2fa but not yet enrolled — how
  * many days they have left (or that they're already past their deadline), with a per-user
  * "extend" action for an admin to grant more time without changing the site-wide default.
+ *
+ * The list is also empty when nobody has to use 2FA, so the policy is read too: an empty list alone says nothing
+ * about who has it. `version` changes when the policy is saved on this page.
  */
-function GracePeriodRolloutCard() {
+export function GracePeriodRolloutCard( { version = 0 } ) {
 	const store = useStore();
 	const [ loaded, setLoaded ] = useState( false );
+	const [ required, setRequired ] = useState( false );
+	const [ loadError, setLoadError ] = useState( '' );
 	const [ rows, setRows ] = useState( [] );
 	const [ busyId, setBusyId ] = useState( 0 );
 
-	const load = () => api.get( '/auth/2fa-grace' )
-		.then( ( r ) => setRows( Array.isArray( r ) ? r : [] ) )
-		.catch( ( e ) => store.toast( e.message, 'error' ) )
-		.finally( () => setLoaded( true ) );
-	useEffect( () => { load(); }, [] );
+	const lastLoad = useRef( 0 );
+	const load = () => {
+		// Several policy changes in a row: only the newest answer counts.
+		const mine = ++lastLoad.current;
+		return Promise.all( [ api.get( '/settings' ), api.get( '/auth/2fa-grace' ) ] ).then( ( [ all, r ] ) => {
+			if ( mine !== lastLoad.current ) {
+				return;
+			}
+			const auth = ( all && all.auth ) || {};
+			setRequired( false !== auth.enabled && !! auth.force_2fa && Array.isArray( auth.force_2fa_roles ) && auth.force_2fa_roles.length > 0 );
+			setRows( Array.isArray( r ) ? r : [] );
+			setLoadError( '' );
+			setLoaded( true );
+		} ).catch( ( e ) => {
+			if ( mine === lastLoad.current ) {
+				setLoadError( ( e && e.message ) || __( 'Something went wrong loading this data.', 'loyal-security' ) );
+				setLoaded( true );
+			}
+		} );
+	};
+	useEffect( () => { load(); }, [ version ] );
 
 	const extend = async ( userId ) => {
 		setBusyId( userId );
@@ -349,9 +373,18 @@ function GracePeriodRolloutCard() {
 		return h( 'div', { className: 'ts-loading' }, h( Spinner, null ) );
 	}
 
+	if ( loadError ) {
+		return h( Card, { title: __( 'Roll-out status', 'loyal-security' ) }, h( LoadError, { message: loadError, onRetry: load } ) );
+	}
+	if ( ! required ) {
+		return h( Card, { title: __( 'Roll-out status', 'loyal-security' ), actions: h( Badge, { tone: 'neutral' }, __( 'Not enforced', 'loyal-security' ) ) },
+			h( EmptyState, { icon: '🔓', title: __( 'Two-factor is optional on this site', 'loyal-security' ), hint: __( 'Nobody is required to set it up. When you require it for a role, the users who still have to do it are listed here.', 'loyal-security' ) } )
+		);
+	}
+
 	return h( Card, { title: __( 'Roll-out status', 'loyal-security' ), actions: h( Badge, { tone: rows.length ? 'warning' : 'success' }, sprintf( /* translators: %s: number of users. */ __( '%s pending', 'loyal-security' ), rows.length ) ) },
 		rows.length === 0
-			? h( EmptyState, { icon: '✅', title: __( 'Everyone is enrolled', 'loyal-security' ), hint: __( 'No user in an enforced role is still waiting on 2FA.', 'loyal-security' ) } )
+			? h( EmptyState, { icon: '✅', title: __( 'Nobody is waiting', 'loyal-security' ), hint: __( 'Every user in a role that requires two-factor has set it up.', 'loyal-security' ) } )
 			: h( 'table', { className: 'ts-table', style: { width: '100%' } },
 				h( 'thead', null, h( 'tr', null,
 					h( 'th', null, __( 'User', 'loyal-security' ) ), h( 'th', null, __( 'Roles', 'loyal-security' ) ), h( 'th', null, __( 'Status', 'loyal-security' ) ), h( 'th', { colSpan: 2 }, __( 'Actions', 'loyal-security' ) )
@@ -773,6 +806,7 @@ export function TwoFactorSetup() {
 	const [ backup, setBackup ] = useState( null );
 	const [ busy, setBusy ] = useState( '' );
 	const [ authPolicyModalOpen, setAuthPolicyModalOpen ] = useState( false );
+	const [ policyVersion, setPolicyVersion ] = useState( 0 );
 
 	const load = () => api.get( '/auth/2fa/status' ).then( setStatus ).catch( ( e ) => store.toast( e.message, 'error' ) );
 	useEffect( () => { load(); }, [] );
@@ -867,7 +901,7 @@ export function TwoFactorSetup() {
 			)
 		),
 
-		h( GracePeriodRolloutCard, null ),
+		h( GracePeriodRolloutCard, { version: policyVersion } ),
 
 		h( Modal, {
 			open: authPolicyModalOpen,
@@ -876,7 +910,7 @@ export function TwoFactorSetup() {
 			icon: '🔐',
 			size: 'lg',
 		},
-			h( ForceTwoFactorCard, null ),
+			h( ForceTwoFactorCard, { onSaved: () => setPolicyVersion( ( v ) => v + 1 ) } ),
 			h( LoginUrlCard, null )
 		),
 

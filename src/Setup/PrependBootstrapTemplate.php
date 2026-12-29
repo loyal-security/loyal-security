@@ -103,6 +103,65 @@ if ( ! defined( 'LOYALSEC_WAF_KERNEL_FINGERPRINT' ) ) {
 }
 
 /**
+ * Which checkout a request refused by a request limit is a submit of: 'classic', 'store' or '' (KAN-327). The same
+ * rules as the plugin's CheckoutWait::kind(), which is not available before WordPress loads.
+ */
+if ( ! function_exists( 'loyalsec_waf_checkout_wait_kind' ) ) {
+	function loyalsec_waf_checkout_wait_kind( $type, $status, $method, $path, $get, $post, $rest_prefix ) {
+		if ( 429 !== (int) $status || 'POST' !== strtoupper( (string) $method )
+			|| ! in_array( $type, array( 'waf.ratelimit', 'waf.ddos', 'waf.query_cardinality', 'waf.campaign_limit' ), true ) ) {
+			return '';
+		}
+		// WooCommerce answers wc-ajax on front-end addresses only.
+		if ( isset( $get['wc-ajax'] ) && 'checkout' === $get['wc-ajax'] && 1 !== preg_match( '#(?<!/index)\.php(/|$)#', strtolower( rawurldecode( (string) $path ) ) ) ) {
+			return 'classic';
+		}
+		// A rest_route parameter decides the route, whatever the path says.
+		$route = isset( $get['rest_route'] ) ? $get['rest_route'] : ( isset( $post['rest_route'] ) ? $post['rest_route'] : '' );
+		if ( ! is_string( $route ) ) {
+			return '';
+		}
+		if ( '' !== $route ) {
+			return 1 === preg_match( '#^/?wc/store(/v\d+)?/checkout(/\d+)?/?$#i', $route ) ? 'store' : '';
+		}
+		$prefix = strtolower( trim( (string) $rest_prefix, '/' ) );
+		$prefix = '' === $prefix ? 'wp-json' : $prefix;
+		$path   = (string) preg_replace( '#/{2,}#', '/', strtolower( rawurldecode( (string) $path ) ) );
+		return 1 === preg_match( '#/' . preg_quote( $prefix, '#' ) . '/wc/store(/v\d+)?/checkout(/\d+)?/?$#', $path ) ? 'store' : '';
+	}
+}
+
+/**
+ * The status and body that answer a refused checkout submit, or null. The same as CheckoutWait::answer().
+ */
+if ( ! function_exists( 'loyalsec_waf_checkout_wait_answer' ) ) {
+	function loyalsec_waf_checkout_wait_answer( $kind, $message ) {
+		if ( 'classic' === $kind ) {
+			// WooCommerce's checkout script reads only a successful response.
+			$status  = 200;
+			$payload = array(
+				'result'   => 'failure',
+				'messages' => '<ul class="woocommerce-error" role="alert"><li>' . htmlspecialchars( $message, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8' ) . '</li></ul>',
+				'refresh'  => false,
+				'reload'   => false,
+			);
+		} else {
+			$status  = 429;
+			$payload = array(
+				'code'    => 'loyalsec_rate_limited',
+				'message' => $message,
+				'data'    => array( 'status' => 429 ),
+			);
+		}
+		$body = json_encode( $payload ); // phpcs:ignore WordPress.WP.AlternativeFunctions.json_encode_json_encode -- runs before WordPress loads.
+		return is_string( $body ) ? array(
+			'status' => $status,
+			'body'   => $body,
+		) : null;
+	}
+}
+
+/**
  * Emit a block response, log it, and terminate. Defined in the global namespace so the
  * closure below can call it without class loading. Guarded so an accidental double
  * include of this file (e.g. overlapping auto_prepend_file deployments) cannot fatal
@@ -137,6 +196,29 @@ if ( ! function_exists( 'loyalsec_waf_block' ) ) {
 				// The query limiter knows when its window frees up; every other 429 waits a minute.
 				$retry = isset( $context['retry_after'] ) ? (int) $context['retry_after'] : 60;
 				header( 'Retry-After: ' . ( $retry >= 1 && $retry <= 86400 ? $retry : 60 ) );
+			}
+		}
+
+		// A checkout submit refused by a request limit is told to wait, in the form that checkout reads (KAN-327).
+		// Anything unexpected falls through to the page below.
+		if ( 429 === (int) $status && ! headers_sent() && isset( $GLOBALS['loyalsec_waf_checkout_wait'] ) && function_exists( 'loyalsec_waf_checkout_wait_kind' ) ) {
+			try {
+				$wait   = (array) $GLOBALS['loyalsec_waf_checkout_wait'];
+				$kind   = loyalsec_waf_checkout_wait_kind( $type, $status, $req->method, $req->path, (array) $req->get, (array) $req->post, $wait['rest_prefix'] );
+				$answer = '' === $kind ? null : loyalsec_waf_checkout_wait_answer(
+					$kind,
+					'' !== $wait['text'] ? $wait['text'] : 'Too many requests came from your connection, so this attempt was not processed and nothing was charged for it. Please wait a while and try again. If it keeps happening, please contact the shop.'
+				);
+			} catch ( \Throwable $e ) {
+				$answer = null;
+			}
+			if ( null !== $answer ) {
+				// A status line, like the one above: http_response_code() leaves that line in place under some servers.
+				header( 200 === $answer['status'] ? 'HTTP/1.1 200 OK' : 'HTTP/1.1 429 Too Many Requests' );
+				header( 'Content-Type: application/json; charset=utf-8' );
+				header( 'Cache-Control: no-store, no-cache, must-revalidate, max-age=0, private' );
+				echo $answer['body']; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- JSON of fixed or translated text.
+				exit;
 			}
 		}
 
@@ -239,6 +321,13 @@ if ( ! function_exists( 'loyalsec_waf_challenge' ) ) {
 	if ( ! is_array( $config ) || empty( $config['enabled'] ) ) {
 		return;
 	}
+
+	// For loyalsec_waf_block(): how to recognise this site's checkout, and what to tell the shopper (KAN-327).
+	// A config written by an older version has no text; the English words are used then.
+	$GLOBALS['loyalsec_waf_checkout_wait'] = array(
+		'rest_prefix' => isset( $config['rest_prefix'] ) && is_string( $config['rest_prefix'] ) ? $config['rest_prefix'] : '/wp-json/',
+		'text'        => isset( $config['checkout_wait_text'] ) && is_string( $config['checkout_wait_text'] ) ? $config['checkout_wait_text'] : '',
+	);
 
 	// Required paths.
 	$src_dir    = isset( $config['src_dir'] ) ? (string) $config['src_dir'] : '';

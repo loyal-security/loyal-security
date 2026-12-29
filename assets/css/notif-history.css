@@ -1,0 +1,150 @@
+/* Notifications, History tab (components/NotifHistory.js). Scope rules under .ts-notif-panel--history. */
+
+/* Lists instead of a table: they wrap on a narrow screen and no button can fall off the side.
+   admin.css nests its rules under #loyalsec-app, so a rule that overrides one of them names the panel's id too. */
+
+.ts-notif-panel--history .ts-card__head {
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.ts-notif-panel--history .ts-nh-filters {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 10px;
+  margin-bottom: 14px;
+}
+.ts-notif-panel--history .ts-nh-filters > div {
+  min-width: 0;
+}
+.ts-notif-panel--history .ts-nh-filters label {
+  display: block;
+  margin-bottom: 4px;
+  color: var(--ts-muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+/* A long address or translation must not widen the page. */
+.ts-notif-panel--history#ts-notif-panel-history .ts-nh-filters .ts-select {
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+}
+
+/* The card above already draws a line under its heading. */
+.ts-notif-panel--history #ts-notif-waiting .ts-nh-list > li:first-child {
+  padding-top: 0;
+  border-top: 0;
+}
+
+.ts-notif-panel--history .ts-nh-list,
+.ts-notif-panel--history .ts-nh-lines {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.ts-notif-panel--history .ts-nh-list > li {
+  margin: 0;
+  padding: 12px 0;
+  border-top: 1px solid var(--ts-line);
+}
+.ts-notif-panel--history .ts-nh-lines > li {
+  margin: 0 0 10px;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.ts-notif-panel--history .ts-nh-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+.ts-notif-panel--history .ts-nh-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.ts-notif-panel--history .ts-nh-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  margin: 0 0 4px;
+  font-size: 14px;
+  line-height: 1.35;
+}
+.ts-notif-panel--history .ts-nh-count {
+  white-space: nowrap;
+}
+.ts-notif-panel--history .ts-nh-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 14px;
+  color: var(--ts-muted);
+  font-size: 12px;
+}
+.ts-notif-panel--history .ts-nh-meta > span {
+  min-width: 0;
+}
+.ts-notif-panel--history .ts-nh-why {
+  margin: 4px 0 0;
+  color: var(--ts-muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.ts-notif-panel--history .ts-nh-expand {
+  flex: 0 0 auto;
+}
+.ts-notif-panel--history .ts-nh-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+}
+.ts-notif-panel--history .ts-nh-panel {
+  margin-top: 10px;
+  padding-inline-start: 12px;
+  border-inline-start: 3px solid var(--ts-line);
+  overflow-wrap: anywhere;
+}
+
+.ts-notif-panel--history .ts-nh-link {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--ts-link);
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
+.ts-notif-panel--history .ts-nh-link:focus-visible {
+  outline: 2px solid var(--ts-brand);
+  outline-offset: 2px;
+}
+.ts-notif-panel--history .ts-nh-center {
+  display: flex;
+  justify-content: center;
+}
+.ts-notif-panel--history .ts-pager {
+  flex-wrap: wrap;
+}
+
+@media (max-width: 600px) {
+  .ts-notif-panel--history#ts-notif-panel-history .ts-card__body {
+    padding: 12px;
+  }
+  /* The button goes under the text, which then has the full width. */
+  .ts-notif-panel--history .ts-nh-head {
+    flex-direction: column;
+    gap: 8px;
+  }
+  .ts-notif-panel--history .ts-nh-main {
+    width: 100%;
+  }
+  .ts-notif-panel--history .ts-nh-panel {
+    padding-inline-start: 8px;
+  }
+}

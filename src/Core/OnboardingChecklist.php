@@ -19,6 +19,9 @@ class OnboardingChecklist {
 
 	private const DISMISS_OPTION = 'loyalsec_onboarding_dismissed';
 
+	/** When the plugin was first installed; absent on sites that had it before this was recorded. */
+	public const FIRST_INSTALL_OPTION = 'loyalsec_first_install';
+
 	/**
 	 * Evaluate every step's current state.
 	 *
@@ -84,6 +87,70 @@ class OnboardingChecklist {
 		 * @param array<int,array<string,mixed>> $steps Step list.
 		 */
 		return apply_filters( 'loyalsec_onboarding_steps', $steps );
+	}
+
+	/**
+	 * What the Quick setup page shows: what is switched on now and the choices as they are stored.
+	 *
+	 * @return array{setup_complete:bool,is_shop:bool,suggest_backup:bool,scanned:bool,alerts_on:bool,alert_email:string,backup_schedule:string,protections:array<int,array{id:string,label:string,route:string,on:bool}>}
+	 */
+	public function setup(): array {
+		$settings = Plugin::instance()->container()->make( 'settings' );
+		$firewall = $this->module_enabled( 'firewall' );
+		// Behind a proxy that is not set up, wrong passwords are recorded but no address is locked out (BruteForce).
+		$proxied  = \LoyalSecurity\Support\Ip::behind_unknown_proxy( ( new \LoyalSecurity\Modules\Firewall\IpResolver( $settings ) )->current(), \LoyalSecurity\Support\RequestVars::ip_headers() );
+		$verifies = false;
+		foreach ( array( 'verify_core', 'verify_plugins', 'verify_themes', 'verify_mu' ) as $key ) {
+			$verifies = $verifies || (bool) $settings->get( 'integrity', $key, true );
+		}
+		$alerts   = $this->module_enabled( 'notifications' ) && (bool) $settings->get( 'notifications', 'email_enabled', true );
+		$email    = trim( (string) $settings->get( 'notifications', 'email_to', '' ) );
+		$schedule = $this->module_enabled( 'backup' ) ? (string) $settings->get( 'backup', 'schedule', 'none' ) : 'none';
+
+		return array(
+			'setup_complete'  => (bool) get_option( 'loyalsec_setup_complete', false ),
+			'is_shop'         => class_exists( 'WooCommerce' ),
+			// Only on a new install: a site that has run for a while without backups keeps that until its owner decides.
+			'suggest_backup'  => ! get_option( 'loyalsec_setup_complete', false ) && $this->module_enabled( 'backup' )
+				&& (int) get_option( self::FIRST_INSTALL_OPTION, 0 ) > time() - WEEK_IN_SECONDS,
+			'scanned'         => $this->has_scan_history(),
+			'alerts_on'       => $alerts,
+			'alert_email'     => '' !== $email ? $email : (string) get_option( 'admin_email' ),
+			'backup_schedule' => in_array( $schedule, array( 'daily', 'weekly' ), true ) ? $schedule : 'none',
+			'protections'     => array(
+				array(
+					'id'    => 'firewall',
+					'label' => __( 'Attacks are blocked by the firewall', 'loyal-security' ),
+					'route' => 'firewall',
+					// Watch-only (audit) mode records attacks and lets them through.
+					'on'    => $firewall && ! $settings->get( 'firewall', 'detection_only', false ),
+				),
+				array(
+					'id'    => 'login',
+					'label' => __( 'Password guessing is stopped', 'loyal-security' ),
+					'route' => $firewall && $proxied ? 'settings?highlight=firewall.trusted_proxies' : 'firewall',
+					'on'    => $firewall && ! $proxied,
+				),
+				array(
+					'id'    => 'scanner',
+					'label' => __( 'Files are scanned for malware on a schedule', 'loyal-security' ),
+					'route' => 'scanner',
+					'on'    => $this->module_enabled( 'scanner' ) && (bool) $settings->get( 'scanner', 'scheduled_scan', true ),
+				),
+				array(
+					'id'    => 'integrity',
+					'label' => __( 'Changed files are noticed', 'loyal-security' ),
+					'route' => 'integrity',
+					'on'    => $this->module_enabled( 'integrity' ) && (bool) $settings->get( 'integrity', 'scheduled', true ) && $verifies,
+				),
+				array(
+					'id'    => 'alerts',
+					'label' => __( 'You get an email when something needs you', 'loyal-security' ),
+					'route' => 'notifications',
+					'on'    => $alerts,
+				),
+			),
+		);
 	}
 
 	/**

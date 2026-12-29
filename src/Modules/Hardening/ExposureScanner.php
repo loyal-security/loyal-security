@@ -26,6 +26,9 @@ class ExposureScanner {
 
 	private const OPT_CACHE = 'loyalsec_exposure_findings';
 
+	/** Ids already written to the log and still open. Apart from the cache, which {@see forget()} throws away. */
+	private const OPT_REPORTED = 'loyalsec_exposure_reported';
+
 	/** Bump when the meaning of a stored finding changes so older results are re-scanned. */
 	// Bumped to 4 in 1.5.4 when check_dotfiles() was added, so a stored result from before it
 	// existed is re-scanned rather than shown as a complete report that is missing a check.
@@ -83,14 +86,19 @@ class ExposureScanner {
 	 * @return array<string, mixed>
 	 */
 	public function scan(): array {
-		$previous       = get_option( self::OPT_CACHE, array() );
-		$previous_items = is_array( $previous ) && isset( $previous['items'] ) ? (array) $previous['items'] : array();
-		$previously_exposed = array();
-		foreach ( $previous_items as $row ) {
-			if ( is_array( $row ) && 'exposed' === ( $row['status'] ?? '' ) ) {
-				$previously_exposed[ (string) ( $row['id'] ?? '' ) ] = true;
+		$reported = get_option( self::OPT_REPORTED, false );
+		if ( ! is_array( $reported ) ) {
+			// First scan of this version: what the stored scan showed as exposed was reported by the version before.
+			$previous = get_option( self::OPT_CACHE, array() );
+			$reported = array();
+			foreach ( is_array( $previous ) && isset( $previous['items'] ) ? (array) $previous['items'] : array() as $row ) {
+				if ( is_array( $row ) && 'exposed' === ( $row['status'] ?? '' ) ) {
+					$reported[] = (string) ( $row['id'] ?? '' );
+				}
 			}
 		}
+		$reported = array_fill_keys( $reported, true );
+		$open     = array();
 
 		$items = array_merge(
 			$this->check_backup_files(),
@@ -106,8 +114,15 @@ class ExposureScanner {
 		);
 
 		foreach ( $items as $item ) {
-			if ( 'exposed' === $item['status'] && $item['severity'] >= EventCatalog::SEV_WARNING
-				&& empty( $previously_exposed[ $item['id'] ] ) ) {
+			// "Unverified" is not fixed: a finding reported earlier stays reported until it is seen protected or gone.
+			if ( 'unverified' === $item['status'] && isset( $reported[ $item['id'] ] ) ) {
+				$open[] = $item['id'];
+			}
+			if ( 'exposed' !== $item['status'] || $item['severity'] < EventCatalog::SEV_WARNING ) {
+				continue;
+			}
+			$open[] = $item['id'];
+			if ( empty( $reported[ $item['id'] ] ) ) {
 				$this->logger->log(
 					EventCatalog::EXPOSURE_FINDING,
 					array( 'id' => $item['id'], 'title' => $item['title'], 'detail' => $item['detail'] ),
@@ -123,6 +138,7 @@ class ExposureScanner {
 			'htaccess'   => ServerRules::htaccess_honoured(),
 		);
 		update_option( self::OPT_CACHE, $result, false );
+		update_option( self::OPT_REPORTED, $open, false );
 		return $result;
 	}
 

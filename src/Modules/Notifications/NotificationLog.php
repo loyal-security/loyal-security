@@ -59,10 +59,13 @@ class NotificationLog {
 		return $ok ? (int) $wpdb->insert_id : 0;
 	}
 
+	/** The most history rows one grouped view reads: the newest ones. */
+	public const GROUP_ROWS = 5000;
+
 	/**
 	 * Filtered, paginated history query.
 	 *
-	 * @param array<string, mixed> $filters channel|type|status|page|per_page.
+	 * @param array<string, mixed> $filters channel|type|status|recipient|since|page|per_page. `since` is `Y-m-d H:i:s`, UTC.
 	 * @return array{items:array<int,array<string,mixed>>,total:int,page:int,per_page:int}
 	 */
 	public function query( array $filters = array() ): array {
@@ -72,6 +75,8 @@ class NotificationLog {
 		$channel = (string) ( $filters['channel'] ?? '' );
 		$type    = (string) ( $filters['type'] ?? '' );
 		$status  = (string) ( $filters['status'] ?? '' );
+		$to      = (string) ( $filters['recipient'] ?? '' );
+		$since   = (string) ( $filters['since'] ?? '' );
 
 		$per_page = max( 1, min( 100, (int) ( $filters['per_page'] ?? 25 ) ) );
 		$page     = max( 1, (int) ( $filters['page'] ?? 1 ) );
@@ -80,15 +85,15 @@ class NotificationLog {
 		// phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- live notification history.
 		$total = (int) $wpdb->get_var(
 			$wpdb->prepare(
-				'SELECT COUNT(*) FROM %i WHERE ( %s = \'\' OR channel = %s ) AND ( %s = \'\' OR event_type = %s ) AND ( %s = \'\' OR status = %s )',
-				$this->tbl(), $channel, $channel, $type, $type, $status, $status
+				'SELECT COUNT(*) FROM %i WHERE ( %s = \'\' OR channel = %s ) AND ( %s = \'\' OR event_type = %s ) AND ( %s = \'\' OR status = %s ) AND ( %s = \'\' OR recipient = %s ) AND ( %s = \'\' OR created_at >= %s )',
+				$this->tbl(), $channel, $channel, $type, $type, $status, $status, $to, $to, $since, $since
 			)
 		);
 
 		$rows = $wpdb->get_results(
 			$wpdb->prepare(
-				'SELECT * FROM %i WHERE ( %s = \'\' OR channel = %s ) AND ( %s = \'\' OR event_type = %s ) AND ( %s = \'\' OR status = %s ) ORDER BY id DESC LIMIT %d OFFSET %d',
-				$this->tbl(), $channel, $channel, $type, $type, $status, $status, $per_page, $offset
+				'SELECT * FROM %i WHERE ( %s = \'\' OR channel = %s ) AND ( %s = \'\' OR event_type = %s ) AND ( %s = \'\' OR status = %s ) AND ( %s = \'\' OR recipient = %s ) AND ( %s = \'\' OR created_at >= %s ) ORDER BY id DESC LIMIT %d OFFSET %d',
+				$this->tbl(), $channel, $channel, $type, $type, $status, $status, $to, $to, $since, $since, $per_page, $offset
 			),
 			ARRAY_A
 		);
@@ -111,6 +116,101 @@ class NotificationLog {
 			'page'     => $page,
 			'per_page' => $per_page,
 		);
+	}
+
+	/**
+	 * History added up by event type, from the newest {@see GROUP_ROWS} rows of the window that pass the filters, so the
+	 * work stays the same however long the history is.
+	 *
+	 * @param array<string, mixed> $filters since (required, `Y-m-d H:i:s`, UTC), channel|type|status|recipient.
+	 * @return array<int, array<string, mixed>> Newest first: event_type, emails (rows), times (different events), failed,
+	 *                                          skipped, severity, first_at, last_at, latest_id.
+	 */
+	public function groups( array $filters ): array {
+		global $wpdb;
+		$channel = (string) ( $filters['channel'] ?? '' );
+		$type    = (string) ( $filters['type'] ?? '' );
+		$status  = (string) ( $filters['status'] ?? '' );
+		$to      = (string) ( $filters['recipient'] ?? '' );
+		$since   = (string) ( $filters['since'] ?? '' );
+
+		// The window walks the created_at index from its newest end and stops at the limit. An event sent to several
+		// recipients is several rows and one time; a row without an event counts by itself.
+		$rows = $wpdb->get_results( // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- live notification history.
+			$wpdb->prepare(
+				'SELECT event_type, COUNT(*) AS emails, COUNT(DISTINCT CASE WHEN event_id > 0 THEN event_id ELSE id + 1000000000000 END) AS times, SUM(CASE WHEN status = %s THEN 1 ELSE 0 END) AS failed, SUM(CASE WHEN status = %s THEN 1 ELSE 0 END) AS skipped, MAX(severity) AS severity, MIN(created_at) AS first_at, MAX(created_at) AS last_at, MAX(id) AS latest_id FROM ( SELECT id, event_id, event_type, severity, status, created_at FROM %i WHERE created_at >= %s AND ( %s = \'\' OR channel = %s ) AND ( %s = \'\' OR event_type = %s ) AND ( %s = \'\' OR status = %s ) AND ( %s = \'\' OR recipient = %s ) ORDER BY created_at DESC, id DESC LIMIT %d ) AS recent GROUP BY event_type ORDER BY latest_id DESC',
+				self::STATUS_FAILED,
+				self::STATUS_SKIPPED,
+				$this->tbl(),
+				$since,
+				$channel,
+				$channel,
+				$type,
+				$type,
+				$status,
+				$status,
+				$to,
+				$to,
+				self::GROUP_ROWS
+			),
+			ARRAY_A
+		);
+		return is_array( $rows ) ? $rows : array();
+	}
+
+	/**
+	 * Some rows by their ids.
+	 *
+	 * @param int[] $ids Row ids, at most a page of them.
+	 * @return array<int, array<string, mixed>> id => row.
+	 */
+	public function rows( array $ids ): array {
+		global $wpdb;
+		$ids = array_values( array_filter( array_map( 'intval', $ids ) ) );
+		if ( ! $ids ) {
+			return array();
+		}
+		$rows = $wpdb->get_results( $wpdb->prepare( 'SELECT id, channel, recipient, subject, summary, status FROM %i WHERE id IN ( ' . implode( ', ', array_fill( 0, count( $ids ), '%d' ) ) . ' )', array_merge( array( $this->tbl() ), $ids ) ), ARRAY_A ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared -- placeholders only.
+		$out  = array();
+		foreach ( (array) $rows as $row ) {
+			$out[ (int) $row['id'] ] = $row;
+		}
+		return $out;
+	}
+
+	/**
+	 * Emails about one alert (not the collected ones) after a row, newest first. A collected email of alerts the hourly
+	 * limit held counts when one of them was critical.
+	 *
+	 * @param int    $after Row id.
+	 * @param string $since `Y-m-d H:i:s`, UTC.
+	 * @param int    $limit The most rows.
+	 * @return array<int, array<string, mixed>>
+	 */
+	public function alerts_after( int $after, string $since, int $limit ): array {
+		global $wpdb;
+		$rows = $wpdb->get_results( // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- live notification history.
+			$wpdb->prepare(
+				'SELECT id, event_id, event_type, severity, recipient, subject, summary, status, created_at FROM %i WHERE id > %d AND created_at >= %s AND status <> %s AND event_type <> %s AND ( event_type NOT LIKE %s OR ( event_type = %s AND severity >= %d ) ) ORDER BY id DESC LIMIT %d',
+				$this->tbl(),
+				$after,
+				$since,
+				self::STATUS_SKIPPED,
+				'notifications.test',
+				$wpdb->esc_like( 'notifications.' ) . '%',
+				'notifications.held',
+				EventCatalog::SEV_CRITICAL,
+				$limit
+			),
+			ARRAY_A
+		);
+		return is_array( $rows ) ? $rows : array();
+	}
+
+	/** The newest row's id, 0 when there is none. */
+	public function max_id(): int {
+		global $wpdb;
+		return (int) $wpdb->get_var( $wpdb->prepare( 'SELECT MAX(id) FROM %i', $this->tbl() ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- live notification history.
 	}
 
 	/**

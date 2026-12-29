@@ -46,6 +46,8 @@ final class EventCatalog {
 	public const WAF_BRUTEFORCE   = 'waf.bruteforce';
 	public const WAF_BAN_ADDED    = 'waf.ban.added';
 	public const WAF_BAN_REMOVED  = 'waf.ban.removed';
+	/* A banned address tried again and was turned away (1.7.0): info level, never emailed. Other files use the literal. */
+	public const WAF_BAN_REFUSED  = 'waf.ban.refused';
 	public const WAF_GEO_BLOCK    = 'waf.geo.block';
 	public const GEO_BLOCK_ADDED  = 'waf.geo.escalation';
 	public const WAF_BOT_BLOCK    = 'waf.bot.block';
@@ -55,6 +57,26 @@ final class EventCatalog {
 	public const WAF_CAMPAIGN_LIMIT = 'waf.campaign_limit';
 	public const WAF_VIRTUAL_PATCH = 'waf.vpatch';
 	public const PATCH_GAP_PROTECTED = 'waf.patchgap.protected';
+
+	/*
+	 * WooCommerce checkout protection (KAN-289, see Modules\Firewall\CheckoutGuard). New in 1.7.0: other files use the
+	 * literals (or CheckoutGuard's own constants), so a request that still has the previous EventCatalog loaded during an
+	 * update never needs these. `paused`, `brake_on` and `brake_off` are written from slice 2 (KAN-290).
+	 */
+	public const CHECKOUT_WOULD_PAUSE = 'woo.checkout.would_pause';
+	public const CHECKOUT_WOULD_BRAKE = 'woo.checkout.would_brake';
+	public const CHECKOUT_PAUSED      = 'woo.checkout.paused';
+	public const CHECKOUT_BRAKE_ON    = 'woo.checkout.brake_on';
+	public const CHECKOUT_BRAKE_OFF   = 'woo.checkout.brake_off';
+	/** A pause could not be stored (KAN-290): at most once an hour, a warning so the owner fixes the folder. */
+	public const CHECKOUT_PAUSE_FAILED = 'woo.checkout.pause_failed';
+	/** During a checkout brake a guest's check was let through: an untrusted proxy (KAN-290). */
+	public const CHECKOUT_VERIFY_SKIPPED = 'woo.checkout.verify_skipped';
+
+	/* Password guessing spread over many addresses, and a CAPTCHA provider that could not answer. */
+	public const LOGIN_VERIFY_WOULD  = 'login.stuffing.would_verify';
+	public const LOGIN_VERIFY_ON     = 'login.stuffing.verify_on';
+	public const CAPTCHA_UNREACHABLE = 'auth.captcha.unreachable';
 
 	/* Scanner / integrity. */
 	public const SCAN_STARTED     = 'scan.started';
@@ -250,6 +272,12 @@ final class EventCatalog {
 			self::LOGIN_FAILED,
 			self::LOGIN_BLOCKED,
 			self::TWOFA_FAILED,
+			'wp.app_password.created', // A new way into an account.
+			self::CHECKOUT_PAUSE_FAILED,
+			self::CHECKOUT_VERIFY_SKIPPED,
+			self::CHECKOUT_BRAKE_ON, // The owner is told once when a brake starts (mode on only).
+			self::LOGIN_VERIFY_ON,
+			self::CAPTCHA_UNREACHABLE,
 			self::PASSKEY_LOGIN_FAILED,
 			self::BREACHED_PASSWORD_DETECTED,
 			self::WAF_RATE_LIMIT,
@@ -306,6 +334,13 @@ final class EventCatalog {
 			self::REST_LEARNING,
 			self::LOGIN_URL_ENABLED,
 			self::LOGIN_URL_DISABLED,
+			// Checkout protection: recorded and shown, never an email of its own at the default alert level (warning). The
+			// start of a brake is the exception and is listed with the warnings.
+			self::CHECKOUT_WOULD_PAUSE,
+			self::CHECKOUT_WOULD_BRAKE,
+			self::CHECKOUT_PAUSED,
+			self::CHECKOUT_BRAKE_OFF,
+			self::LOGIN_VERIFY_WOULD,
 		);
 
 		if ( in_array( $type, $critical, true ) ) {

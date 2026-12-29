@@ -149,6 +149,10 @@ class EventThrottle {
 			);
 		}
 
+		// A window of requests that were only watched is reported as such; one blocked request ends that.
+		$watched                    = ! empty( $context['audit_only'] ) || ! empty( $context['detection_only'] );
+		$entries[ $id ]['watching'] = $watched && ( 0 === (int) $entries[ $id ]['count'] || ! empty( $entries[ $id ]['watching'] ) );
+
 		$entries[ $id ]['count'] = (int) $entries[ $id ]['count'] + 1;
 		$allow                   = $entries[ $id ]['count'] <= self::LIMITS[ $key ];
 		if ( ! $allow ) {
@@ -307,7 +311,7 @@ class EventThrottle {
 				'kept'             => self::LIMITS[ (string) ( $state['key'] ?? '' ) ] ?? 0,
 				'window_start'     => gmdate( 'Y-m-d H:i:s', $start ),
 				'window_end'       => gmdate( 'Y-m-d H:i:s', $last ),
-			),
+			) + ( empty( $state['watching'] ) ? array() : array( 'audit_only' => true ) ),
 		);
 	}
 }

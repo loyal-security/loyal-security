@@ -31,6 +31,15 @@ class Deactivator {
 	 *                           from the main site, which owns it (KAN-82).
 	 */
 	public static function deactivate( bool $network_wide = false ): void {
+		// Alerts held for a combined email go now: nothing would send them once the plugin is off.
+		try {
+			$notifications = \LoyalSecurity\Plugin::instance()->module( 'notifications' );
+			if ( $notifications && method_exists( $notifications, 'send_held_now' ) ) {
+				$notifications->send_held_now();
+			}
+		} catch ( \Throwable $e ) { // phpcs:ignore Generic.CodeAnalysis.EmptyStatement
+		}
+
 		Cron::unschedule_all();
 
 		// Graceful degradation: never leave the site locked in Under Attack Mode if the

@@ -75,6 +75,7 @@ class Installer {
 	 */
 	public static function register_hooks(): void {
 		add_action( self::FINDINGS_INDEX_HOOK, array( self::class, 'build_findings_index' ) );
+		add_action( 'loyalsec_adopt_repair_hashes', array( \LoyalSecurity\Modules\Incident\RepairBackup::class, 'run_adoption' ) );
 		add_action( 'admin_init', array( self::class, 'maybe_heal_findings_index' ), 20 );
 	}
 
@@ -82,6 +83,10 @@ class Installer {
 	 * Create/upgrade all tables if the stored version is behind.
 	 */
 	public static function maybe_install(): void {
+		// Not part of the database pass: a site already at this version needs it too.
+		if ( method_exists( \LoyalSecurity\Modules\Incident\RepairBackup::class, 'maybe_schedule_adoption' ) ) {
+			\LoyalSecurity\Modules\Incident\RepairBackup::maybe_schedule_adoption();
+		}
 		if ( LOYALSEC_DB_VERSION === get_option( self::VERSION_OPTION, '' ) ) {
 			return;
 		}
@@ -117,7 +122,8 @@ class Installer {
 	 * only when every step is done.
 	 */
 	private static function run_pass(): void {
-		$schema = self::install();
+		$previous = (string) get_option( self::VERSION_OPTION, '' );
+		$schema   = self::install();
 		Cron::clear_retired_events();
 		Assets::remove_legacy_htaccess();
 		if ( ! $schema ) {
@@ -125,6 +131,10 @@ class Installer {
 			// version must not be recorded. The pass claim stays, so the whole pass is retried when it is due.
 			\LoyalSecurity\Support\Debug::log( 'database upgrade postponed - a table could not be created' );
 			return;
+		}
+		// Alerts are delivered differently from database version 1.4.5: an existing site is told once.
+		if ( '' !== $previous && version_compare( $previous, '1.4.5', '<' ) ) {
+			add_option( 'loyalsec_notif_explain', 1, '', false );
 		}
 		if ( self::upgrade_data() ) {
 			self::record_version();
@@ -477,6 +487,32 @@ class Installer {
 			KEY channel (channel),
 			KEY status (status),
 			KEY created_at (created_at)
+		) {$charset};";
+
+		// Alerts held back to be sent together (see Modules\Notifications\Outbox).
+		$queries[] = "CREATE TABLE {$prefix}outbox (
+			id BIGINT(20) UNSIGNED NOT NULL AUTO_INCREMENT,
+			bucket VARCHAR(20) NOT NULL DEFAULT '',
+			recipient VARCHAR(191) NOT NULL DEFAULT '',
+			group_key CHAR(40) NOT NULL DEFAULT '',
+			event_type VARCHAR(64) NOT NULL DEFAULT '',
+			severity SMALLINT(5) UNSIGNED NOT NULL DEFAULT 10,
+			event_id BIGINT(20) UNSIGNED NOT NULL DEFAULT 0,
+			hits INT(10) UNSIGNED NOT NULL DEFAULT 1,
+			scan_id VARCHAR(64) NOT NULL DEFAULT '',
+			user_id BIGINT(20) UNSIGNED NOT NULL DEFAULT 0,
+			ip VARCHAR(45) NOT NULL DEFAULT '',
+			title VARCHAR(255) NOT NULL DEFAULT '',
+			detail VARCHAR(600) NOT NULL DEFAULT '',
+			first_at DATETIME NOT NULL DEFAULT '0000-00-00 00:00:00',
+			last_at DATETIME NOT NULL DEFAULT '0000-00-00 00:00:00',
+			due_at DATETIME NOT NULL DEFAULT '0000-00-00 00:00:00',
+			claim VARCHAR(32) NOT NULL DEFAULT '',
+			claimed_at DATETIME NULL,
+			attempts SMALLINT(5) UNSIGNED NOT NULL DEFAULT 0,
+			PRIMARY KEY  (id),
+			KEY bucket_group (bucket, group_key),
+			KEY claim (claim, due_at)
 		) {$charset};";
 
 		// Active sessions tracking.

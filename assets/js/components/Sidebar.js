@@ -43,9 +43,8 @@ export const ROUTES = [
 
 	{ key: 'agency', label: __( 'Agency & Hub', 'loyal-security' ), icon: '🏢', group: 'Agency & Hub', pro: true },
 
-	// Deliberately visible on Pro too — this is also how an admin re-runs the wizard to switch
-	// site-type/protection-level presets later, not just a first-run/upsell screen.
-	{ key: 'onboarding', label: __( 'Setup Wizard', 'loyal-security' ), icon: '🚀', group: 'Administration' },
+	// Also visible on Pro: the page shows the stored choices, so it can be opened again to change them.
+	{ key: 'onboarding', label: __( 'Quick setup', 'loyal-security' ), icon: '🚀', group: 'Administration' },
 	{ key: 'notifications', label: __( 'Notifications', 'loyal-security' ), icon: '🔔', group: 'Administration' },
 	{ key: 'integrations', label: __( 'Integrations', 'loyal-security' ), icon: '🔌', group: 'Administration' },
 	{ key: 'reporting', label: __( 'Reporting', 'loyal-security' ), icon: '📄', group: 'Administration', pro: true },

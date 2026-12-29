@@ -13,7 +13,7 @@ import { __, sprintf } from './i18n.js';
  */
 export const WAF_EVENT_TYPES = [
 	'waf.block', 'waf.vpatch', 'waf.bruteforce', 'waf.ddos', 'waf.ratelimit', 'waf.query_cardinality', 'waf.filter_cap',
-	'waf.campaign_limit', 'waf.geo.block', 'waf.geo.escalation', 'waf.bot.block', 'waf.ban.added', 'waf.ban.removed',
+	'waf.campaign_limit', 'waf.geo.block', 'waf.geo.escalation', 'waf.bot.block', 'waf.ban.added', 'waf.ban.refused', 'waf.ban.removed',
 	'waf.patchgap.protected',
 ];
 

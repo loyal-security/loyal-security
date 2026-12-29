@@ -777,7 +777,7 @@ export function ScanPanel( { defaultTab } ) {
 		const facts = [];
 		if ( e.fixed_in ) facts.push( sprintf( /* translators: %s: plugin or theme version that fixes the vulnerability. */ __( 'Update to %s', 'loyal-security' ), e.fixed_in ) );
 		else facts.push( __( 'No fixed version is known yet', 'loyal-security' ) );
-		if ( null !== e.cvss ) facts.push( sprintf( /* translators: %s: CVSS score, for example 8.1. */ __( 'CVSS %s', 'loyal-security' ), e.cvss.toFixed( 1 ) ) );
+		if ( null !== e.cvss ) facts.push( sprintf( /* translators: %s: CVSS score, 0 to 10. */ __( 'CVSS %s', 'loyal-security' ), e.cvss.toFixed( 1 ) ) );
 		if ( e.severity_label ) facts.push( feedSeverity( e.severity_label ) );
 		return h( 'tr', { key, className: nested ? 'ts-vuln-entry' : undefined },
 			h( 'td', null, h( Badge, { tone: severityTone( e.severity ) }, severityLabel( e.severity ) ) ),

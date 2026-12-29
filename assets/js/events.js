@@ -74,7 +74,18 @@ const EVENT_META = {
 	'waf.geo.block':   { icon: '🌍', label: __( 'Request from blocked country', 'loyal-security' ) },
 	'waf.bot.block':   { icon: '🤖', label: __( 'Malicious bot blocked', 'loyal-security' ) },
 	'waf.ban.added':   { icon: '⛔', label: __( 'IP address banned', 'loyal-security' ) },
+	'notifications.digest': { icon: '🌙', label: __( 'Alerts held during quiet hours', 'loyal-security' ) },
+	'waf.ban.refused': { icon: '🚫', label: __( 'Banned visitor refused', 'loyal-security' ) },
 	'waf.ban.removed': { icon: '✅', label: __( 'IP ban lifted', 'loyal-security' ) },
+
+	// WooCommerce checkout protection (KAN-289 counting; KAN-290 in mode on: the per-address pause and the shop-wide brake).
+	'woo.checkout.would_pause': { icon: '💳', label: __( 'Checkout would have been paused', 'loyal-security' ) },
+	'woo.checkout.would_brake': { icon: '🛑', label: __( 'Checkout brake would have started', 'loyal-security' ) },
+	'woo.checkout.paused': { icon: '💳', label: __( 'Checkout paused for one address', 'loyal-security' ) },
+	'woo.checkout.pause_failed': { icon: '⚠️', label: __( 'A checkout pause could not be saved', 'loyal-security' ) },
+	'woo.checkout.brake_on': { icon: '🛑', label: __( 'Checkout brake started', 'loyal-security' ) },
+	'woo.checkout.brake_off': { icon: '✅', label: __( 'Checkout brake ended', 'loyal-security' ) },
+	'woo.checkout.verify_skipped': { icon: '⚠️', label: __( 'Checkout check skipped', 'loyal-security' ) },
 
 	// Authentication.
 	'auth.login.success':     { icon: '🔓', label: __( 'Successful sign-in', 'loyal-security' ) },
@@ -85,6 +96,9 @@ const EVENT_META = {
 	'auth.2fa.success':       { icon: '🔐', label: __( 'Two-factor verified', 'loyal-security' ) },
 	'auth.password.rejected': { icon: '🔑', label: __( 'Weak password rejected', 'loyal-security' ) },
 	'auth.session.destroyed': { icon: '🚪', label: __( 'Session ended', 'loyal-security' ) },
+	'auth.captcha.unreachable': { icon: '⚠️', label: __( 'The CAPTCHA provider could not be reached', 'loyal-security' ) },
+	'login.stuffing.would_verify': { icon: '🔑', label: __( 'Sign-in verification would have started', 'loyal-security' ) },
+	'login.stuffing.verify_on': { icon: '🔑', label: __( 'Sign-ins need verification for a while', 'loyal-security' ) },
 
 	// Scanner / integrity.
 	'scan.started':      { icon: '🔬', label: __( 'Malware scan started', 'loyal-security' ) },
@@ -237,6 +251,21 @@ const EVENT_META = {
 	'scanner.vuln_autopatch_failed': { icon: '🩹', label: __( 'Automatic vulnerability update failed', 'loyal-security' ) },
 	'scanner.vuln_autoupdate_blocked': { icon: '🩹', label: __( 'Automatic vulnerability update held back', 'loyal-security' ) },
 	'test.audit_chain': { icon: '🧪', label: __( 'Audit chain self-test', 'loyal-security' ) },
+
+	// Notification types with the same names as their alerts (Modules/Notifications/GuideTexts.php, EventGuide.php).
+	'wp.app_password.created': { icon: '🗝️', label: __( 'An application password was created', 'loyal-security' ) },
+	'wp.file.edited': { icon: '✏️', label: __( 'A file was edited in the dashboard', 'loyal-security' ) },
+	'attack.surge': { icon: '🌊', label: __( 'Many attacks are being blocked', 'loyal-security' ) },
+	'settings.protection_weakened': { icon: '🔓', label: __( 'A protection was switched off or lowered', 'loyal-security' ) },
+	'firewall.disabled': { icon: '🔓', label: __( 'The firewall was switched off', 'loyal-security' ) },
+	'firewall.allowlist_changed': { icon: '📝', label: __( 'The firewall allow list was changed', 'loyal-security' ) },
+	'sentinel.crawler_learned': { icon: '🤖', label: __( 'A search crawler network was recognised', 'loyal-security' ) },
+	'sentinel.crawler_removed': { icon: '🤖', label: __( 'A recognised crawler network was removed', 'loyal-security' ) },
+	'audit.erasure_unverified': { icon: '❔', label: __( 'An erasure in the audit log could not be verified', 'loyal-security' ) },
+	'audit.erasures_adopted': { icon: '🔏', label: __( 'Earlier privacy erasures were accepted', 'loyal-security' ) },
+	'notifications.recipient_unreachable': { icon: '📭', label: __( 'A last alert could not be delivered', 'loyal-security' ) },
+	'notifications.rules_changed': { icon: '🔔', label: __( 'Notification rules were changed', 'loyal-security' ) },
+	'agency.hub_sites_stale': { icon: '🛰️', label: __( 'Sites stopped reporting to your Agency Hub', 'loyal-security' ) },
 };
 
 const SEVERITY_LABELS = { 40: __( 'Critical', 'loyal-security' ), 30: __( 'Warning', 'loyal-security' ), 20: __( 'Notice', 'loyal-security' ), 10: __( 'Info', 'loyal-security' ) };
@@ -427,6 +456,9 @@ export function describeEvent( ev ) {
 				? sprintf( /* translators: %s: technical reason. */ __( 'An automated client identified as a bad bot was blocked (%s).', 'loyal-security' ), ctx.reason )
 				: __( 'An automated client identified as a bad bot was blocked.', 'loyal-security' );
 			break;
+		case 'waf.ban.refused':
+			summary = sprintf( /* translators: %s: IP address. */ __( '%s is banned and was turned away again.', 'loyal-security' ), ev.ip || __( 'An address', 'loyal-security' ) );
+			break;
 		case 'waf.ban.added': {
 			title = __( 'IP address banned', 'loyal-security' );
 			const who = ev.ip || __( 'An address', 'loyal-security' );
@@ -440,6 +472,53 @@ export function describeEvent( ev ) {
 			}
 			break;
 		}
+		case 'woo.checkout.would_pause':
+			title = __( 'Checkout would have been paused', 'loyal-security' );
+			if ( 'untrusted_proxy' === ctx.not_paused ) {
+				summary = __( 'Payments from one address looked like card testing, but the address is a proxy that is not in Trusted proxies, so it was not paused: that would have paused every visitor behind it. Add the proxy under Firewall > Trusted proxies so each visitor is counted on their own.', 'loyal-security' );
+				break;
+			}
+			summary = 'identities' === ctx.checkout_rule
+				? sprintf( /* translators: 1: declined payments, 2: different billing emails. */ __( 'One address had %1$s declined payments in an hour from %2$s different billing emails, which looks like card testing. Checkout protection is only counting for now, so nothing was blocked.', 'loyal-security' ), ctx.declined_payments, ctx.billing_emails )
+				: ( 'failures' === ctx.checkout_rule
+					? sprintf( /* translators: %s: declined payments. */ __( 'One address had %s declined payments in an hour, which looks like card testing. Checkout protection is only counting for now, so nothing was blocked.', 'loyal-security' ), ctx.declined_payments )
+					: sprintf( /* translators: %s: unpaid payment attempts. */ __( 'One address made %s payment attempts in half an hour without paying, which looks like card testing. Checkout protection is only counting for now, so nothing was blocked.', 'loyal-security' ), ctx.unpaid_attempts ) );
+			break;
+		case 'woo.checkout.pause_failed':
+			title = __( 'A checkout pause could not be saved', 'loyal-security' );
+			summary = 'brake' === ctx.checkout_rule
+				? __( 'The shop\'s checkouts looked like a card-testing run, but the checkout brake could not be saved in the plugin\'s private folder, so it did not start. Checkouts keep working; make sure the folder is writable.', 'loyal-security' )
+				: __( 'Payments from one address looked like card testing, but the pause could not be saved in the plugin\'s private folder, so nothing was paused. Checkouts keep working; make sure the folder is writable.', 'loyal-security' );
+			break;
+		case 'woo.checkout.brake_on':
+			title = __( 'Checkout brake started', 'loyal-security' );
+			summary = sprintf( /* translators: 1: unpaid attempts, 2: all attempts, 3: addresses with declined payments, 4: minutes. */ __( '%1$s of the last %2$s card payment attempts in half an hour were not paid, far more than usual for this hour, with declined payments from %3$s different addresses. For %4$s minutes guests and customers who have not paid before are asked for a quick check before paying by card.', 'loyal-security' ), ctx.unpaid_attempts, ctx.all_attempts, ctx.decline_addresses, ctx.brake_minutes );
+			break;
+		case 'woo.checkout.brake_off':
+			title = __( 'Checkout brake ended', 'loyal-security' );
+			summary = 'manual' === ctx.end_reason
+				? sprintf( /* translators: %s: minutes. */ __( 'An administrator ended the checkout brake after %s minutes. Guests and customers who have not paid before are no longer asked for a check.', 'loyal-security' ), ctx.brake_minutes )
+				: sprintf( /* translators: %s: minutes. */ __( 'The checkout brake ended by itself after %s minutes. Guests and customers who have not paid before are no longer asked for a check.', 'loyal-security' ), ctx.brake_minutes );
+			break;
+		case 'woo.checkout.verify_skipped':
+			title = __( 'Checkout check skipped', 'loyal-security' );
+			summary = __( 'During the checkout brake a visitor came through a proxy that is not in Trusted proxies, so they were not asked for a check: that would have asked everyone behind it. Add the proxy under Firewall > Trusted proxies.', 'loyal-security' );
+			break;
+		case 'woo.checkout.paused':
+			title = __( 'Checkout paused for one address', 'loyal-security' );
+			summary = 'identities' === ctx.checkout_rule
+				? sprintf( /* translators: 1: declined payments, 2: different billing emails, 3: minutes. */ __( 'One address had %1$s declined payments in an hour from %2$s different billing emails, which looks like card testing. Its card payments are paused for %3$s minutes.', 'loyal-security' ), ctx.declined_payments, ctx.billing_emails, ctx.pause_minutes )
+				: ( 'failures' === ctx.checkout_rule
+					? sprintf( /* translators: 1: declined payments, 2: minutes. */ __( 'One address had %1$s declined payments in an hour, which looks like card testing. Its card payments are paused for %2$s minutes.', 'loyal-security' ), ctx.declined_payments, ctx.pause_minutes )
+					: sprintf( /* translators: 1: unpaid payment attempts, 2: minutes. */ __( 'One address made %1$s payment attempts in half an hour without paying, which looks like card testing. Its card payments are paused for %2$s minutes.', 'loyal-security' ), ctx.unpaid_attempts, ctx.pause_minutes ) );
+			if ( 'external' === ctx.checkout_rule ) {
+				summary = sprintf( /* translators: %s: minutes. */ __( 'Another security check asked for a pause on one address. Its card payments are paused for %s minutes.', 'loyal-security' ), ctx.pause_minutes );
+			}
+			break;
+		case 'woo.checkout.would_brake':
+			title = __( 'Checkout brake would have started', 'loyal-security' );
+			summary = sprintf( /* translators: 1: unpaid attempts, 2: all attempts, 3: addresses with declined payments. */ __( '%1$s of the last %2$s card payment attempts in half an hour were not paid, far more than usual for this hour, with declined payments from %3$s different addresses. Checkout protection is only counting for now, so nothing was changed for your customers.', 'loyal-security' ), ctx.unpaid_attempts, ctx.all_attempts, ctx.decline_addresses );
+			break;
 		case 'scan.finding':
 			title = __( 'Malware detected', 'loyal-security' );
 			summary = __( 'The scanner flagged a file matching a known malware or web-shell signature. Review it under Quarantine.', 'loyal-security' );

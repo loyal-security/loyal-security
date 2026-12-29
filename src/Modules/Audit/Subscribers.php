@@ -18,12 +18,18 @@ class Subscribers {
 
 	private Logger $logger;
 
+	/** Whether an outgoing email is being looked at, so that one sent meanwhile is not looked at in turn. */
+	private bool $watching_mail = false;
+
 	public function __construct( Logger $logger ) {
 		$this->logger = $logger;
 	}
 
 	public function register(): void {
 		// Plugins.
+		// Noted before the active plugin list is written, to tell an activation from a direct edit of that list.
+		add_action( 'activate_plugin', array( $this, 'plugin_activating' ), 10, 1 );
+		add_action( 'deactivate_plugin', array( $this, 'plugin_deactivating' ), 10, 1 );
 		add_action( 'activated_plugin', array( $this, 'plugin_activated' ), 10, 1 );
 		add_action( 'deactivated_plugin', array( $this, 'plugin_deactivated' ), 10, 1 );
 		add_action( 'upgrader_process_complete', array( $this, 'upgrader_complete' ), 10, 2 );
@@ -65,18 +71,43 @@ class Subscribers {
 		add_filter( 'pre_schedule_event', array( $this, 'cron_pre_scheduled' ), 10, 2 );
 	}
 
+	/** @var array<string, true> Plugins WordPress announced it is activating in this request. */
+	private array $activating = array();
+
+	/** @var array<string, true> Plugins WordPress announced it is deactivating in this request. */
+	private array $deactivating = array();
+
+	/** Whether WordPress activated or deactivated any plugin the normal way in this request. */
+	private bool $plugin_switched = false;
+
+	/**
+	 * @param string $plugin Plugin file.
+	 */
+	public function plugin_activating( $plugin ): void {
+		$this->activating[ (string) $plugin ] = true;
+		$this->plugin_switched                = true;
+	}
+
+	/**
+	 * @param string $plugin Plugin file.
+	 */
+	public function plugin_deactivating( $plugin ): void {
+		$this->deactivating[ (string) $plugin ] = true;
+		$this->plugin_switched                  = true;
+	}
+
 	/**
 	 * @param string $plugin Plugin file.
 	 */
 	public function plugin_activated( $plugin ): void {
-		$this->logger->log( EventCatalog::PLUGIN_ACTIVATED, array( 'plugin' => (string) $plugin ) );
+		$this->logger->log( EventCatalog::PLUGIN_ACTIVATED, array( 'plugin' => (string) $plugin ), EventCatalog::SEV_CRITICAL );
 	}
 
 	/**
 	 * @param string $plugin Plugin file.
 	 */
 	public function plugin_deactivated( $plugin ): void {
-		$this->logger->log( EventCatalog::PLUGIN_DEACTIVATED, array( 'plugin' => (string) $plugin ) );
+		$this->logger->log( EventCatalog::PLUGIN_DEACTIVATED, array( 'plugin' => (string) $plugin ), EventCatalog::SEV_CRITICAL );
 	}
 
 	/**
@@ -135,6 +166,10 @@ class Subscribers {
 	public function user_role_changed( $user_id, $role, $old_roles ): void {
 		// Highlight privilege escalation to administrator.
 		$severity = ( 'administrator' === $role ) ? EventCatalog::SEV_CRITICAL : EventCatalog::SEV_WARNING;
+		// A first role that gives no real powers (a new customer or subscriber) is routine.
+		if ( 'administrator' !== $role && ! (array) $old_roles && $this->is_low_privilege_role( (string) $role ) ) {
+			$severity = EventCatalog::SEV_INFO;
+		}
 		$this->logger->log(
 			EventCatalog::USER_ROLE_CHANGED,
 			array(
@@ -158,6 +193,37 @@ class Subscribers {
 				EventCatalog::SEV_CRITICAL
 			);
 		}
+	}
+
+	/**
+	 * Whether the owner's mute list and category boxes let an email about this plugin event through.
+	 *
+	 * @param string $type Event type.
+	 */
+	private function is_emailed_type( string $type ): bool {
+		$module = \LoyalSecurity\Plugin::instance()->module( 'notifications' );
+		if ( ! $module || ! method_exists( $module, 'get_setting' ) ) {
+			return true;
+		}
+		if ( in_array( $type, (array) $module->get_setting( 'muted_events', array() ), true ) ) {
+			return false;
+		}
+		$categories = (array) $module->get_setting( 'email_categories', array() );
+		return ! $categories || in_array( 'wp', $categories, true );
+	}
+
+	/**
+	 * Whether a role can do no more than read and write its own drafts. An unknown role is not taken to be harmless.
+	 *
+	 * @param string $role Role slug.
+	 */
+	private function is_low_privilege_role( string $role ): bool {
+		$object = get_role( $role );
+		if ( ! $object ) {
+			return false;
+		}
+		$harmless = array( 'read', 'level_0', 'level_1', 'edit_posts', 'delete_posts' );
+		return ! array_diff( array_keys( array_filter( (array) $object->capabilities ) ), $harmless );
 	}
 
 	/**
@@ -284,6 +350,34 @@ class Subscribers {
 	 * @return array<string,mixed>
 	 */
 	public function mail_sent( array $atts ): array {
+		// The watch never stops a message: not even when the plugin's files are being swapped under it.
+		try {
+			// The plugin's own emails are not watched: an alert about outgoing mail would set off the next one.
+			if ( method_exists( '\\LoyalSecurity\\Modules\\Notifications\\EmailLayout', 'take_own' ) && \LoyalSecurity\Modules\Notifications\EmailLayout::take_own() ) {
+				return $atts;
+			}
+			// Nor one that something sends in answer to what is recorded here.
+			if ( $this->watching_mail ) {
+				return $atts;
+			}
+			$this->watching_mail = true;
+			try {
+				$this->watch_mail( $atts );
+			} finally {
+				$this->watching_mail = false;
+			}
+		} catch ( \Throwable $e ) {
+			try {
+				\LoyalSecurity\Support\Debug::log( 'outgoing mail not watched: ' . $e->getMessage() );
+			} catch ( \Throwable $ignored ) {
+				return $atts;
+			}
+		}
+		return $atts; // Always pass through.
+	}
+
+	/** @param array<string,mixed> $atts wp_mail args. */
+	private function watch_mail( array $atts ): void {
 		$transient_key = 'loyalsec_mail_rate';
 		$count         = (int) get_transient( $transient_key );
 		$count++;
@@ -311,8 +405,6 @@ class Subscribers {
 				EventCatalog::SEV_WARNING
 			);
 		}
-
-		return $atts; // Always pass through.
 	}
 
 	/**
@@ -333,7 +425,52 @@ class Subscribers {
 	 * @param mixed  $value     New value.
 	 */
 	public function option_updated( $option, $old_value, $value ): void {
+		if ( 'active_plugins' === $option ) {
+			$this->active_plugins_changed( (array) $old_value, (array) $value );
+			return;
+		}
 		$this->option_written( (string) $option, $value );
+	}
+
+	/**
+	 * An activation or deactivation already raises its own alert naming the plugin. A change of the list that WordPress's
+	 * own functions did not announce is reported as a critical setting change.
+	 *
+	 * @param array<mixed> $old Previous list.
+	 * @param array<mixed> $new New list.
+	 */
+	private function active_plugins_changed( array $old, array $new ): void {
+		$added   = array_values( array_diff( array_map( 'strval', $new ), array_map( 'strval', $old ) ) );
+		$removed = array_values( array_diff( array_map( 'strval', $old ), array_map( 'strval', $new ) ) );
+
+		$unannounced_added   = array_values( array_diff( $added, array_keys( $this->activating ) ) );
+		$unannounced_removed = array_values( array_diff( $removed, array_keys( $this->deactivating ) ) );
+
+		// Each announcement covers one write.
+		$this->activating   = array_diff_key( $this->activating, array_flip( $added ) );
+		$this->deactivating = array_diff_key( $this->deactivating, array_flip( $removed ) );
+
+		// Only the order changed: some plugins move themselves up the list while being switched on.
+		$reorder_of_a_switch = ! $added && ! $removed && $this->plugin_switched;
+
+		// Where the owner has switched the plugin's own alert off, the setting change is reported as it used to be.
+		$unheard = ( $added && ! $this->is_emailed_type( EventCatalog::PLUGIN_ACTIVATED ) ) || ( $removed && ! $this->is_emailed_type( EventCatalog::PLUGIN_DEACTIVATED ) );
+
+		if ( $reorder_of_a_switch || ( ( $added || $removed ) && ! $unannounced_added && ! $unannounced_removed && ! $unheard ) ) {
+			return;
+		}
+
+		$context = array(
+			'option'  => 'active_plugins',
+			'preview' => substr( serialize( $new ), 0, 200 ), // phpcs:ignore
+		);
+		if ( $unannounced_added ) {
+			$context['added_plugins'] = array_slice( $unannounced_added, 0, 10 );
+		}
+		if ( $unannounced_removed ) {
+			$context['removed_plugins'] = array_slice( $unannounced_removed, 0, 10 );
+		}
+		$this->logger->log( EventCatalog::CRITICAL_OPTION_CHANGED, $context, EventCatalog::SEV_CRITICAL );
 	}
 
 	/**
@@ -594,6 +731,12 @@ class Subscribers {
 		// An unregistered action is far more suspicious than a registered one.
 		global $wp_filter;
 		$registered = isset( $wp_filter[ 'wp_ajax_nopriv_' . $action ] );
+		// admin-ajax.php adds core's own public handlers only after admin_init, so they look unregistered here. The name is
+		// compared as sent: core runs no other spelling of it.
+		// phpcs:ignore WordPress.Security.NonceVerification.Recommended, WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- compared against two fixed strings only.
+		if ( in_array( wp_unslash( $_REQUEST['action'] ?? '' ), array( 'heartbeat', 'generate-password' ), true ) ) {
+			$registered = true;
+		}
 
 		// By default, skip registered endpoints — a plugin intentionally exposed them as
 		// public, so unauthenticated calls are expected normal behaviour (e.g. WooCommerce

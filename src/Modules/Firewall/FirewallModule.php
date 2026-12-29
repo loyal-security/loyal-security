@@ -148,6 +148,11 @@ class FirewallModule extends AbstractModule {
 			// The browser check a busy address with medium impact is asked instead of being banned (KAN-218): off, shadow
 			// (only counted: the event says what it would have done) or on.
 			'challenge_mode'                   => 'shadow',
+			// Checkout protection on WooCommerce (KAN-289, see CheckoutGuard): off, shadow (only counted: the log says when an
+			// address would have been paused) or on. In this release `on` still only counts; the pause comes with KAN-290.
+			'checkout_guard_mode'              => 'shadow',
+			// Password guessing spread over many addresses (see LoginStuffing): off, shadow (watch only) or on.
+			'login_stuffing_mode'              => 'shadow',
 			'ddos_burst'                       => 60,
 			'ddos_window'                      => 10,
 			'ddos_ban'                         => 900,
@@ -246,6 +251,11 @@ class FirewallModule extends AbstractModule {
 		// Which addresses real customers have been seen behind (signed-in visits, orders), so the burst shield can throttle
 		// such an address instead of banning it (KAN-217).
 		ImpactSignals::register_hooks();
+		// Payment outcomes of WooCommerce checkouts per address and shop-wide (card testing), WooCommerce only (KAN-289). A
+		// missing file must not take the rest of the firewall's hooks with it.
+		if ( class_exists( CheckoutGuard::class ) ) {
+			CheckoutGuard::register_hooks();
+		}
 		PrivacyText::register_hooks();
 
 		// Keep the WAF config file in sync whenever settings change.
@@ -257,7 +267,7 @@ class FirewallModule extends AbstractModule {
 		// whenever that snapshot could go stale, not just on settings save.
 		add_action( 'activated_plugin', array( $this, 'write_waf_config' ) );
 		add_action( 'deactivated_plugin', array( $this, 'write_waf_config' ) );
-		add_action( 'upgrader_process_complete', array( $this, 'write_waf_config' ) );
+		add_action( 'upgrader_process_complete', array( $this, 'write_waf_config_after_upgrade' ) );
 
 		// Keep the deployed Optimized-Mode bundle (uploads/loyal-security/waf-kernel/) in sync
 		// with this plugin's own WAF kernel source whenever it could have changed. `init` is the
@@ -315,6 +325,10 @@ class FirewallModule extends AbstractModule {
 
 		// Login brute-force protection (also gates banned IPs at the auth layer).
 		( new BruteForce( $this->settings(), $this->bans, $this->ip, $this->logger() ) )->register_hooks();
+		// Password guessing spread over many addresses: watched, and verification asked for a while.
+		if ( class_exists( LoginStuffing::class ) ) {
+			( new LoginStuffing( $this->settings(), $this->ip, $this->logger() ) )->register_hooks();
+		}
 
 		// Background bot-verification cron — unconditional, regardless of WAF mode (see the
 		// class docblock: a site running Optimized Mode never executes inspect_request() below,
@@ -499,6 +513,18 @@ class FirewallModule extends AbstractModule {
 			// Single write; triggers write_waf_config() once via update_option_loyalsec_settings.
 			$this->settings()->update_module( 'firewall', array( 'auto_whitelist_ips' => $auto ) );
 		}
+	}
+
+	/**
+	 * Whether the allowed-IP list (manual entries and the auto-added admin addresses) exempts this
+	 * visitor, for code outside the module (checkout protection, KAN-289). False while the firewall
+	 * module is off. See {@see whitelist_exempts()}.
+	 *
+	 * @param string $ip Client address as resolved by the plugin.
+	 */
+	public static function whitelists_address( string $ip ): bool {
+		$firewall = \LoyalSecurity\Plugin::instance()->module( 'firewall' );
+		return $firewall instanceof self && $firewall->whitelist_exempts( $ip );
 	}
 
 	/**
@@ -1462,11 +1488,29 @@ class FirewallModule extends AbstractModule {
 	 */
 	private function challenge_response( \LoyalSecurity\Waf\RequestContext $req, array $context ): void {
 		$this->logger()->log( EventCatalog::WAF_DDOS, $context );
+		self::browser_check_page( $req );
+	}
+
+	/**
+	 * Send the browser-check page and end the request (the page the burst shield answers with, also shown on the WooCommerce
+	 * checkout during a checkout brake, KAN-290). Logs nothing: the caller does. The visitor's browser answers it, gets a
+	 * pass bound to its address and browser family ({@see \LoyalSecurity\Waf\Challenge::check()}) and reloads the page.
+	 *
+	 * @param \LoyalSecurity\Waf\RequestContext $req    Request (its address and User-Agent are what the pass is bound to).
+	 * @param array<string,string>              $words  Translated words to use instead of {@see challenge_words()}' (same keys).
+	 * @param string                            $bind   What the challenge is bound to instead ('' for address and browser).
+	 * @param int                               $status HTTP status of the page.
+	 */
+	public static function browser_check_page( \LoyalSecurity\Waf\RequestContext $req, array $words = array(), string $bind = '', int $status = 503 ): void {
 		$page = \LoyalSecurity\Waf\Challenge::page(
-			\LoyalSecurity\Waf\Challenge::make_challenge( time(), \LoyalSecurity\Waf\Challenge::bind( $req ), TrustCookie::key() ),
+			\LoyalSecurity\Waf\Challenge::make_challenge( time(), '' !== $bind ? $bind : \LoyalSecurity\Waf\Challenge::bind( $req ), TrustCookie::key() ),
 			\LoyalSecurity\Waf\Challenge::is_https( $req ),
-			self::challenge_words()
+			array_merge( self::challenge_words(), $words )
 		);
+		if ( 0 === strpos( $bind, 'checkout|' ) && is_string( $page['body'] ) ) {
+			// The checkout's check is read on a phone: a margin, so the card does not touch the screen edges (the shared page has none).
+			$page['body'] = (string) preg_replace( '~</style>~', 'body{padding:16px;box-sizing:border-box}</style>', $page['body'], 1 );
+		}
 		// A page-cache plugin must not store the check and show it to the next visitor.
 		if ( ! defined( 'DONOTCACHEPAGE' ) ) {
 			define( 'DONOTCACHEPAGE', true ); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedConstantFound -- the constant the page-cache plugins read.
@@ -1475,7 +1519,7 @@ class FirewallModule extends AbstractModule {
 			// The site's own Content-Security-Policy would block the page's script; the page sets its own.
 			header_remove( 'Content-Security-Policy' );
 			header_remove( 'Content-Security-Policy-Report-Only' );
-			status_header( 503 );
+			status_header( $status );
 			foreach ( array_slice( $page['headers'], 1 ) as $line ) {
 				header( $line );
 			}
@@ -1537,6 +1581,9 @@ class FirewallModule extends AbstractModule {
 			}
 		}
 
+		// A checkout submit refused by a request limit is told to wait, in the form that checkout reads (KAN-327).
+		$this->answer_checkout_wait( $type, $status );
+
 		if ( EventCatalog::WAF_CAMPAIGN_LIMIT === $type ) {
 			wp_die(
 				wp_kses_post(
@@ -1591,6 +1638,37 @@ class FirewallModule extends AbstractModule {
 			esc_html__( 'Request blocked', 'loyal-security' ),
 			array( 'response' => absint( $status ) )
 		);
+	}
+
+	/**
+	 * End a refused checkout submit with an answer the checkout can show ({@see CheckoutWait}). Returns for every other
+	 * request, and when anything goes wrong, so the refusal page answers as before.
+	 *
+	 * @param string $type   Event type.
+	 * @param int    $status HTTP status.
+	 */
+	private function answer_checkout_wait( string $type, int $status ): void {
+		if ( 429 !== $status || headers_sent() ) {
+			return;
+		}
+		try {
+			// phpcs:disable WordPress.Security.NonceVerification, WordPress.Security.ValidatedSanitizedInput -- only compared with fixed names to choose the form of a refusal; never stored or printed.
+			$method = isset( $_SERVER['REQUEST_METHOD'] ) ? (string) $_SERVER['REQUEST_METHOD'] : '';
+			$path   = isset( $_SERVER['REQUEST_URI'] ) ? (string) strtok( (string) wp_unslash( $_SERVER['REQUEST_URI'] ), '?' ) : '';
+			$kind   = CheckoutWait::kind( $type, $status, $method, $path, wp_unslash( $_GET ), wp_unslash( $_POST ), $this->rest_path_prefix() );
+			// phpcs:enable WordPress.Security.NonceVerification, WordPress.Security.ValidatedSanitizedInput
+			$answer = '' === $kind ? null : CheckoutWait::answer( $kind, CheckoutWait::message() );
+			if ( null === $answer ) {
+				return;
+			}
+		} catch ( \Throwable $e ) {
+			return;
+		}
+		status_header( $answer['status'] );
+		header( 'Content-Type: application/json; charset=utf-8' );
+		header( 'Cache-Control: no-store, no-cache, must-revalidate, max-age=0, private' );
+		echo $answer['body']; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- JSON from wp_json_encode() of fixed text.
+		exit;
 	}
 
 	/* ----------------------------- Maintenance ----------------------------- */
@@ -1662,6 +1740,11 @@ class FirewallModule extends AbstractModule {
 		$table = $wpdb->prefix . 'loyalsec_events';
 		foreach ( $events as $ev ) {
 			$type = isset( $ev['type'] ) ? (string) $ev['type'] : EventCatalog::WAF_BLOCK;
+			// The pre-WordPress firewall writes a refused banned address under the old name (see Logger::is_refusal()).
+			// Its "N more repeats" summary row has no reason, only the throttle key.
+			if ( 'waf.ban.added' === $type && ( 'active_ban' === ( $ev['context']['reason'] ?? '' ) || 'waf.ban.added:active_ban' === ( $ev['context']['throttle_key'] ?? '' ) ) ) {
+				$type = 'waf.ban.refused';
+			}
 			$data = array(
 				'event_type'  => $type,
 				'severity'    => EventCatalog::default_severity( $type ),
@@ -1715,6 +1798,11 @@ class FirewallModule extends AbstractModule {
 			} catch ( \Throwable $e ) {
 				unset( $e );
 			}
+		}
+		// The closed hours of checkout counting go into checkout protection's eight-day history here, never on a checkout
+		// (KAN-289).
+		if ( class_exists( CheckoutGuard::class ) ) {
+			CheckoutGuard::roll_history();
 		}
 		// Expired bans leave the web-server block here (the PHP-layer check already ignores them).
 		$this->refresh_webserver_bans();
@@ -1859,6 +1947,9 @@ class FirewallModule extends AbstractModule {
 				'impact_medium'   => FirewallLimits::get( $s, 'impact_medium' ),
 				'challenge_text'  => self::challenge_words(),
 			),
+			// What a shopper reads when a request limit refuses a checkout submit (KAN-327).
+			// This code can still be running after an older release has replaced the files, where the class is gone.
+			'checkout_wait_text'   => class_exists( CheckoutWait::class ) ? CheckoutWait::message() : '',
 			// Built-in attack-tool signatures plus the opt-in groups and the admin's own list (the union an
 			// older firewall copy reads), and the admin's own list again on its own: the prepend never lets
 			// a good bot excuse an entry of it, nor an attack tool (see BotBlocker::evaluate()).
@@ -2093,6 +2184,18 @@ class FirewallModule extends AbstractModule {
 	 */
 	public function write_waf_config(): bool {
 		return $this->write_waf_config_for( '' );
+	}
+
+	/**
+	 * {@see write_waf_config()} right after an update. The code in memory is then not the code on disk (an older release
+	 * may just have replaced it), so anything that goes wrong is left for the next request, which rewrites the config.
+	 */
+	public function write_waf_config_after_upgrade(): void {
+		try {
+			$this->write_waf_config();
+		} catch ( \Throwable $e ) {
+			return;
+		}
 	}
 
 	/**

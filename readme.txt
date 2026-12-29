@@ -4,7 +4,7 @@ Tags: security, firewall, malware scanner, waf, two factor authentication
 Requires at least: 6.6
 Tested up to: 7.2
 Requires PHP: 8.0
-Stable tag: 1.6.3
+Stable tag: 1.7.0
 License: GPL-2.0-or-later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -28,7 +28,8 @@ Loyal Security is a free, lightweight WordPress security plugin that protects yo
 
 = Easy to set up and use =
 
-* **Setup Wizard** — picks the best firewall mode for your hosting and turns it on.
+* **Quick setup** — one page, two questions: where alerts go and how often to back up.
+* **Optimized Mode** — one button runs the firewall before WordPress starts, where your hosting allows it. It tests itself and switches back if something is wrong.
 * **Plain-language alerts** — the dashboard and emails explain what happened and what to do.
 * **Security Score** — an A–F grade for your site, shown in the admin bar.
 * **Works with any theme**, and automatically detects real visitor addresses behind Cloudflare.
@@ -38,7 +39,8 @@ Loyal Security is a free, lightweight WordPress security plugin that protects yo
 **Firewall and attack protection**
 
 * **Dual Web Application Firewall** — blocks SQL injection, cross-site scripting, file inclusion and other common attacks.
-* **Brute-force protection** — sign-in lockouts, login CAPTCHA and a custom login URL.
+* **Brute-force protection** — sign-in lockouts, login CAPTCHA (also on the WooCommerce My Account forms), detection of password guessing spread over many addresses, and a custom login URL.
+* **WooCommerce checkout protection** — watches payment results to spot card testing. It starts in watch-only mode.
 * **Country blocking** — works with or without a CDN.
 * **Virtual patching** — shields vulnerable plugins and themes until you can update them.
 * **Live Traffic monitor** — see requests in real time and block or unblock with one click.
@@ -62,8 +64,18 @@ Loyal Security is a free, lightweight WordPress security plugin that protects yo
 
 * **Backup and restore** — scheduled or on-demand, with a recovery tool that works even if WordPress won't load.
 * **Audit log** — who did what, with CSV export.
-* **Email notifications** — with throttling, quiet hours and per-event muting.
+* **Email notifications** — urgent alerts at once and the rest in a summary, your choice for each kind of alert and your own rules, several recipients, follow-ups for repeats, quiet hours, an hourly limit and a history that shows why you got each one.
 * **WP-CLI commands** — `wp loyal-security status | scan | firewall | backup | twofa`.
+
+= Checkout protection for WooCommerce shops =
+
+Card testing is when bots try stolen card numbers at your checkout, which can cost you gateway fees and chargebacks. Checkout protection counts payment results per visitor address and for the whole shop.
+
+* **It starts in watch-only mode.** Nothing is refused. Under Firewall > Checkout protection you see how often it would have paused a checkout, and you switch it on when you are happy with that.
+* **When on**, an address showing a card-testing pattern has its checkout paused for a short time (15 minutes by default) with a clear message. The rest of your shop keeps working and nobody is banned.
+* **In a shop-wide wave of unpaid attempts**, guests and customers who have not paid before are asked to pass the plugin's own quick browser check before paying, also when they use the Add payment method form under My Account. It ends by itself, you get an email according to your notification settings, and you can end it sooner.
+* **Made for real shoppers.** Getting a card wrong a few times does not pause anyone. Administrators, shop managers and addresses on your allowed list are not counted, and bank transfer, cheque and cash on delivery are not counted. Express wallet buttons (Apple Pay, Google Pay, PayPal) and signed-in customers who have paid before are left out of the pause, and a few customers sharing one address (an office, a mobile network) are much less likely to be taken for a card-testing bot. A pause message suggests another payment method or contacting the shop.
+* **Private.** It keeps counts and keyed hashes on your own server, never card numbers, and contacts no outside service.
 
 = Loyal Security Pro =
 
@@ -82,7 +94,7 @@ Loyal Security Pro is a separate plugin for people who run security across many 
 
 1. Install the plugin from **Plugins → Add New**, or upload the `loyal-security` folder to `/wp-content/plugins/`.
 2. Activate it.
-3. Open **Loyal Security** in the admin menu and run the Setup Wizard. It sets up the firewall in the best mode for your hosting.
+3. Open **Loyal Security** in the admin menu and answer the two questions of Quick setup: where alerts go and how often to back up. Protection is already on by then.
 4. Turn on two-factor authentication for your admin accounts.
 
 Requires PHP 8.0 or later. If your host doesn't support the faster Optimized Mode, the plugin uses Standard Mode automatically.
@@ -118,13 +130,13 @@ File integrity checks download the official checksums for WordPress core and you
 
 = Cloudflare Turnstile (challenges.cloudflare.com) — only if you choose it =
 
-Only if you select Turnstile as your login CAPTCHA and enter your keys. The script loads on the login form, and the visitor's CAPTCHA token and IP address are sent to Cloudflare to verify it.
+Only if you select Turnstile as your login CAPTCHA and enter your keys. The script loads on the forms you protect (sign-in, registration, lost password, and the same forms on WooCommerce My Account), and the visitor's CAPTCHA token and IP address are sent to Cloudflare to verify it.
 
 [Terms](https://www.cloudflare.com/website-terms/) · [Privacy policy](https://www.cloudflare.com/privacypolicy/) · [Turnstile addendum](https://www.cloudflare.com/turnstile-privacy-policy/)
 
 = Google reCAPTCHA v3 (www.google.com) — only if you choose it =
 
-Only if you select reCAPTCHA v3 as your login CAPTCHA and enter your keys. The script loads on the login form, and the visitor's CAPTCHA token and IP address are sent to Google to verify it.
+Only if you select reCAPTCHA v3 as your login CAPTCHA and enter your keys. The script loads on the forms you protect (sign-in, registration, lost password, and the same forms on WooCommerce My Account), and the visitor's CAPTCHA token and IP address are sent to Google to verify it.
 
 [Terms](https://policies.google.com/terms) · [Privacy policy](https://policies.google.com/privacy)
 
@@ -160,6 +172,10 @@ You can, but two firewalls or scanners at once can conflict. We recommend turnin
 
 Yes. Real visitor addresses are detected automatically. For another proxy or load balancer, add its address under Firewall → Trusted proxies.
 
+= Can checkout protection stop a real customer from paying? =
+
+It starts in watch-only mode, which refuses nothing, so check the counts under Firewall > Checkout protection before you switch it on. When on, it looks for card-testing patterns, not for a customer who mistypes a card a few times. A pause covers only checkout and ends by itself. The quick browser check runs by itself and needs JavaScript and cookies, which card checkouts normally need anyway. If an app or a headless front end takes your payments, a developer can leave it out of the check with the `loyalsec_checkout_guard_verify_exempt` filter. The limits are settings you can change. If something goes wrong inside the plugin, the payment is let through.
+
 = What if the firewall breaks my site? =
 
 It is built to fail safe: if its files are missing, it does nothing instead of breaking your site, and the Setup Wizard rolls back automatically if its self-test fails.
@@ -194,6 +210,43 @@ Please report it privately through our [support page](https://loyalsecuritywp.co
 4. Live Traffic monitor — real-time request feed with user-agent classification.
 
 == Changelog ==
+
+= 1.7.0 =
+* New: Checkout protection for WooCommerce against card testing, under Firewall > Checkout protection. It starts in watch-only mode, which refuses nothing and shows how often it would have acted. Switch it on to pause checkout for an address showing that pattern and to ask guests and customers who have not paid before for a quick browser check during a shop-wide wave of unpaid attempts.
+* New: Checkout protection also covers the Add payment method form under WooCommerce My Account and card saving there with Stripe and WooPayments. Customers who have paid before are never stopped there.
+* New: If you use a CAPTCHA, it now also covers the WooCommerce My Account sign-in, registration and lost-password forms. A visitor who cannot pass it can use the plugin's own browser check instead. Checkout does not show a CAPTCHA.
+* New: Detection of password guessing spread over many addresses. It starts in watch-only mode; switch it on under Firewall to ask for verification for a while. No account is locked.
+* New: Declared compatible with WooCommerce High-Performance Order Storage and the Cart and Checkout blocks.
+* Improvement: With a trusted proxy set up, WooCommerce's own checkout rate limit (WooCommerce 9.8 or later, when you have it on) sees real visitor addresses.
+* Improvement: When the firewall's request limit applies to a checkout attempt, the shopper is told to wait and that nothing was charged.
+* Fix: Password reset and new account emails work again when a CAPTCHA is enabled.
+* Fix: With "Require auth for entire REST API" on, the routes that payment providers call (WooPayments, PayPal Payments, Mollie, Klarna and others) and the ones your checkout page uses are now let through on WooCommerce shops, so payment confirmations still arrive. The setting lists them, and your own integrations can be added to the always-public list.
+* Fix: "Disable XML-RPC" keeps xmlrpc.php open on sites that use WooPayments or are connected to WordPress.com through WooCommerce or Jetpack. Pingbacks stay refused.
+* Improvement: Alert emails are clearer: they start with whether you need to do anything, say what happened and who did it, open the right screen and include a plain-text version. The summary lists what needs attention first.
+* Improvement: The audit log check alert says what is missing or changed, alerts from scheduled checks say what found them, and a problem that has not changed is emailed once and then listed in your summary.
+* Improvement: A scan now sends one email listing what it found, instead of one email per finding. The first critical finding is still emailed at once.
+* Improvement: Alerts still waiting to be sent are emailed when the plugin is deactivated.
+* Improvement: Alerts raised during quiet hours are sent together when quiet hours end.
+* Improvement: Far fewer routine emails: repeat visits from a banned address, new customer and subscriber accounts, hardening findings you were already told about, and WordPress's own background requests no longer raise one.
+* Improvement: Activating or deactivating a plugin sends one alert that names it.
+* New: An email summary (hourly, every 6 hours, daily or weekly; daily at 08:00 by default) collects what needs no action right away, such as blocked attacks. Urgent alerts are still emailed at once, repeats are followed up together, and your own changes arrive as one activity summary.
+* New: A surge alert when many attacks are blocked in a short time, and an alert to the previous address when alerts are redirected or turned off.
+* New: Several alert recipients. Choose for each one which levels and categories they get and send them a test email. An alert nobody else takes goes to your main address.
+* New: Your own notification rules, under Notifications > My rules. Choose what a rule is about, when it applies (how often, which account, address, country or hour), how it is sent and to whom, and try it on past events first. A rule cannot hold back an urgent safety alert.
+* New: A rebuilt Notifications screen with five tabs. Overview shows the urgent alerts you have not seen, when the next summary goes and whether email is getting through.
+* New: Under What to send, choose for a whole category, a group or a single kind of alert whether it is urgent, goes into the summary or stays in the dashboard, or start from Quiet, Balanced or Everything.
+* New: The alert history adds up alerts of the same kind, shows why you got each one and lists what is still waiting, with a Send now button.
+* New: Set how often repeats are followed up, where your own changes are reported, how many wrong two-factor codes make an urgent alert, and the email language of each recipient.
+* Improvement: You are asked to confirm before you switch off a safety alert, and the main recipient is told by email. Part of the hourly email limit is kept for critical alerts.
+* Improvement: Summary emails read as summaries: calm styling, your administrators' names and site time.
+* Improvement: Alerts over the hourly limit, or that could not be sent, are kept and sent later, with a notice in wp-admin while sending fails.
+* Improvement: If you had unticked an email category, urgent safety alerts in it (such as a new administrator, changed files or malware) are now sent anyway. Alert types you muted stay off.
+* Improvement: Quick setup is now one short page. It shows what already protects your site and asks two things: where alerts go and how often to back up.
+* Improvement: The Two-Factor screen says clearly whether two-factor is required on your site, and the Dashboard shows your security score higher up.
+* Improvement: Opening another screen of the plugin starts at its top.
+* Improvement: Ticking email categories no longer affects alerts that have no checkbox of their own, such as audit log, threat feed and shop alerts.
+* Improvement: The malware scanner recognises the plugin's own repair backups.
+* Improvement: The custom login URL email uses the same layout as the alert emails.
 
 = 1.6.3 =
 * Fix: With a CAPTCHA switched on, password reset and new account emails are sent again from WooCommerce, from the Users screens in wp-admin and after registration.
@@ -329,6 +382,9 @@ Please report it privately through our [support page](https://loyalsecuritywp.co
 * Initial releases introducing the dual-mode Web Application Firewall, heuristic malware detection, file integrity monitoring, two-factor authentication, database scanning, and live traffic monitoring.
 
 == Upgrade Notice ==
+
+= 1.7.0 =
+Alert emails change: urgent ones still arrive at once, most others you get now come in a daily summary (see Notifications). Urgent safety alerts are sent even for unticked categories. Adds WooCommerce checkout protection, watch-only at first. CAPTCHA now covers My Account forms too: test them.
 
 = 1.6.3 =
 Recommended if you use a CAPTCHA: password reset and new account emails from WooCommerce and wp-admin are sent again. Coming from 1.6.1 or older with Loyal Security Pro? Update Pro to 1.11.5 too.

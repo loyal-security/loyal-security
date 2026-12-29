@@ -397,7 +397,9 @@ class AuthController extends AbstractController {
 		$mailed      = false;
 		if ( $admin_email ) {
 			$mail   = $installer->confirmation_email( (string) get_bloginfo( 'name' ), $url, $slug, $nginx_rules );
-			$mailed = (bool) wp_mail( $admin_email, $mail['subject'], $mail['body'] );
+			$mailed = class_exists( \LoyalSecurity\Modules\Notifications\EmailLayout::class ) && isset( $mail['message'] )
+				? \LoyalSecurity\Modules\Notifications\EmailLayout::send( (string) $admin_email, $mail['subject'], $mail['message'], $mail['body'] )
+				: (bool) wp_mail( $admin_email, $mail['subject'], $mail['body'] );
 		}
 
 		return $this->ok( array(

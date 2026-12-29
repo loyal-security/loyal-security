@@ -108,7 +108,7 @@ class BruteForce {
 	 * correct password; counting those let a 2FA user collect failures just by signing in
 	 * normally (and get banned outright where a single failure bans).
 	 */
-	private const NOT_FAILURES = array( 'loyalsec_2fa_required', 'empty_username', 'empty_password', 'loyalsec_login_locked' );
+	private const NOT_FAILURES = array( 'loyalsec_2fa_required', 'empty_username', 'empty_password', 'loyalsec_login_locked', 'loyalsec_verify_required' );
 
 	/**
 	 * Whether a login error is a real failed attempt.

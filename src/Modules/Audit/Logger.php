@@ -44,6 +44,7 @@ class Logger {
 	public function log( string $type, array $context = array(), ?int $severity = null ): int {
 		global $wpdb;
 
+		$given_severity = $severity;
 		$severity   = $severity ?? EventCatalog::default_severity( $type );
 		$ip_headers = \LoyalSecurity\Support\RequestVars::ip_headers();
 		$ip         = ( new \LoyalSecurity\Modules\Firewall\IpResolver( $this->settings ) )->current();
@@ -57,6 +58,12 @@ class Logger {
 		}
 		if ( ! $verdict['allow'] ) {
 			return 0;
+		}
+
+		// Counted under the old name above (the pre-WordPress firewall shares that counter), stored under its own.
+		if ( self::is_refusal( $type, $context ) ) {
+			$type     = 'waf.ban.refused';
+			$severity = $given_severity ?? EventCatalog::default_severity( $type );
 		}
 
 		$user_id = function_exists( 'get_current_user_id' ) ? get_current_user_id() : 0;
@@ -110,6 +117,17 @@ class Logger {
 	}
 
 	/**
+	 * Whether a `waf.ban.added` call is in fact a banned address being turned away again. A new ban always says what
+	 * kind it is (`type`), so an admin who types "active_ban" as the reason of a ban is not mistaken for one.
+	 *
+	 * @param string               $type    Event type.
+	 * @param array<string, mixed> $context Event context.
+	 */
+	public static function is_refusal( string $type, array $context ): bool {
+		return 'waf.ban.added' === $type && 'active_ban' === ( $context['reason'] ?? '' ) && ! isset( $context['type'] );
+	}
+
+	/**
 	 * Write a row that describes something other than the current request: a "suppressed X
 	 * similar events" summary for a closed throttle window, or a note about the log itself. The
 	 * usual hook fires for it (once per window, so alerts still learn a flood went on).
@@ -123,6 +141,9 @@ class Logger {
 		$type = (string) ( $summary['type'] ?? '' );
 		if ( '' === $type ) {
 			return 0;
+		}
+		if ( 'waf.ban.added' === $type && 'waf.ban.added:active_ban' === ( $summary['context']['throttle_key'] ?? '' ) ) {
+			$type = 'waf.ban.refused';
 		}
 		$data = array(
 			'event_type'  => $type,

@@ -166,7 +166,16 @@ export function App() {
 	const [ showConsent, setShowConsent ] = useState( !! tcfg.needs_consent && canManage );
 
 	useEffect( () => {
-		const onHash = () => setRoute( currentRoute() );
+		let shown = currentRoute();
+		const onHash = () => {
+			const next = currentRoute();
+			// Another screen starts at its top, not where the last one was scrolled to. Before the render, so a panel can still scroll to an item.
+			if ( next !== shown ) {
+				shown = next;
+				window.scrollTo( 0, 0 );
+			}
+			setRoute( next );
+		};
 		window.addEventListener( 'hashchange', onHash );
 		return () => window.removeEventListener( 'hashchange', onHash );
 	}, [] );
@@ -270,12 +279,13 @@ export function App() {
 						'aria-controls': 'ts-sidebar',
 						onClick: () => setNavOpen( ! navOpen ),
 					}, h( 'span', { 'aria-hidden': 'true' }, '☰' ), ' ', __( 'Menu', 'loyal-security' ) ),
-					h( 'h1', null, meta ? meta.label : ( ( window.LoyalSecurity && window.LoyalSecurity.brand_name ) || __( 'Loyal Security', 'loyal-security' ) ) )
+					h( 'h1', null, meta ? meta.label : 'wizard' === route ? __( 'Setup Wizard', 'loyal-security' ) : ( ( window.LoyalSecurity && window.LoyalSecurity.brand_name ) || __( 'Loyal Security', 'loyal-security' ) ) )
 				),
 				h(
 					'div',
 					{ className: 'ts-content' },
-					h( OnboardingBanner, null ),
+					// Not above the setup page itself: that is where it would send the owner.
+					'onboarding' !== route && h( OnboardingBanner, null ),
 					h( Panel, null )
 				),
 				// Countries shown on these screens come from Cloudflare when the site is behind it,
@@ -295,7 +305,8 @@ export function App() {
 					)
 			),
 			h( Toasts, null ),
-			showConsent &&
+			// The setup page asks the same question itself.
+			showConsent && 'onboarding' !== route && !! tcfg.needs_consent &&
 				h( ConsentModal, {
 					onResolved: () => setShowConsent( false ),
 				} )

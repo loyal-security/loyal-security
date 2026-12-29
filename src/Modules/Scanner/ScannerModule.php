@@ -250,6 +250,15 @@ class ScannerModule extends AbstractModule {
 	 * @return array{scan_id:string,total:int,type:string,error?:string,message?:string}
 	 */
 	public function start( string $type = 'full' ): array {
+		// Repair backups from an earlier version are recorded before the files are listed (bounded; goes on in cron).
+		if ( method_exists( \LoyalSecurity\Modules\Incident\RepairBackup::class, 'adopt_hashes' ) ) {
+			try {
+				\LoyalSecurity\Modules\Incident\RepairBackup::adopt_hashes( 8.0 );
+			} catch ( \Throwable $e ) {
+				\LoyalSecurity\Support\Debug::log( 'repair backups not recorded: ' . $e->getMessage() );
+			}
+		}
+
 		$scan_id = 'scan_' . gmdate( 'YmdHis' ) . '_' . wp_generate_password( 6, false, false );
 		$walker  = new FileWalker( (array) $this->setting( 'extensions', array( 'php' ) ) );
 

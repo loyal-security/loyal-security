@@ -14,6 +14,11 @@ use LoyalSecurity\Modules\Firewall\BanStore;
 use LoyalSecurity\Modules\Firewall\BotBlocker;
 use LoyalSecurity\Modules\Firewall\BotRangeBrowser;
 use LoyalSecurity\Modules\Firewall\BotTrust;
+use LoyalSecurity\Modules\Firewall\CheckoutGuard;
+use LoyalSecurity\Modules\Firewall\LoginStuffing;
+use LoyalSecurity\Modules\Auth\Captcha;
+use LoyalSecurity\Modules\Firewall\IpResolver;
+use LoyalSecurity\Modules\Firewall\ProxyPeerWatch;
 use LoyalSecurity\Modules\Firewall\CompetitorImporter;
 use LoyalSecurity\Modules\Firewall\CustomBotRules;
 use LoyalSecurity\Modules\Firewall\CustomVirtualPatches;
@@ -74,6 +79,36 @@ class FirewallController extends AbstractController {
 				'methods'             => 'POST',
 				'callback'            => array( $this, 'delete_campaign_rule' ),
 				'permission_callback' => array( $this, 'permission_check' ),
+			)
+		);
+
+		// Checkout protection (KAN-290): what the Firewall screen's card shows, and the owner's "End now" for the shop-wide
+		// brake. The mode and the limits are saved through /settings/firewall like every other firewall setting.
+		register_rest_route(
+			$ns,
+			'/firewall/checkout',
+			array(
+				'methods'             => 'GET',
+				'callback'            => array( $this, 'checkout_status' ),
+				'permission_callback' => array( $this, 'permission_check' ),
+			)
+		);
+		register_rest_route(
+			$ns,
+			'/firewall/login-stuffing',
+			array(
+				'methods'             => 'GET',
+				'callback'            => array( $this, 'login_stuffing_status' ),
+				'permission_callback' => array( $this, 'permission_check' ),
+			)
+		);
+		register_rest_route(
+			$ns,
+			'/firewall/checkout/end-brake',
+			array(
+				'methods'             => 'POST',
+				'callback'            => array( $this, 'end_checkout_brake' ),
+				'permission_callback' => array( $this, 'permission_check_nonce' ),
 			)
 		);
 
@@ -292,6 +327,173 @@ class FirewallController extends AbstractController {
 				'permission_callback' => array( $this, 'permission_check' ),
 			)
 		);
+	}
+
+	/**
+	 * The capability, and the REST nonce checked here as well (WordPress checks it for cookie sign-ins; this route also
+	 * refuses a request that reached it any other way without one).
+	 *
+	 * @param WP_REST_Request $request Request.
+	 * @return bool|WP_Error
+	 */
+	public function permission_check_nonce( $request ) {
+		$allowed = $this->permission_check();
+		if ( true !== $allowed ) {
+			return $allowed;
+		}
+		$nonce = (string) $request->get_header( 'x_wp_nonce' );
+		if ( '' === $nonce || ! wp_verify_nonce( $nonce, 'wp_rest' ) ) {
+			return $this->fail( 'loyalsec_bad_nonce', __( 'Your session has expired. Reload the page and try again.', 'loyal-security' ), 403 );
+		}
+		return true;
+	}
+
+	/**
+	 * What the "Checkout protection" card shows (KAN-290). `woocommerce` false = no card.
+	 */
+	public function checkout_status( WP_REST_Request $request ) { // phpcs:ignore Generic.CodeAnalysis.UnusedFunctionParameter
+		if ( ! class_exists( 'WooCommerce' ) || ! class_exists( CheckoutGuard::class ) ) {
+			return $this->ok( array( 'woocommerce' => false ) );
+		}
+		$settings = $this->settings();
+		$saved    = $settings->get( 'firewall', 'checkout_guard_mode', 'shadow' );
+		return $this->ok(
+			array(
+				'woocommerce'   => true,
+				// The saved choice, and what is in effect (off while the firewall itself is switched off).
+				'mode'          => in_array( $saved, CheckoutGuard::MODES, true ) ? $saved : 'shadow',
+				'effective'     => CheckoutGuard::mode( $settings ),
+				'brake'         => CheckoutGuard::brake_state(),
+				'counts'        => $this->checkout_counts(),
+				'wc_rate_limit' => self::wc_checkout_rate_limit(),
+				'proxy_peers'   => $this->pending_proxy_peers( $settings ),
+			)
+		);
+	}
+
+	/**
+	 * End the running checkout brake (the owner's "End now"). CheckoutGuard logs `woo.checkout.brake_off` (manual).
+	 */
+	public function end_checkout_brake( WP_REST_Request $request ) { // phpcs:ignore Generic.CodeAnalysis.UnusedFunctionParameter
+		if ( ! class_exists( CheckoutGuard::class ) ) {
+			return $this->fail( 'loyalsec_checkout_unavailable', __( 'Checkout protection is not available.', 'loyal-security' ), 404 );
+		}
+		$ended = CheckoutGuard::end_brake();
+		return $this->ok(
+			array(
+				'ended' => $ended,
+				'brake' => CheckoutGuard::brake_state(),
+			)
+		);
+	}
+
+	/**
+	 * What the "Password guessing across many addresses" card shows.
+	 */
+	public function login_stuffing_status( WP_REST_Request $request ) { // phpcs:ignore Generic.CodeAnalysis.UnusedFunctionParameter
+		global $wpdb;
+		$settings = $this->settings();
+		$rows     = $wpdb->get_results( // phpcs:ignore PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- table name built from $wpdb->prefix, not user input.
+			$wpdb->prepare(
+				'SELECT event_type, COUNT(*) AS c FROM %i WHERE event_type IN ( %s, %s ) AND created_at > %s GROUP BY event_type',
+				$wpdb->prefix . 'loyalsec_events',
+				EventCatalog::LOGIN_VERIFY_WOULD,
+				EventCatalog::LOGIN_VERIFY_ON,
+				gmdate( 'Y-m-d H:i:s', time() - 7 * DAY_IN_SECONDS )
+			),
+			ARRAY_A
+		);
+		$counts   = array( 'would_verify' => 0, 'verify_on' => 0 );
+		foreach ( (array) $rows as $row ) {
+			$counts[ EventCatalog::LOGIN_VERIFY_ON === $row['event_type'] ? 'verify_on' : 'would_verify' ] = (int) $row['c'];
+		}
+		return $this->ok(
+			array(
+				'effective' => LoginStuffing::mode( $settings ),
+				'counts'    => $counts,
+				'ends_at'   => 'on' === LoginStuffing::mode( $settings ) ? LoginStuffing::site_until() : 0,
+				'captcha'   => ( new Captcha( $settings ) )->guards_login(),
+			)
+		);
+	}
+
+	/**
+	 * Checkout events of the last 7 days, by what they say.
+	 *
+	 * @return array{would_pause:int, paused:int, would_brake:int, brake_on:int}
+	 */
+	private function checkout_counts(): array {
+		global $wpdb;
+		$types = array(
+			CheckoutGuard::EVENT_WOULD_PAUSE => 'would_pause',
+			CheckoutGuard::EVENT_PAUSED      => 'paused',
+			CheckoutGuard::EVENT_WOULD_BRAKE => 'would_brake',
+			CheckoutGuard::EVENT_BRAKE_ON    => 'brake_on',
+		);
+		$out   = array_fill_keys( array_values( $types ), 0 );
+		$rows  = $wpdb->get_results( // phpcs:ignore PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- table name built from $wpdb->prefix, not user input.
+			$wpdb->prepare(
+				'SELECT event_type, COUNT(*) AS c FROM %i WHERE event_type IN ( %s, %s, %s, %s ) AND created_at > %s GROUP BY event_type',
+				$wpdb->prefix . 'loyalsec_events',
+				CheckoutGuard::EVENT_WOULD_PAUSE,
+				CheckoutGuard::EVENT_PAUSED,
+				CheckoutGuard::EVENT_WOULD_BRAKE,
+				CheckoutGuard::EVENT_BRAKE_ON,
+				gmdate( 'Y-m-d H:i:s', time() - 7 * DAY_IN_SECONDS )
+			),
+			ARRAY_A
+		);
+		foreach ( (array) $rows as $row ) {
+			if ( isset( $types[ $row['event_type'] ] ) ) {
+				$out[ $types[ $row['event_type'] ] ] = (int) $row['c'];
+			}
+		}
+		return $out;
+	}
+
+	/**
+	 * Whether WooCommerce's own checkout rate limit is on: `on`, `off`, or `unknown` when this WooCommerce cannot say.
+	 */
+	private static function wc_checkout_rate_limit(): string {
+		try {
+			$known = false;
+			// The "Rate limit Checkout" feature (WooCommerce > Settings > Advanced > Features).
+			if ( class_exists( '\Automattic\WooCommerce\Utilities\FeaturesUtil' ) ) {
+				$known = true;
+				if ( \Automattic\WooCommerce\Utilities\FeaturesUtil::feature_is_enabled( 'rate_limit_checkout' ) ) {
+					return 'on';
+				}
+			}
+			// The general Store API limiter, switched on by a filter: it covers the checkout too.
+			if ( is_callable( array( '\Automattic\WooCommerce\StoreApi\Utilities\RateLimits', 'get_options' ) ) ) {
+				$known   = true;
+				$options = \Automattic\WooCommerce\StoreApi\Utilities\RateLimits::get_options();
+				if ( ! empty( $options->enabled ) ) {
+					return 'on';
+				}
+			}
+			return $known ? 'off' : 'unknown';
+		} catch ( \Throwable $e ) {
+			unset( $e );
+			return 'unknown';
+		}
+	}
+
+	/**
+	 * Proxies seen lately that are not trusted and not dismissed: what Notices::proxy_peers_notice() lists. Checkout
+	 * protection neither pauses nor checks the visitors behind them.
+	 *
+	 * @param \LoyalSecurity\Core\Settings $settings Settings.
+	 * @return string[]
+	 */
+	private function pending_proxy_peers( $settings ): array {
+		$list = get_option( ProxyPeerWatch::OPTION, array() );
+		if ( ! is_array( $list ) || array() === $list ) {
+			return array();
+		}
+		$dismissed = get_option( ProxyPeerWatch::DISMISS_OPTION, array() );
+		$resolver  = new IpResolver( $settings );
+		return array_map( 'strval', array_keys( ProxyPeerWatch::pending( $list, $resolver->trust()[1], is_array( $dismissed ) ? $dismissed : array(), time() ) ) );
 	}
 
 	/**

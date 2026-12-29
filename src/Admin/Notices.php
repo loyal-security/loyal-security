@@ -65,7 +65,7 @@ class Notices {
 	 * {@see \LoyalSecurity\Core\Activator::activate()}. Consumes (deletes) the transient
 	 * regardless of outcome so a skipped redirect never re-fires on a later request.
 	 *
-	 * Points at `#/onboarding` (site-type + protection-level walkthrough) rather than
+	 * Points at `#/onboarding` (one page: alert address and backups) rather than
 	 * `#/wizard` (the technical nginx/PHP-FPM server-config deploy page) — a friendlier first
 	 * screen for a new install. The technical wizard is still reachable from within onboarding
 	 * and from its own notices ({@see waf_config_stale_notice}) for the ongoing server-config
@@ -864,7 +864,7 @@ class Notices {
 		printf(
 			'<div class="notice loyalsec-notice notice-info"><p><strong>%1$s</strong> %2$s <a href="%3$s" class="button button-primary">%4$s</a> <a href="%5$s" class="button-link">%6$s</a></p></div>',
 			esc_html__( 'Loyal Security:', 'loyal-security' ),
-			esc_html__( 'Finish setup to deploy the optimized firewall and harden your site.', 'loyal-security' ),
+			esc_html__( 'Two quick questions are left: where alerts go and how often to back up.', 'loyal-security' ),
 			esc_url( $url ),
 			esc_html__( 'Finish Setup', 'loyal-security' ),
 			esc_url( $dismiss ),

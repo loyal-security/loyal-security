@@ -285,7 +285,7 @@ class TrafficController extends AbstractController {
 
 		$blocked = (int) $wpdb->get_var( // phpcs:ignore PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- table name built from $wpdb->prefix, not user input.
 			$wpdb->prepare(
-				"SELECT COUNT(*) FROM %i WHERE created_at >= %s AND severity >= 30", $table,
+				"SELECT COUNT(*) FROM %i WHERE created_at >= %s AND ( severity >= 30 OR event_type = 'waf.ban.refused' )", $table,
 				$since_dt
 			)
 		);

@@ -255,7 +255,7 @@ class HardeningModule extends AbstractModule {
 		 *
 		 * @param string[] $codes Error codes.
 		 */
-		$shown = (array) apply_filters( 'loyalsec_login_error_codes_shown', array( 'empty_username', 'empty_password', 'test_cookie', 'loyalsec_captcha', 'loyalsec_banned', 'loyalsec_login_locked' ) );
+		$shown = (array) apply_filters( 'loyalsec_login_error_codes_shown', array( 'empty_username', 'empty_password', 'test_cookie', 'loyalsec_captcha', 'loyalsec_banned', 'loyalsec_login_locked', 'loyalsec_verify_required' ) );
 		if ( ! array_diff( $errors->get_error_codes(), $shown ) ) {
 			return $errors;
 		}
@@ -297,6 +297,8 @@ class HardeningModule extends AbstractModule {
 				'rest_cors_allowlist' => (array) $this->setting( 'rest_cors_allowlist', array() ),
 				'rest_learning_mode'  => (bool) $this->setting( 'rest_learning_mode', true ),
 				'rest_public_namespaces' => (array) $this->setting( 'rest_public_namespaces', array( 'wc/store', 'wc/blocks', 'contact-form-7', 'wp-site-health' ) ),
+				// Payment-gateway callback routes let through automatically while WooCommerce is active (read-only).
+				'rest_gateway_routes' => array_keys( RestApiGuard::gateway_routes() ),
 				'block_author_enum'   => (bool) $this->setting( 'block_author_enum', true ),
 				'author_archives'     => 'allow' !== (string) $this->setting( 'author_archives', 'allow' ),
 				'hide_author_names'   => (bool) $this->setting( 'hide_author_names', false ),

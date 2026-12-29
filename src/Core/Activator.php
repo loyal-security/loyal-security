@@ -63,6 +63,8 @@ class Activator {
 		// (never home_url()). Generated once and reused.
 		if ( false === get_option( 'loyalsec_install_id', false ) ) {
 			add_option( 'loyalsec_install_id', self::generate_install_id(), '', true );
+			// A first install, not an update: Quick setup may suggest a backup schedule. The name is spelled out: during an update the old OnboardingChecklist can still be loaded.
+			add_option( 'loyalsec_first_install', time(), '', false );
 		}
 
 		Cron::schedule_all();

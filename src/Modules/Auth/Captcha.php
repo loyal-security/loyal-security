@@ -40,16 +40,23 @@ class Captcha {
 	 */
 	private ?\WP_Error $lostpassword_error = null;
 
+	/**
+	 * Provider answers of this request by token (tokens are single-use at the provider).
+	 *
+	 * @var array<string, bool|null>
+	 */
+	private array $answers = array();
+
 	public function __construct( Settings $settings ) {
 		$this->settings = $settings;
 	}
 
-	private function provider(): string {
+	public function provider(): string {
 		return (string) $this->settings->get( 'auth', 'captcha_provider', 'none' );
 	}
 
 	/** Whether a provider and site key are both set — the gate every feature flag sits behind. */
-	private function configured(): bool {
+	public function configured(): bool {
 		return 'none' !== $this->provider() && '' !== (string) $this->settings->get( 'auth', 'captcha_site_key', '' );
 	}
 
@@ -73,13 +80,50 @@ class Captcha {
 		}
 		if ( (bool) $this->settings->get( 'auth', 'captcha_protect_lostpassword', true ) ) {
 			add_action( 'lostpassword_form', array( $this, 'render_field' ) );
+			add_action( 'lostpassword_post', array( $this, 'verify_before_lookup' ), 10, 1 );
 			add_filter( 'allow_password_reset', array( $this, 'verify_on_lostpassword' ), 10, 2 );
 		}
 	}
 
+	/**
+	 * Whether sign-in forms carry the CAPTCHA (a provider, both keys and the sign-in switch).
+	 */
+	public function guards_login(): bool {
+		return $this->configured() && '' !== (string) $this->settings->get( 'auth', 'captcha_secret_key', '' )
+			&& (bool) $this->settings->get( 'auth', 'captcha_protect_login', true );
+	}
+
+	/**
+	 * The same check on core's `lostpassword_post`, which runs before core says whether the account exists: without this a
+	 * script with no token could tell known accounts from unknown ones (KAN-298). Only wp-login.php's own form.
+	 *
+	 * @param mixed $errors The errors core returns to the form.
+	 */
+	public function verify_before_lookup( $errors ): void {
+		if ( ! $errors instanceof \WP_Error || ! self::is_login_lostpassword_post() ) {
+			return;
+		}
+		$error = $this->lostpassword_answer();
+		if ( null !== $error ) {
+			$errors->add( $error->get_error_code(), $error->get_error_message() );
+			// Core looks an email address up before this runs: drop what it already said about the account.
+			$errors->remove( 'invalid_email' );
+			$errors->remove( 'invalidcombo' );
+		}
+	}
+
+	/** The one verification of a lost-password request. */
+	private function lostpassword_answer(): ?\WP_Error {
+		if ( ! $this->lostpassword_checked ) {
+			$this->lostpassword_checked = true;
+			$this->lostpassword_error   = $this->check_token();
+		}
+		return $this->lostpassword_error;
+	}
+
 	public function enqueue(): void {
 		if ( 'turnstile' === $this->provider() ) {
-			wp_enqueue_script( 'loyalsec-turnstile', 'https://challenges.cloudflare.com/turnstile/v0/api.js', array(), null, true ); // phpcs:ignore
+			self::enqueue_turnstile();
 		} elseif ( 'recaptcha_v3' === $this->provider() ) {
 			// Whitelist before embedding in a URL — reCAPTCHA site keys are alphanumeric/-/_.
 			$site = preg_replace( '/[^A-Za-z0-9_-]/', '', (string) $this->settings->get( 'auth', 'captcha_site_key', '' ) );
@@ -94,6 +138,11 @@ class Captcha {
 				'document.addEventListener("DOMContentLoaded",function(){if(window.grecaptcha){grecaptcha.ready(function(){grecaptcha.execute(' . $site_js . ',{action:"login"}).then(function(t){var e=document.getElementById("loyalsec_captcha_token");if(e)e.value=t;});});}});'
 			);
 		}
+	}
+
+	/** Turnstile's script (also used by the WooCommerce account forms). It renews an expired token by itself. */
+	public static function enqueue_turnstile(): void {
+		wp_enqueue_script( 'loyalsec-turnstile', 'https://challenges.cloudflare.com/turnstile/v0/api.js', array(), null, true ); // phpcs:ignore
 	}
 
 	/**
@@ -169,11 +218,7 @@ class Captcha {
 			// Another filter already refused it, or this is not wp-login.php's own form.
 			return $allow;
 		}
-		if ( ! $this->lostpassword_checked ) {
-			$this->lostpassword_checked = true;
-			$this->lostpassword_error   = $this->check_token();
-		}
-		return $this->lostpassword_error ?? $allow;
+		return $this->lostpassword_answer() ?? $allow;
 	}
 
 	/**
@@ -234,6 +279,28 @@ class Captcha {
 	}
 
 	private function verify_token( string $token ): bool {
+		return true === $this->answer( $token );
+	}
+
+	/**
+	 * What the provider says about a token, asked once per request: true valid, false refused, null when it could not say
+	 * (unreachable, an unreadable reply, or a reply that faults our keys or the provider itself). The WooCommerce account
+	 * forms let a null through; wp-login.php refuses it, as before.
+	 *
+	 * @param string $token Posted token.
+	 */
+	public function answer( string $token ): ?bool {
+		if ( array_key_exists( $token, $this->answers ) ) {
+			return $this->answers[ $token ];
+		}
+		$this->answers[ $token ] = $this->ask( $token );
+		return $this->answers[ $token ];
+	}
+
+	/** Reply codes that say nothing about the visitor. */
+	private const PROVIDER_FAULTS = array( 'missing-input-secret', 'invalid-input-secret', 'invalid-keys', 'bad-request', 'internal-error' );
+
+	private function ask( string $token ): ?bool {
 		$secret = (string) $this->settings->get( 'auth', 'captcha_secret_key', '' );
 		if ( '' === $secret ) {
 			return true; // Misconfigured — fail open rather than lock out.
@@ -247,8 +314,12 @@ class Captcha {
 			'remoteip' => \LoyalSecurity\Modules\Firewall\IpResolver::request_ip(),
 		) );
 
-		if ( ! is_array( $result ) || empty( $result['success'] ) ) {
-			return false;
+		if ( ! is_array( $result ) || ! array_key_exists( 'success', $result ) ) {
+			return null;
+		}
+		if ( empty( $result['success'] ) ) {
+			$codes = isset( $result['error-codes'] ) && is_array( $result['error-codes'] ) ? $result['error-codes'] : array();
+			return array_intersect( $codes, self::PROVIDER_FAULTS ) ? null : false;
 		}
 		// reCAPTCHA v3 score threshold.
 		if ( 'recaptcha_v3' === $this->provider() && isset( $result['score'] ) ) {

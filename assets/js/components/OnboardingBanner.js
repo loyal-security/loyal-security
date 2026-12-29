@@ -107,7 +107,7 @@ export function OnboardingBanner() {
 		h(
 			'div',
 			{ className: 'ts-onboarding__head' },
-			h( 'h3', { className: 'ts-onboarding__title' }, __( 'Finish setting up Loyal Security', 'loyal-security' ) ),
+			h( 'h3', { className: 'ts-onboarding__title' }, __( 'Getting started', 'loyal-security' ) ),
 			h(
 				'button',
 				{ type: 'button', className: 'ts-onboarding__dismiss', onClick: dismiss, 'aria-label': __( 'Dismiss', 'loyal-security' ) },

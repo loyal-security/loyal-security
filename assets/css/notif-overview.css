@@ -1,0 +1,117 @@
+/* Notifications, Overview tab (components/NotifOverview.js). Scope rules under .ts-notif-panel--overview. */
+
+.ts-notif-panel--overview .ts-card {
+  min-width: 0;
+  overflow-wrap: anywhere; /* Long addresses and titles. */
+}
+/* A long title and its button or switch go on two lines on a phone. */
+.ts-notif-panel--overview .ts-card__head {
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.ts-notif-panel--overview .ts-card__body p {
+  margin: 0 0 10px;
+}
+.ts-notif-panel--overview .ts-card__body p:last-child {
+  margin-bottom: 0;
+}
+
+.ts-notif-panel--overview .ts-notif-state {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  font-weight: 600;
+}
+.ts-notif-panel--overview .ts-notif-state .ts-notif-link {
+  color: inherit; /* The notice keeps its light tint in dark mode too. */
+  text-decoration: underline;
+}
+
+/* Next summary and Delivery health side by side where they fit. */
+.ts-notif-panel--overview .ts-notif-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr));
+  gap: 20px;
+}
+
+.ts-notif-panel--overview .ts-notif-alerts {
+  list-style: none;
+  margin: 0 0 12px;
+  padding: 0;
+}
+.ts-notif-panel--overview .ts-notif-alert {
+  margin: 0;
+  padding: 0 0 10px;
+}
+.ts-notif-panel--overview .ts-notif-alert + .ts-notif-alert {
+  border-top: 1px solid var(--ts-line);
+  padding-top: 10px;
+}
+.ts-notif-panel--overview .ts-notif-alert__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.ts-notif-panel--overview .ts-notif-alert__subject {
+  margin-top: 4px;
+}
+.ts-notif-panel--overview .ts-notif-alert__meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 14px;
+  margin-top: 4px;
+  color: var(--ts-muted);
+  font-size: 12px;
+}
+
+.ts-notif-panel--overview .ts-notif-when {
+  font-size: 18px;
+  font-weight: 700;
+}
+.ts-notif-panel--overview .ts-notif-sub,
+.ts-notif-panel--overview .ts-notif-none {
+  color: var(--ts-muted);
+}
+
+.ts-notif-panel--overview .ts-notif-list {
+  list-style: disc;
+  margin: 0 0 12px;
+  padding-inline-start: 18px;
+}
+
+.ts-notif-panel--overview .ts-notif-facts {
+  margin: 0 0 12px;
+}
+.ts-notif-panel--overview .ts-notif-fact {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 4px 0;
+  border-bottom: 1px solid var(--ts-line);
+}
+.ts-notif-panel--overview .ts-notif-fact dt,
+.ts-notif-panel--overview .ts-notif-fact dd {
+  margin: 0;
+}
+.ts-notif-panel--overview .ts-notif-fact dd {
+  font-weight: 700;
+}
+
+.ts-notif-panel--overview .ts-notif-counters {
+  margin: 0 0 12px;
+}
+
+.ts-notif-panel--overview .ts-notif-foot {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 6px 16px;
+}
+.ts-notif-panel--overview .ts-notif-link {
+  color: var(--ts-link);
+}
+.ts-notif-panel--overview .ts-notif-link:focus-visible {
+  outline: 2px solid var(--ts-brand);
+  outline-offset: 2px;
+}

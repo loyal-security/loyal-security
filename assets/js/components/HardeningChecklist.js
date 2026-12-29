@@ -394,6 +394,13 @@ export function HardeningChecklist() {
 				),
 				h( Toggle, { checked: !! settings.restrict_rest_all, onChange: ( v ) => toggleRuntime( 'restrict_rest_all', v ) } )
 			),
+			window.LoyalSecurity && window.LoyalSecurity.woocommerce && h( 'div', { className: 'ts-hint' },
+				h( 'p', { className: 'ts-muted' }, __( 'WooCommerce is active: the routes that payment providers call (WooPayments, PayPal, Mollie, Klarna and others), and the ones your checkout page uses, are let through automatically so payments are not interrupted. Any other integration that calls your site without signing in can be added to the always-public list below.', 'loyal-security' ) ),
+				( status.runtime && status.runtime.rest_gateway_routes && status.runtime.rest_gateway_routes.length > 0 ) && h( 'details', null,
+					h( 'summary', null, __( 'Routes let through automatically', 'loyal-security' ) ),
+					h( 'ul', null, status.runtime.rest_gateway_routes.map( ( route ) => h( 'li', { key: route }, h( 'code', null, route ) ) ) )
+				)
+			),
 			settings.restrict_rest_all && h( 'div', { className: 'ts-row' },
 				h( 'div', { className: 'ts-row__label' },
 					h( 'span', { className: 'ts-row__name' }, h( 'strong', null, __( 'Learning mode', 'loyal-security' ) ) ),

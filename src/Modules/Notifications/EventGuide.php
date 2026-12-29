@@ -9,7 +9,8 @@
  *   - meaning  What actually happened and why it matters.
  *   - legit    When this is normal / how to tell a false positive from a real threat.
  *   - fix      Concrete next steps ("what to do").
- *   - facts    The event's context, decoded and relabelled for humans (no serialized blobs).
+ *   - facts    What was recorded, in words ({@see EventDetails}).
+ *   - verdict  Whether the reader has to act, and `button` the screen to do it on ({@see GuideTexts}).
  *
  * This is the single source of truth shared by the e-mail template
  * ({@see Dispatcher::email_body()}) and the dashboard notification centre (exposed via
@@ -26,149 +27,160 @@ defined( 'ABSPATH' ) || exit;
 use LoyalSecurity\Modules\Audit\EventCatalog;
 
 /**
- * Static catalogue of per-event guidance plus a context humaniser.
+ * Static catalogue of per-event guidance.
  */
 final class EventGuide {
 
 	/**
-	 * Friendly, human-readable labels for known context keys. Anything not listed is
-	 * title-cased on the fly by {@see self::label_for_key()}.
+	 * Labels of the context keys that are shown ({@see EventDetails}).
 	 *
 	 * @return array<string, string>
 	 */
 	private static function key_labels(): array {
-		return array(
-			'option'      => __( 'Setting changed', 'loyal-security' ),
-			'preview'     => __( 'New value', 'loyal-security' ),
-			'category'    => __( 'Attack type', 'loyal-security' ),
-			'rule'        => __( 'Triggered rule', 'loyal-security' ),
-			'score'       => __( 'Anomaly score', 'loyal-security' ),
-			'reason'      => __( 'Reason', 'loyal-security' ),
-			'count'       => __( 'Attempts', 'loyal-security' ),
-			'username'    => __( 'Targeted username', 'loyal-security' ),
-			'path'        => __( 'File', 'loyal-security' ),
-			'user'        => __( 'User', 'loyal-security' ),
-			'role'        => __( 'Role', 'loyal-security' ),
-			'plugin'      => __( 'Source plugin', 'loyal-security' ),
-			'theme'       => __( 'Theme', 'loyal-security' ),
-			'note'        => __( 'Note', 'loyal-security' ),
-			'changed'     => __( 'Files changed', 'loyal-security' ),
-			'hooks'       => __( 'Scheduled tasks', 'loyal-security' ),
-			'host'        => __( 'Host', 'loyal-security' ),
-			'url'         => __( 'URL', 'loyal-security' ),
-			'status_code' => __( 'HTTP status', 'loyal-security' ),
-			'action'      => __( 'AJAX action', 'loyal-security' ),
-			'registered'  => __( 'Action registered by a plugin', 'loyal-security' ),
-			'ip'          => __( 'IP address', 'loyal-security' ),
-			'ua'          => __( 'User agent', 'loyal-security' ),
-			'auto'             => __( 'Automatic', 'loyal-security' ),
-			'backup_id'        => __( 'Backup', 'loyal-security' ),
-			'batch'            => __( 'Batch', 'loyal-security' ),
-			'blocked'          => __( 'Blocked', 'loyal-security' ),
-			'bulk'             => __( 'Bulk action', 'loyal-security' ),
-			'canonical_host'   => __( 'Site host', 'loyal-security' ),
-			'cleared'          => __( 'Cleared', 'loyal-security' ),
-			'comment_id'       => __( 'Comment', 'loyal-security' ),
-			'confidence'       => __( 'Confidence', 'loyal-security' ),
-			'constants'        => __( 'Constants', 'loyal-security' ),
-			'context'          => __( 'Context', 'loyal-security' ),
-			'count_5min'       => __( 'Count (5 minutes)', 'loyal-security' ),
-			'count_per_min'    => __( 'Count per minute', 'loyal-security' ),
-			'dataset'          => __( 'Data set', 'loyal-security' ),
-			'days'             => __( 'Days', 'loyal-security' ),
-			'db'               => __( 'Database', 'loyal-security' ),
-			'detail'           => __( 'Detail', 'loyal-security' ),
-			'email'            => __( 'Email', 'loyal-security' ),
-			'error'            => __( 'Error', 'loyal-security' ),
-			'event_type'       => __( 'Event type', 'loyal-security' ),
-			'failed'           => __( 'Failed', 'loyal-security' ),
-			'fails'            => __( 'Failed attempts', 'loyal-security' ),
-			'files'            => __( 'Files', 'loyal-security' ),
-			'findings'         => __( 'Findings', 'loyal-security' ),
-			'given'            => __( 'Consent given', 'loyal-security' ),
-			'hook'             => __( 'Scheduled task', 'loyal-security' ),
-			'id'               => __( 'ID', 'loyal-security' ),
-			'installed'        => __( 'Installed version', 'loyal-security' ),
-			'item'             => __( 'Item', 'loyal-security' ),
-			'kept'             => __( 'Kept', 'loyal-security' ),
-			'keys'             => __( 'Settings', 'loyal-security' ),
-			'line'             => __( 'Line', 'loyal-security' ),
-			'link_count'       => __( 'Links', 'loyal-security' ),
-			'lockout_seconds'  => __( 'Lockout (seconds)', 'loyal-security' ),
-			'login'            => __( 'Login', 'loyal-security' ),
-			'matched'          => __( 'Matched pattern', 'loyal-security' ),
-			'method'           => __( 'Method', 'loyal-security' ),
-			'module'           => __( 'Module', 'loyal-security' ),
-			'modules'          => __( 'Modules', 'loyal-security' ),
-			'namespace'        => __( 'REST namespace', 'loyal-security' ),
-			'new'              => __( 'New', 'loyal-security' ),
-			'new_role'         => __( 'New role', 'loyal-security' ),
-			'ok'               => __( 'Succeeded', 'loyal-security' ),
-			'old_roles'        => __( 'Previous roles', 'loyal-security' ),
-			'permanent'        => __( 'Permanent', 'loyal-security' ),
-			'prior_offenses'   => __( 'Previous offences', 'loyal-security' ),
-			'probed'           => __( 'Probed path', 'loyal-security' ),
-			'profile_update'   => __( 'Profile update', 'loyal-security' ),
-			'recovered'        => __( 'Recovered', 'loyal-security' ),
-			'ref_host'         => __( 'Referrer host', 'loyal-security' ),
-			'referer'          => __( 'Referrer', 'loyal-security' ),
-			'removed'          => __( 'Removed', 'loyal-security' ),
-			'replaced'         => __( 'Replaced', 'loyal-security' ),
-			'request_host'     => __( 'Requested host', 'loyal-security' ),
-			'resolution'       => __( 'Resolution', 'loyal-security' ),
-			'restored'         => __( 'Restored', 'loyal-security' ),
-			'result'           => __( 'Result', 'loyal-security' ),
-			'roles'            => __( 'Roles', 'loyal-security' ),
-			'route'            => __( 'Route', 'loyal-security' ),
-			'sample'           => __( 'Sample', 'loyal-security' ),
-			'scan_id'          => __( 'Scan', 'loyal-security' ),
-			'schedule'         => __( 'Schedule', 'loyal-security' ),
-			'scope'            => __( 'Scope', 'loyal-security' ),
-			'site_host'        => __( 'Site host', 'loyal-security' ),
-			'size'             => __( 'Size', 'loyal-security' ),
-			'slug'             => __( 'Slug', 'loyal-security' ),
-			'src'              => __( 'Source', 'loyal-security' ),
-			'subject'          => __( 'Subject', 'loyal-security' ),
-			'threshold'        => __( 'Threshold', 'loyal-security' ),
-			'timestamp'        => __( 'Time', 'loyal-security' ),
-			'tld_matched'      => __( 'Matched domain ending', 'loyal-security' ),
-			'to'               => __( 'Recipient', 'loyal-security' ),
-			'total'            => __( 'Total', 'loyal-security' ),
-			'trigger'          => __( 'Trigger', 'loyal-security' ),
-			'type'             => __( 'Type', 'loyal-security' ),
-			'uri'              => __( 'URL', 'loyal-security' ),
-			'user_id'          => __( 'User ID', 'loyal-security' ),
-			'users'            => __( 'Users', 'loyal-security' ),
-			'value'            => __( 'Value', 'loyal-security' ),
-			'verified'         => __( 'Verified', 'loyal-security' ),
-			'version'          => __( 'Version', 'loyal-security' ),
-			'version_from'     => __( 'Previous version', 'loyal-security' ),
-			'version_to'       => __( 'New version', 'loyal-security' ),
-			'web_vector'       => __( 'Attack vector', 'loyal-security' ),
-			'user_agent'       => __( 'User agent', 'loyal-security' ),
-		);
+		return EventDetails::labels();
 	}
 
 	/**
 	 * Resolve full guidance for a single event.
 	 *
-	 * @param string               $type    Event type constant.
-	 * @param array<string, mixed> $context Decoded context (associative array).
+	 * @param string               $type     Event type constant.
+	 * @param array<string, mixed> $context  Decoded context (associative array).
 	 * @param int                  $severity Numeric severity.
-	 * @return array{title:string,icon:string,severity_label:string,meaning:string,legit:string,fix:string[],facts:array<int,array{label:string,value:string}>}
+	 * @param array<string, mixed> $row      The event row, when the alert is about this one event: who did it.
+	 * @return array<string, mixed> title, icon, severity_label, verdict, verdict_label, verdict_line, meaning, legit, fix,
+	 *                              facts, button (label, url) and by (who to name in a subject).
 	 */
-	public static function for_event( string $type, array $context = array(), int $severity = 10 ): array {
-		$entry = self::lookup( $type, $context );
+	public static function for_event( string $type, array $context = array(), int $severity = 10, array $row = array() ): array {
+		$entry   = self::lookup( $type, $context );
+		$action  = GuideTexts::actions()[ $type ] ?? array( GuideTexts::INFO, 'logs' );
+		$verdict = $action[0];
+		$object  = self::object_of( $type, $context );
+		if ( '' !== $object && empty( $context['throttle_summary'] ) ) {
+			$entry['title'] .= ': ' . $object;
+		}
 
+		// A cleanup, repair or lockdown that left something undone asks for action.
+		if ( in_array( $type, array( 'incident.cleanup.completed', 'incident.recovered', 'incident.core.repaired', 'incident.plugin.repaired', 'incident.lockdown' ), true )
+			&& ( ! empty( $context['failed'] ) || ! empty( $context['manual_review'] ) || ! empty( $context['scan_incomplete'] )
+				|| ( isset( $context['ok'] ) && ! $context['ok'] ) || in_array( 'failed', (array) ( $context['actions'] ?? array() ), true ) ) ) {
+			$verdict = GuideTexts::ACT;
+		}
+
+		// While the firewall only watches, nothing is stopped and no text says it was.
+		if ( 0 === strpos( $type, 'waf.' ) && ( ! empty( $context['audit_only'] ) || ! empty( $context['detection_only'] ) ) ) {
+			$watched = GuideTexts::watched();
+			$verdict = GuideTexts::INFO;
+			/* translators: %s: what was noticed, e.g. "a rate limit was reached". */
+			$entry['title']   = sprintf( __( 'Watching only: %s', 'loyal-security' ), $watched[ $type ] ?? __( 'a firewall rule matched', 'loyal-security' ) );
+			$entry['meaning'] = __( 'This protection is only watching for now, so the request was let through and noted.', 'loyal-security' );
+			$entry['legit']   = __( 'Real visitors can appear here. That is what watching is for.', 'loyal-security' );
+			$entry['fix']     = array( __( 'Look at a few of these. If they are all unwanted, switch the protection to blocking under Firewall.', 'loyal-security' ) );
+		}
+
+		$target = (int) ( $context['user_id'] ?? 0 );
+		$button = GuideTexts::button( $action[1] );
+		// The result of the check, with the records it is about, is on the Compliance screen.
+		if ( 'audit.tamper_detected' === $type ) {
+			$button = array(
+				'label' => __( 'See the check result', 'loyal-security' ),
+				'url'   => (string) admin_url( 'admin.php?page=loyal-security#/compliance' ),
+			);
+		}
+		if ( 'user' === $action[1] && $target > 0 ) {
+			$button['url'] = (string) admin_url( 'user-edit.php?user_id=' . $target );
+		}
+
+		if ( 'post' === $action[1] && ! empty( $context['post_id'] ) ) {
+			$button['url'] = (string) admin_url( 'post.php?post=' . (int) $context['post_id'] . '&action=edit' );
+		}
+
+		$by    = '';
+		$actor = (int) ( $row['user_id'] ?? 0 );
+		if ( $actor > 0 && $actor !== $target && preg_match( '/^(wp\.(plugin|theme|core|user|file|app_password)|audit\.option|settings\.|under_attack\.|firewall\.|hardening\.(reverted|login_url))/', $type ) ) {
+			$user = get_userdata( $actor );
+			$by   = $user ? (string) $user->user_login : '';
+		}
+
+		$labels = self::verdicts();
 		return array(
 			'title'          => $entry['title'],
 			'icon'           => $entry['icon'],
 			'severity_label' => EventCatalog::severity_display( $severity ),
+			'verdict'        => $verdict,
+			'verdict_label'  => $labels[ $verdict ][0],
+			'verdict_line'   => $labels[ $verdict ][1],
 			'meaning'        => $entry['meaning'],
 			'legit'          => $entry['legit'],
 			'fix'            => $entry['fix'],
-			'facts'          => self::humanize_context( $context ),
+			'facts'          => EventDetails::facts( $type, $context, $row ),
+			'button'         => $button,
+			'by'             => $by,
 		);
+	}
+
+	/**
+	 * The first words of an alert: whether the reader has to do something.
+	 *
+	 * @return array<string, array{0:string, 1:string}> Verdict => short label, sentence.
+	 */
+	private static function verdicts(): array {
+		return array(
+			GuideTexts::ACT     => array( __( 'Action needed', 'loyal-security' ), __( 'Please look at this and follow the steps below.', 'loyal-security' ) ),
+			GuideTexts::CHECK   => array( __( 'Check this', 'loyal-security' ), __( 'If you or a colleague did this on purpose, there is nothing to do.', 'loyal-security' ) ),
+			GuideTexts::BLOCKED => array( __( 'Blocked, nothing to do', 'loyal-security' ), __( 'It was stopped by the plugin.', 'loyal-security' ) ),
+			GuideTexts::INFO    => array( __( 'Nothing to do', 'loyal-security' ), __( 'This is for your information.', 'loyal-security' ) ),
+		);
+	}
+
+	/** The thing an alert is about, for its title and subject. */
+	private static function object_of( string $type, array $context ): string {
+		$text = static function ( string ...$keys ) use ( $context ): string {
+			foreach ( $keys as $key ) {
+				if ( isset( $context[ $key ] ) && is_scalar( $context[ $key ] ) && '' !== (string) $context[ $key ] ) {
+					return (string) $context[ $key ];
+				}
+			}
+			return '';
+		};
+		$account = static function () use ( $context, $text ): string {
+			$name = $text( 'username', 'login' );
+			if ( '' === $name && ! empty( $context['user_id'] ) ) {
+				$user = get_userdata( (int) $context['user_id'] );
+				$name = $user ? (string) $user->user_login : '';
+			}
+			return $name;
+		};
+		switch ( $type ) {
+			case 'wp.user.admin_created':
+			case 'auth.2fa.disabled':
+			case 'wp.app_password.created':
+			case 'intel.travel.detected':
+				return $account();
+			case 'wp.user.role':
+				$name = $account();
+				$role = $text( 'new_role' );
+				return '' !== $name && '' !== $role ? $name . ' → ' . EventDetails::role( $role ) : $name;
+			case 'wp.theme.switched':
+				return $text( 'theme' );
+			case 'wp.core.updated':
+				return $text( 'version' );
+			case 'pro.csp_unknown_script':
+				return EventDetails::defang( $text( 'domain' ), true );
+			case 'wp.file.edited':
+				$file = $text( 'file', 'path' );
+				return '' === $file ? '' : EventDetails::file( $file );
+			case 'threatintel.vuln.found':
+				return EventDetails::defang( $text( 'name', 'slug', 'plugin' ) );
+			case 'scanner.vuln_autopatched':
+			case 'scanner.vuln_autopatch_failed':
+				$plugin = $text( 'plugin' );
+				return '' === $plugin ? '' : EventDetails::plugin( $plugin );
+			case 'integrity.changed':
+				// Whose files these are, not their paths: the list below has those.
+				$owners = array_unique( array_map( array( EventDetails::class, 'owner' ), EventDetails::changed_files( $text( 'scan_id' ) ) ) );
+				return implode( ', ', array_slice( $owners, 0, 3 ) );
+		}
+		return '';
 	}
 
 	/**
@@ -180,7 +192,7 @@ final class EventGuide {
 	 * @return array{title:string,icon:string,meaning:string,legit:string,fix:string[]}
 	 */
 	private static function lookup( string $type, array $context ): array {
-		$map = self::map();
+		$map = array_merge( self::map(), GuideTexts::map() );
 
 		if ( isset( $map[ $type ] ) ) {
 			$entry = $map[ $type ];
@@ -194,8 +206,19 @@ final class EventGuide {
 			$entry  = self::refine_critical_option( $entry, $option );
 		}
 
+		if ( ( EventCatalog::PLUGIN_ACTIVATED === $type || EventCatalog::PLUGIN_DEACTIVATED === $type ) && ! empty( $context['plugin'] ) && empty( $context['throttle_summary'] ) ) {
+			$name = self::plugin_name( (string) $context['plugin'] );
+			/* translators: %s: plugin name. */
+			$title          = EventCatalog::PLUGIN_ACTIVATED === $type ? __( 'Plugin activated: %s', 'loyal-security' ) : __( 'Plugin deactivated: %s', 'loyal-security' );
+			$entry['title'] = sprintf( $title, $name );
+		}
+
 		if ( EventCatalog::NOPRIV_AJAX_CALL === $type ) {
 			$entry = self::refine_nopriv_ajax( $entry, $context );
+		}
+
+		if ( 'audit.tamper_detected' === $type ) {
+			$entry = self::refine_audit_seal( $entry, $context );
 		}
 
 		if ( ! empty( $context['throttle_summary'] ) ) {
@@ -203,6 +226,244 @@ final class EventGuide {
 		}
 
 		return $entry;
+	}
+
+	/**
+	 * The daily check of the audit log against its seals: what was wrong, from the first problem it recorded, and why that
+	 * matters. Only what was recorded is said: an add-on that sends no numbers gets no numbers.
+	 *
+	 * @param array{title:string,icon:string,meaning:string,legit:string,fix:string[]} $entry   Base entry.
+	 * @param array<string, mixed>                                                      $context problems and first.
+	 * @return array{title:string,icon:string,meaning:string,legit:string,fix:string[]}
+	 */
+	private static function refine_audit_seal( array $entry, array $context ): array {
+		$first  = is_array( $context['first'] ?? null ) ? $context['first'] : array();
+		$kind   = (string) ( $first['kind'] ?? '' );
+		$seq    = (int) ( $first['seq'] ?? 0 );
+		$from   = (int) ( $first['from_id'] ?? 0 );
+		$to     = (int) ( $first['to_id'] ?? 0 );
+		$sealed = (int) ( $first['anchored'] ?? 0 );
+		$found  = isset( $first['found'] ) ? (int) $first['found'] : -1;
+		$counts = 'ok' === ( $first['copy'] ?? '' ) && is_array( $first['counts'] ?? null ) ? array_map( 'intval', $first['counts'] ) : array();
+		$gone   = (int) ( $counts['deleted'] ?? 0 );
+		$edited = (int) ( $counts['changed'] ?? 0 );
+		$extra  = (int) ( $counts['added'] ?? 0 );
+		$range  = $from > 0 && $to >= $from;
+		$what   = array();
+		$wrong  = '';
+
+		if ( 'chain_break' === $kind && $seq > 0 ) {
+			$wrong  = 'seals';
+			/* translators: %d: number of a seal. */
+			$what[] = sprintf( __( 'The seals themselves do not fit together: seal %d does not continue the one before it.', 'loyal-security' ), $seq );
+		} elseif ( $range && $sealed > 0 && $found >= 0 && $found < $sealed && 0 === $edited + $extra ) {
+			$wrong = 'missing';
+			$n     = $sealed - $found;
+			// Ids with no gap between them: the difference is exact. Otherwise records may also have been put in.
+			$what[] = $sealed === $to - $from + 1
+				/* translators: 1: records missing, 2: records sealed, 3: first event number, 4: last event number. */
+				? sprintf( _n( '%1$d of %2$d sealed records is missing from the log (events %3$d to %4$d).', '%1$d of %2$d sealed records are missing from the log (events %3$d to %4$d).', $n, 'loyal-security' ), $n, $sealed, $from, $to )
+				/* translators: 1: records missing, 2: records sealed, 3: first event number, 4: last event number. */
+				: sprintf( _n( 'At least %1$d of %2$d sealed records is missing from the log (events %3$d to %4$d).', 'At least %1$d of %2$d sealed records are missing from the log (events %3$d to %4$d).', $n, 'loyal-security' ), $n, $sealed, $from, $to );
+		} elseif ( $range && $gone + $edited + $extra > 0 ) {
+			$wrong = $gone > 0 ? 'missing' : ( $edited > 0 ? 'changed' : 'added' );
+			$parts = array();
+			if ( $gone > 0 ) {
+				/* translators: %d: number of records. */
+				$parts[] = sprintf( _n( '%d record was removed', '%d records were removed', $gone, 'loyal-security' ), $gone );
+			}
+			if ( $edited > 0 ) {
+				/* translators: %d: number of records. */
+				$parts[] = sprintf( _n( '%d record was changed', '%d records were changed', $edited, 'loyal-security' ), $edited );
+			}
+			if ( $extra > 0 ) {
+				/* translators: %d: number of records. */
+				$parts[] = sprintf( _n( '%d record was added', '%d records were added', $extra, 'loyal-security' ), $extra );
+			}
+			/* translators: 1: first event number, 2: last event number, 3: what differs, e.g. "3 records were removed, 1 record was changed". */
+			$what[] = sprintf( __( 'Compared with the off-site copy of events %1$d to %2$d: %3$s.', 'loyal-security' ), $from, $to, implode( ', ', $parts ) );
+		} elseif ( $range && $sealed > 0 && $found === $sealed ) {
+			// As many as were sealed: one may have been edited, or one removed and another put in its place.
+			$wrong  = 'altered';
+			/* translators: 1: records sealed, 2: first event number, 3: last event number. */
+			$what[] = sprintf( _n( 'At least one of %1$d sealed record was changed or replaced after it was sealed (events %2$d to %3$d).', 'At least one of %1$d sealed records was changed or replaced after it was sealed (events %2$d to %3$d).', $sealed, 'loyal-security' ), $sealed, $from, $to );
+		} elseif ( $range && $sealed > 0 && $found > $sealed ) {
+			$wrong  = 'added';
+			/* translators: 1: records in the log now, 2: first event number, 3: last event number, 4: records sealed. */
+			$what[] = sprintf( _n( 'There is %1$d record in events %2$d to %3$d, but only %4$d were sealed.', 'There are %1$d records in events %2$d to %3$d, but only %4$d were sealed.', $found, 'loyal-security' ), $found, $from, $to, $sealed );
+		} elseif ( $range ) {
+			/* translators: 1: first event number, 2: last event number. */
+			$what[] = sprintf( __( 'The problem is in events %1$d to %2$d.', 'loyal-security' ), $from, $to );
+			if ( is_string( $first['detail'] ?? null ) && '' !== $first['detail'] ) {
+				$what[] = sanitize_text_field( $first['detail'] );
+			}
+		} else {
+			$what[] = $entry['meaning'];
+		}
+
+		if ( 'mismatch' === ( $first['copy'] ?? '' ) ) {
+			$what[] = __( 'The off-site copy of these events does not match the seal either, so it cannot show what was there.', 'loyal-security' );
+		}
+
+		$when  = static function ( $value ): string {
+			return is_string( $value ) && preg_match( '/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/', $value ) ? Center::when( $value ) : '';
+		};
+		$after = $when( $first['after_at'] ?? null );
+		$last  = $when( $first['last_at'] ?? null );
+		if ( '' !== $after && '' !== $last && $first['after_at'] > $first['last_at'] ) {
+			$after = $last = ''; // Dates that cannot be right are not told.
+		}
+		if ( '' !== $after && '' !== $last ) {
+			/* translators: 1: date and time, 2: date and time. */
+			$what[] = sprintf( __( 'They were recorded between %1$s and %2$s.', 'loyal-security' ), $after, $last );
+		} elseif ( '' !== $last ) {
+			/* translators: %s: date and time. */
+			$what[] = sprintf( __( 'The last of them was recorded at %s.', 'loyal-security' ), $last );
+		}
+		$ids = array_slice( array_filter( array_map( 'intval', array_filter( (array) ( $first['missing'] ?? array() ), 'is_numeric' ) ) ), 0, 10 );
+		if ( $ids ) {
+			/* translators: %s: event numbers. */
+			$what[] = sprintf( __( 'Missing: events %s.', 'loyal-security' ), implode( ', ', $ids ) );
+		}
+		$others = (int) ( $context['problems'] ?? 0 ) - 1;
+		if ( $others > 0 ) {
+			/* translators: %d: number of other sealed ranges. */
+			$what[] = sprintf( _n( '%d other sealed range also has problems.', '%d other sealed ranges also have problems.', $others, 'loyal-security' ), $others );
+		}
+		$what[] = __( 'This matters because someone who breaks into a site may delete or edit log records to hide what they did.', 'loyal-security' );
+
+		$titles = array(
+			'missing' => __( 'Records are missing from the audit log', 'loyal-security' ),
+			'changed' => __( 'Audit log records were changed', 'loyal-security' ),
+			'altered' => __( 'Audit log records were changed or replaced', 'loyal-security' ),
+			'added'   => __( 'Records were added to the audit log', 'loyal-security' ),
+			'seals'   => __( 'The audit log seals do not fit together', 'loyal-security' ),
+		);
+
+		$entry['title']   = $titles[ $wrong ] ?? $entry['title'];
+		$entry['meaning'] = implode( ' ', $what );
+		$entry['legit']   = __( 'A database restore, a migration or a manual edit of the log table causes this too. If one of those was done since these records were written, this is expected.', 'loyal-security' );
+		$entry['fix']     = array(
+			__( 'Ask whether anyone restored, moved or edited the database since these records were written, your host included.', 'loyal-security' ),
+			__( 'Open the check result to see the affected records, then look at what else the Audit Log shows around that time.', 'loyal-security' ),
+			__( 'If nobody did, treat the site as compromised: check who can reach the database and the hosting account, change those passwords and run a malware scan.', 'loyal-security' ),
+		);
+		return $entry;
+	}
+
+	/**
+	 * What to say about an alert that was raised on the cron URL. Only the plugin's own checks drop the address and the
+	 * URL: nobody's request caused what they found. Anyone can request wp-cron.php, so every other alert keeps both and
+	 * only gains a line saying it was raised in a background run.
+	 *
+	 * @param string               $type    Event type.
+	 * @param array<string, mixed> $data    Event row.
+	 * @param bool                 $running The run that logged the event is the one asking.
+	 * @return array{0:string, 1:string, 2:bool}|array{} Label, value and whether they stand in for address and URL;
+	 *                                                  empty when the alert was not raised in a background run.
+	 */
+	public static function background_row( string $type, array $data, bool $running ): array {
+		$uri = (string) ( $data['request_uri'] ?? '' );
+		if ( '' === $uri ) {
+			// A system cron through the command line has no URL.
+			$cron = $running && function_exists( 'wp_doing_cron' ) && wp_doing_cron() && false === strpos( (string) ( is_string( $data['context'] ?? '' ) ? ( $data['context'] ?? '' ) : '' ), '"via":"summary"' );
+		} else {
+			$cron = \LoyalSecurity\Support\RequestUri::is_cron( $uri );
+		}
+		if ( ! $cron ) {
+			return array();
+		}
+		// Exact names: a type that is not listed keeps the address, also when its name starts like one that is.
+		$audit    = __( 'the daily audit log check', 'loyal-security' );
+		$scan     = __( 'a malware scan', 'loyal-security' );
+		$files    = __( 'a file integrity check', 'loyal-security' );
+		$vuln     = __( 'a vulnerability check', 'loyal-security' );
+		$uptime   = __( 'the uptime check', 'loyal-security' );
+		$sentinel = __( 'the scheduled Sentinel AI review', 'loyal-security' );
+		$backup   = __( 'the backup task', 'loyal-security' );
+		$checks   = array(
+			'audit.tamper_detected'              => $audit,
+			'audit.erasure_unverified'           => $audit,
+			'scan.started'                       => $scan,
+			'scan.completed'                     => $scan,
+			'scan.finding'                       => $scan,
+			'scan.incomplete'                    => $scan,
+			'integrity.changed'                  => $files,
+			'integrity.incomplete'               => $files,
+			'integrity.resolved'                 => $files,
+			'scanner.vuln_autopatched'           => $vuln,
+			'scanner.vuln_autopatch_failed'      => $vuln,
+			'scanner.vuln_autoupdate_blocked'    => $vuln,
+			'monitoring.site.down'               => $uptime,
+			'monitoring.site.recovered'          => $uptime,
+			'hardening.exposure.finding'         => __( 'the exposed files check', 'loyal-security' ),
+			'sentinel.case.opened'               => $sentinel,
+			'sentinel.verdict'                   => $sentinel,
+			'sentinel.action.taken'              => $sentinel,
+			'sentinel.action.queued'             => $sentinel,
+			'sentinel.action.reversed'           => $sentinel,
+			'sentinel.false_positive'            => $sentinel,
+			'sentinel.rate_limited'              => $sentinel,
+			'sentinel.cleanup'                   => $sentinel,
+			'sentinel.analysis_failed'           => $sentinel,
+			'incident.backup.created'            => $backup,
+			'incident.backup.restored'           => $backup,
+			'incident.backup.storage_high'       => $backup,
+			'incident.backup.incomplete_removed' => $backup,
+			'backup.offsite_upload'              => $backup,
+			'backup.offsite_fetch'               => $backup,
+			'backup.offsite_failed'              => $backup,
+			'agency.hub_sites_stale'             => __( 'the scheduled Agency Hub check', 'loyal-security' ),
+		);
+		// Sentinel also applies the owner's rules inside the request that broke one, which anybody can address to
+		// wp-cron.php: these drop the address only when the log entry names somebody else as the one acted against.
+		$live = array( 'sentinel.verdict', 'sentinel.action.taken', 'sentinel.action.queued', 'sentinel.rate_limited' );
+		$own  = '' === $uri || ! in_array( $type, $live, true ) || self::is_another_address( $data );
+		if ( $own && isset( $checks[ $type ] ) ) {
+			return array( __( 'Found by', 'loyal-security' ), $checks[ $type ], true );
+		}
+		return array( __( 'Triggered by', 'loyal-security' ), \LoyalSecurity\Support\RequestUri::cron_label(), false );
+	}
+
+	/**
+	 * Whether the address a log entry names (an address or a range) is clearly not the one of the request that wrote it.
+	 * False whenever that cannot be told, so that the request's address is then shown.
+	 *
+	 * @param array<string, mixed> $data Event row.
+	 */
+	private static function is_another_address( array $data ): bool {
+		$context = $data['context'] ?? array();
+		$context = is_array( $context ) ? $context : json_decode( (string) $context, true );
+		$named   = is_array( $context ) && is_string( $context['ip'] ?? null ) ? trim( $context['ip'] ) : '';
+		$bytes   = static function ( string $ip ): string {
+			$packed = false !== filter_var( $ip, FILTER_VALIDATE_IP ) ? (string) inet_pton( $ip ) : '';
+			// An IPv4 address written as IPv6 is that IPv4 address.
+			return 16 === strlen( $packed ) && 0 === strpos( $packed, str_repeat( "\0", 10 ) . "\xff\xff" ) ? substr( $packed, 12 ) : $packed;
+		};
+		$there   = $bytes( explode( '/', $named )[0] );
+		$here    = $bytes( (string) ( $data['ip'] ?? '' ) );
+		if ( '' === $there || '' === $here || $there === $here ) {
+			return false;
+		}
+		if ( false !== strpos( $named, '/' ) && \LoyalSecurity\Support\Ip::cidr_match( (string) inet_ntop( $here ), $named ) ) {
+			return false;
+		}
+		// One IPv6 client has a whole /64 to choose from.
+		return 16 !== strlen( $here ) || 16 !== strlen( $there ) || substr( $here, 0, 8 ) !== substr( $there, 0, 8 );
+	}
+
+	/**
+	 * A plugin's display name, else its file.
+	 *
+	 * @param string $file Plugin file, relative to the plugins folder.
+	 */
+	private static function plugin_name( string $file ): string {
+		$path = WP_PLUGIN_DIR . '/' . $file;
+		if ( 0 !== validate_file( $file ) || ! is_readable( $path ) ) {
+			return $file;
+		}
+		$data = get_file_data( $path, array( 'name' => 'Plugin Name' ) );
+		return '' !== $data['name'] ? $data['name'] : $file;
 	}
 
 	/**
@@ -257,7 +518,7 @@ final class EventGuide {
 
 		if ( isset( $known[ $option ] ) ) {
 			/* translators: %s: WordPress option name, e.g. admin_email. */
-			$entry['title']   = sprintf( __( 'Critical setting changed: %s', 'loyal-security' ), $option );
+			$entry['title']   = sprintf( __( 'Critical setting changed: %s', 'loyal-security' ), EventDetails::option( $option ) );
 			$entry['meaning'] = sprintf(
 				/* translators: %s: description of the setting, e.g. "the site administrator e-mail". */
 				__( 'A security-sensitive WordPress setting — %s — was just modified. Attackers change these to redirect traffic, hijack password-reset e-mails, or auto-activate a malicious plugin, so every change is reported.', 'loyal-security' ),
@@ -265,7 +526,7 @@ final class EventGuide {
 			);
 		} elseif ( '' !== $option ) {
 			/* translators: %s: WordPress option name, e.g. admin_email. */
-			$entry['title'] = sprintf( __( 'Critical setting changed: %s', 'loyal-security' ), $option );
+			$entry['title'] = sprintf( __( 'Critical setting changed: %s', 'loyal-security' ), EventDetails::option( $option ) );
 		}
 
 		return $entry;
@@ -355,7 +616,7 @@ final class EventGuide {
 					__( 'Check the "When" and user against your own recent activity — did you or a teammate just change a setting?', 'loyal-security' ),
 					__( 'Open the Audit Log and filter by this event to see the user account and IP behind the change.', 'loyal-security' ),
 					__( 'If you do NOT recognise it: change all administrator passwords, review Users for unfamiliar accounts, and run a full malware scan.', 'loyal-security' ),
-					__( 'If it was expected: you can safely mute this alert type from the notification centre.', 'loyal-security' ),
+					__( 'If it was expected: there is nothing to do. You can change how this alert type reaches you on the What to send tab of Notifications.', 'loyal-security' ),
 				),
 			),
 			EventCatalog::SUSPICIOUS_OPTION => array(
@@ -389,6 +650,131 @@ final class EventGuide {
 					__( 'Repeated attacks from one IP: consider a permanent ban under Firewall → Bans.', 'loyal-security' ),
 				),
 			),
+			EventCatalog::WAF_BAN_ADDED => array(
+				'title'   => __( 'An IP address was banned', 'loyal-security' ),
+				'icon'    => '⛔',
+				'meaning' => __( 'An address was added to the ban list. Its requests are now refused until the ban ends or you lift it.', 'loyal-security' ),
+				'legit'   => __( 'Normal after repeated attacks, or when you or another administrator add a ban. Check the address below if a real visitor reports being locked out.', 'loyal-security' ),
+				'fix'     => array(
+					__( 'No action is required if you do not recognise the address.', 'loyal-security' ),
+					__( 'If it belongs to you or a real visitor, lift the ban under Firewall > Bans and add the address to the allow list.', 'loyal-security' ),
+				),
+			),
+			'waf.ban.refused' => array(
+				'title'   => __( 'A banned visitor was refused', 'loyal-security' ),
+				'icon'    => '🚫',
+				'meaning' => __( 'An address that is already banned tried again and was turned away.', 'loyal-security' ),
+				'legit'   => __( 'This is the ban doing its job.', 'loyal-security' ),
+				'fix'     => array( __( 'No action is needed. If the address is one of yours, lift the ban under Firewall > Bans.', 'loyal-security' ) ),
+			),
+			'notifications.summary' => array(
+				'title'   => __( 'Security summary', 'loyal-security' ),
+				'icon'    => '📋',
+				'meaning' => __( 'What happened since the last summary: first what needs your attention, then the counts, then the rest.', 'loyal-security' ),
+				'legit'   => '',
+				'fix'     => array( __( 'Look at anything listed as needing attention; the Audit Log has the full record.', 'loyal-security' ) ),
+			),
+			'notifications.activity' => array(
+				'title'   => __( 'Your recent activity', 'loyal-security' ),
+				'icon'    => '📝',
+				'meaning' => __( 'Changes made by a signed-in administrator, collected and sent together.', 'loyal-security' ),
+				'legit'   => __( 'Expected if you or a colleague made these changes.', 'loyal-security' ),
+				'fix'     => array( __( 'If nobody on your team made them, change the administrator passwords and check the Audit Log.', 'loyal-security' ) ),
+			),
+			'notifications.followup' => array(
+				'title'   => __( 'Repeats of an earlier alert', 'loyal-security' ),
+				'icon'    => '🔁',
+				'meaning' => __( 'These happened again after you were told the first time. They are counted here, not sent one by one.', 'loyal-security' ),
+				'legit'   => '',
+				'fix'     => array( __( 'Follow the advice of the first alert if you have not yet.', 'loyal-security' ) ),
+			),
+			'notifications.held' => array(
+				'title'   => __( 'Held alerts', 'loyal-security' ),
+				'icon'    => '📥',
+				'meaning' => __( 'These alerts could not go out when they happened, because of your hourly email limit or a failed send.', 'loyal-security' ),
+				'legit'   => '',
+				'fix'     => array( __( 'Read them as you would the original alerts.', 'loyal-security' ) ),
+			),
+			'notifications.recipient_changed' => array(
+				'title'   => __( 'Security alerts were reduced, redirected or turned off', 'loyal-security' ),
+				'icon'    => '📭',
+				'meaning' => __( 'The notification settings were changed so that fewer security alerts reach this address, or none. This message cannot be switched off, so that nobody can quietly silence your alerts.', 'loyal-security' ),
+				'legit'   => __( 'Expected if you or a colleague changed the notification settings.', 'loyal-security' ),
+				'fix'     => array( __( 'If nobody on your team changed this, sign in, restore the setting and change the administrator passwords.', 'loyal-security' ) ),
+			),
+			'attack.surge' => array(
+				'title'   => __( 'Many attacks are being blocked', 'loyal-security' ),
+				'icon'    => '🌊',
+				'meaning' => __( 'The firewall blocked many requests in a short time. The site may be slower while it lasts.', 'loyal-security' ),
+				'legit'   => __( 'A penetration test or a very aggressive crawler can look like this.', 'loyal-security' ),
+				'fix'     => array( __( 'Look at the Audit Log for the addresses involved.', 'loyal-security' ), __( 'If the site is struggling, switch on Under-Attack Mode.', 'loyal-security' ) ),
+			),
+			'settings.protection_weakened' => array(
+				'title'   => __( 'A protection was switched off or lowered', 'loyal-security' ),
+				'icon'    => '🔓',
+				'meaning' => __( 'A security setting was changed so that the site is less protected than before.', 'loyal-security' ),
+				'legit'   => __( 'Expected if you changed it on purpose, for example while looking for a conflict.', 'loyal-security' ),
+				'fix'     => array( __( 'Confirm who changed it and switch it back on if it was not intended.', 'loyal-security' ) ),
+			),
+			'pro.csp_unknown_script' => array(
+				'title'   => __( 'Your visitors are loading a script from an unusual domain', 'loyal-security' ),
+				'icon'    => '🧩',
+				'meaning' => __( 'Browsers on your site were asked to load a script or frame from a domain this site does not normally use.', 'loyal-security' ),
+				'legit'   => __( 'Expected if you just added a service such as analytics, chat or a payment option.', 'loyal-security' ),
+				'fix'     => array( __( 'If you did not add it, check your theme, plugins and database for injected code.', 'loyal-security' ) ),
+			),
+			'scanner.db_cleaned' => array(
+				'title'   => __( 'Unsafe database content was cleaned', 'loyal-security' ),
+				'icon'    => '🧹',
+				'meaning' => __( 'An administrator removed unsafe content from the database. A copy was kept so it can be restored.', 'loyal-security' ),
+				'legit'   => __( 'Expected if you or a colleague cleaned a scan finding.', 'loyal-security' ),
+				'fix'     => array( __( 'Check the affected page; restore the copy if something is missing.', 'loyal-security' ) ),
+			),
+			'sentinel.crawler_learned' => array(
+				'title'   => __( 'A search crawler network was recognised', 'loyal-security' ),
+				'icon'    => '🤖',
+				'meaning' => __( 'Sentinel added a network to the crawlers it recognises and leaves alone.', 'loyal-security' ),
+				'legit'   => '',
+				'fix'     => array( __( 'Remove it on the Sentinel screen if you do not want it recognised.', 'loyal-security' ) ),
+			),
+			'sentinel.crawler_removed' => array(
+				'title'   => __( 'A recognised crawler network was removed', 'loyal-security' ),
+				'icon'    => '🤖',
+				'meaning' => __( 'A network is no longer on the list of recognised crawlers.', 'loyal-security' ),
+				'legit'   => __( 'Expected if you or a colleague removed it.', 'loyal-security' ),
+				'fix'     => array(),
+			),
+			'notifications.recipient_unreachable' => array(
+				'title'   => __( 'A last alert could not be delivered', 'loyal-security' ),
+				'icon'    => '📭',
+				'meaning' => __( 'An address that stopped receiving security alerts refused the message saying so for a week. It is not tried any more.', 'loyal-security' ),
+				'legit'   => __( 'Expected if that mailbox no longer exists.', 'loyal-security' ),
+				'fix'     => array( __( 'If the address should still work, tell its owner about the change yourself.', 'loyal-security' ) ),
+			),
+			'notifications.rules_changed' => array(
+				'title'   => __( 'Notification rules were changed', 'loyal-security' ),
+				'icon'    => '🔔',
+				'meaning' => __( 'Somebody changed the rules that decide how security alerts are sent. Addresses that may now get less were told by email.', 'loyal-security' ),
+				'legit'   => __( 'Expected if you or a colleague edited the rules.', 'loyal-security' ),
+				'fix'     => array( __( 'If nobody on your team did this, check the rules under Notifications and who can sign in as an administrator.', 'loyal-security' ) ),
+			),
+			'notifications.digest' => array(
+				'title'   => __( 'Alerts held during quiet hours', 'loyal-security' ),
+				'icon'    => '🌙',
+				'meaning' => __( 'These alerts were raised during your quiet hours and are sent together now that they are over.', 'loyal-security' ),
+				'legit'   => '',
+				'fix'     => array( __( 'Look through the list below. The Audit Log has the full details of each one.', 'loyal-security' ) ),
+			),
+			'hardening.exposure.finding' => array(
+				'title'   => __( 'Something on your site is exposed to visitors', 'loyal-security' ),
+				'icon'    => '🔓',
+				'meaning' => __( 'The exposure check found a file or setting that anyone can reach from outside, such as a backup, a log or a configuration file.', 'loyal-security' ),
+				'legit'   => __( 'Some files are meant to be public. Check the path below and decide whether visitors should be able to open it.', 'loyal-security' ),
+				'fix'     => array(
+					__( 'Open Hardening to see the finding and how to close it.', 'loyal-security' ),
+					__( 'If a password or key was in the exposed file, change it.', 'loyal-security' ),
+				),
+			),
 			EventCatalog::WAF_BRUTEFORCE => array(
 				'title'   => __( 'A brute-force login attack was blocked', 'loyal-security' ),
 				'icon'    => '🔨',
@@ -408,6 +794,99 @@ final class EventGuide {
 				'fix'     => array(
 					__( 'Usually no action needed — the flood was already throttled.', 'loyal-security' ),
 					__( 'If it is a good bot (e.g. an uptime monitor), allow-list its IP under Firewall.', 'loyal-security' ),
+				),
+			),
+			// Checkout protection (KAN-289): literals, new in 1.7.0, for the same reason as the 1.6.2 entries below (KAN-237).
+			'woo.checkout.would_pause' => array(
+				'title'   => __( 'Checkout would have been paused for one address', 'loyal-security' ),
+				'icon'    => '💳',
+				'meaning' => __( 'Payments from one internet address looked like card testing: many declined payments from several different billing emails, many declined payments in an hour, or many unpaid card payment attempts in half an hour. Checkout protection is only counting for now, so nothing was blocked. The address is shown only in a coded form.', 'loyal-security' ),
+				'legit'   => __( 'A real customer who mistypes a card a few times stays well below these numbers, and addresses that real customers have bought from get twice the allowance. Many shoppers behind one office or mobile network can still add up.', 'loyal-security' ),
+				'fix'     => array(
+					__( 'No action needed. Look at your orders around this time: many failed orders with different names or emails mean someone was testing stolen cards.', 'loyal-security' ),
+				),
+			),
+			'woo.checkout.paused'      => array(
+				'title'   => __( 'Checkout paused for one address', 'loyal-security' ),
+				'icon'    => '💳',
+				'meaning' => __( 'Payments from one internet address looked like card testing, and checkout protection is switched on, so card payments from that address are refused for a short time (15 minutes by default). The shopper sees a polite message saying when to try again. Nothing else on the site is blocked, bank transfer, cheque and cash on delivery still work, and the pause ends by itself. The address is shown only in a coded form.', 'loyal-security' ),
+				'legit'   => __( 'A real customer who mistypes a card a few times stays well below these numbers, and addresses that real customers have bought from get twice the allowance. Many shoppers behind one office or mobile network can still add up.', 'loyal-security' ),
+				'fix'     => array(
+					__( 'No action needed: the pause ends by itself. Look at your orders around this time: many failed orders with different names or emails mean someone was testing stolen cards.', 'loyal-security' ),
+					__( 'If you test your own payment gateway, sign in as an administrator or shop manager, or add your address to the allowed IPs under Firewall: they are never paused.', 'loyal-security' ),
+				),
+			),
+			'woo.checkout.pause_failed' => array(
+				'title'   => __( 'A checkout pause could not be saved', 'loyal-security' ),
+				'icon'    => '⚠️',
+				'meaning' => __( 'Payments from one internet address looked like card testing, but checkout protection could not save the pause in its private folder on the server, so nothing was paused. Checkouts keep working.', 'loyal-security' ),
+				'legit'   => __( 'This is about the server, not about a visitor: the folder is usually not writable after a move or a permissions change.', 'loyal-security' ),
+				'fix'     => array(
+					__( 'Make sure the web server can write to the plugin\'s private folder in wp-content/uploads/loyal-security, then check that the firewall shows no storage warning.', 'loyal-security' ),
+				),
+			),
+			'woo.checkout.brake_on' => array(
+				'title'   => __( 'The shop-wide checkout brake started', 'loyal-security' ),
+				'icon'    => '🛑',
+				'meaning' => __( 'In the last 30 minutes there were far more unpaid card payment attempts than usual for this hour, and most attempts were not paid: what a card-testing run can look like. For a while (60 minutes by default) guests and customers who have not paid before are asked, when they pay by card, to pass a short automatic browser check before they pay. Anyone who passes it pays as usual. Signed-in customers who have bought before, your own staff and addresses your customers use are not asked, and bank transfer, cheque and cash on delivery are not affected. The brake ends by itself.', 'loyal-security' ),
+				'legit'   => __( 'A sale or a sudden rush brings many attempts, but they are usually paid, so they rarely start the brake. If a real rush started it, guests and customers who have not paid before only see a short check.', 'loyal-security' ),
+				'fix'     => array(
+					__( 'Look at your recent orders: many small failed or pending orders in a short time mean someone was testing stolen cards.', 'loyal-security' ),
+					__( 'You can end the brake early under Firewall > Checkout protection.', 'loyal-security' ),
+				),
+			),
+			'woo.checkout.brake_off' => array(
+				'title'   => __( 'The shop-wide checkout brake ended', 'loyal-security' ),
+				'icon'    => '✅',
+				'meaning' => __( 'Guests and customers who have not paid before are no longer asked for a check when they pay by card. The brake either ran its time or was ended by an administrator.', 'loyal-security' ),
+				'legit'   => __( 'This is the normal end of a brake.', 'loyal-security' ),
+				'fix'     => array(
+					__( 'No action needed. If the card testing goes on, the brake starts again by itself.', 'loyal-security' ),
+				),
+			),
+			'woo.checkout.verify_skipped' => array(
+				'title'   => __( 'A checkout check was skipped during the brake', 'loyal-security' ),
+				'icon'    => '⚠️',
+				'meaning' => __( 'While the shop-wide checkout brake was running, a guest or a customer who had not paid before was let through without the check: the visitor came through a proxy that is not in Trusted proxies, where asking would have asked everyone behind it.', 'loyal-security' ),
+				'legit'   => __( 'A proxy that is not trusted is a setup matter.', 'loyal-security' ),
+				'fix'     => array(
+					__( 'Add the proxy under Firewall > Trusted proxies so that each visitor is seen on their own.', 'loyal-security' ),
+				),
+			),
+			'woo.checkout.would_brake' => array(
+				'title'   => __( 'The shop-wide checkout brake would have started', 'loyal-security' ),
+				'icon'    => '🛑',
+				'meaning' => __( 'In the last 30 minutes there were far more unpaid card payment attempts than usual for this hour, and most attempts were not paid: what a card-testing run can look like. Checkout protection is only counting for now, so nothing was changed for your customers.', 'loyal-security' ),
+				'legit'   => __( 'A sale or a sudden rush can bring many attempts, but they are usually paid. Bank transfer, cheque and cash on delivery are not counted at all, and an order a card gateway puts on hold counts as paid.', 'loyal-security' ),
+				'fix'     => array(
+					__( 'Look at your recent orders: many small failed or pending orders in a short time mean someone was testing stolen cards.', 'loyal-security' ),
+				),
+			),
+			'login.stuffing.would_verify' => array(
+				'title'   => __( 'Sign-in verification would have started', 'loyal-security' ),
+				'icon'    => '🔑',
+				'meaning' => __( 'Failed sign-ins from several addresses reached the level where sign-ins would need verification: either many on one account, or many across the whole site. The watch is only counting for now, so nobody was asked anything.', 'loyal-security' ),
+				'legit'   => __( 'People who mistype their password a few times stay far below these numbers.', 'loyal-security' ),
+				'fix'     => array(
+					__( 'No action needed. If you see this often, switch Password guessing across many addresses to On under Firewall, and ask your administrators to use two-factor sign-in.', 'loyal-security' ),
+				),
+			),
+			'login.stuffing.verify_on'    => array(
+				'title'   => __( 'Sign-ins need verification for a while', 'loyal-security' ),
+				'icon'    => '🔑',
+				'meaning' => __( 'Failed sign-ins from several addresses suggest that someone is guessing passwords. For a short time (30 minutes by default) sign-ins pass a quick check first, either for one targeted account or for the whole site. No account is locked and no address is banned. Browsers that signed in to an account before are not asked.', 'loyal-security' ),
+				'legit'   => __( 'Anyone can pass the check and sign in as usual.', 'loyal-security' ),
+				'fix'     => array(
+					__( 'No action needed: it ends by itself. Ask your users to use strong, unique passwords and two-factor sign-in.', 'loyal-security' ),
+				),
+			),
+			'auth.captcha.unreachable'    => array(
+				'title'   => __( 'The CAPTCHA provider could not be reached', 'loyal-security' ),
+				'icon'    => '⚠️',
+				'meaning' => __( 'A WooCommerce account form was sent while the CAPTCHA provider could not check the answer, or rejected your keys. The form was let through so that customers are not locked out.', 'loyal-security' ),
+				'legit'   => __( 'A short outage at the provider is normal.', 'loyal-security' ),
+				'fix'     => array(
+					__( 'If this repeats, check the CAPTCHA site and secret keys under Settings, and that your server can connect to the provider.', 'loyal-security' ),
 				),
 			),
 			EventCatalog::WAF_VIRTUAL_PATCH => array(
@@ -584,7 +1063,9 @@ final class EventGuide {
 					__( 'Raise the hourly limit there only if you expect this much activity.', 'loyal-security' ),
 				),
 			),
-			EventCatalog::SENTINEL_CLEANUP => array(
+			// The literal of EventCatalog::SENTINEL_CLEANUP (new in 1.6.0): when 1.5.6 or older is replaced in place, this file
+			// loads next to the previous EventCatalog, which lacks the constant (KAN-237).
+			'sentinel.cleanup' => array(
 				'title'   => __( 'Sentinel AI cases were cleaned up', 'loyal-security' ),
 				'icon'    => '🧹',
 				'meaning' => __( 'Someone with access used the clean-up tool to remove or dismiss old Sentinel AI cases in bulk.', 'loyal-security' ),
@@ -593,7 +1074,9 @@ final class EventGuide {
 					__( 'If you did not do this, check which administrator accounts have access to the dashboard.', 'loyal-security' ),
 				),
 			),
-			EventCatalog::SENTINEL_ANALYSIS_FAILED => array(
+			// The literal of EventCatalog::SENTINEL_ANALYSIS_FAILED (new in 1.6.0): when 1.5.6 or older is replaced in place, this file
+			// loads next to the previous EventCatalog, which lacks the constant (KAN-237).
+			'sentinel.analysis_failed' => array(
 				'title'   => __( 'Sentinel AI could not analyse a case', 'loyal-security' ),
 				'icon'    => '🧠',
 				'meaning' => __( 'Sentinel AI tried several times to analyse a case and did not get an answer, so the case stays open without a verdict.', 'loyal-security' ),
@@ -666,6 +1149,13 @@ final class EventGuide {
 			),
 
 			/* ---- WordPress lifecycle --------------------------------------- */
+			EventCatalog::PLUGIN_ACTIVATED => array(
+				'title'   => __( 'A plugin was activated', 'loyal-security' ),
+				'icon'    => '🔌',
+				'meaning' => __( 'A plugin was turned on. Attackers sometimes add a plugin of their own after getting in.', 'loyal-security' ),
+				'legit'   => __( 'Normal when you manage plugins yourself.', 'loyal-security' ),
+				'fix'     => array( __( 'If you did not activate it, deactivate and delete it, and review admin accounts.', 'loyal-security' ) ),
+			),
 			EventCatalog::PLUGIN_DEACTIVATED => array(
 				'title'   => __( 'A plugin was deactivated', 'loyal-security' ),
 				'icon'    => '🔌',
@@ -800,228 +1290,5 @@ final class EventGuide {
 			'legit'   => __( 'Review the details below to judge whether it is expected.', 'loyal-security' ),
 			'fix'     => array( __( 'Open the Audit Log for full context.', 'loyal-security' ) ),
 		);
-	}
-
-	/* ------------------------------------------------------------------ *
-	 * Context humaniser
-	 * ------------------------------------------------------------------ */
-
-	/**
-	 * Turn a raw context array into a list of human-readable {label, value} rows.
-	 * Serialized PHP blobs and nested arrays are summarised rather than dumped, and
-	 * over-long values are truncated so an e-mail never shows `a:24:{i:...}`.
-	 *
-	 * @param array<string, mixed> $context Decoded context.
-	 * @return array<int, array{label:string,value:string}>
-	 */
-	public static function humanize_context( array $context ): array {
-		$rows = array();
-		foreach ( $context as $key => $value ) {
-			$rows[] = array(
-				'label' => self::label_for_key( (string) $key ),
-				'value' => self::stringify_value( (string) $key, $value ),
-			);
-		}
-		return $rows;
-	}
-
-	/**
-	 * Friendly label for a context key.
-	 */
-	private static function label_for_key( string $key ): string {
-		$labels = self::key_labels();
-		if ( isset( $labels[ $key ] ) ) {
-			return $labels[ $key ];
-		}
-		return ucwords( str_replace( array( '_', '.' ), ' ', $key ) );
-	}
-
-	/**
-	 * Words for the machine values logged as a context `reason` or `matched`.
-	 *
-	 * @return array<string, string>
-	 */
-	private static function value_words(): array {
-		return array(
-			'spam_keywords'                    => __( 'Spam keywords', 'loyal-security' ),
-			'hidden_content'                   => __( 'Hidden content', 'loyal-security' ),
-			'serialized_object'                => __( 'Serialized PHP object', 'loyal-security' ),
-			'spam_links'                       => __( 'Spam links', 'loyal-security' ),
-			'script_tag'                       => __( 'Script tag', 'loyal-security' ),
-			'idle_timeout'                     => __( 'Idle timeout', 'loyal-security' ),
-			'concurrent_block'                 => __( 'Another session was already active', 'loyal-security' ),
-			'manual'                           => __( 'Ended manually', 'loyal-security' ),
-			'force_logout_all'                 => __( 'Everyone was logged out', 'loyal-security' ),
-			'active_ban'                       => __( 'The address is banned', 'loyal-security' ),
-			'unauthenticated_privileged_route' => __( 'Not signed in on an admin-only route', 'loyal-security' ),
-			'sig_invalid'                      => __( 'Invalid feed signature', 'loyal-security' ),
-		);
-	}
-
-	/**
-	 * Render a single context value as a short, safe, human string.
-	 *
-	 * @param string $key   Context key (used for value-specific handling).
-	 * @param mixed  $value Raw value.
-	 */
-	private static function stringify_value( string $key, $value ): string {
-		// Known machine values in the context, in words.
-		if ( ( 'reason' === $key || 'matched' === $key ) && is_string( $value ) ) {
-			$words = self::value_words();
-			if ( isset( $words[ $value ] ) ) {
-				return $words[ $value ];
-			}
-		}
-
-		// Give the boolean "registered" field a more informative label than "yes/no".
-		if ( 'registered' === $key ) {
-			return $value ? __( 'Yes — a plugin on this site handles this action', 'loyal-security' ) : __( 'No — no plugin claims this action (suspicious)', 'loyal-security' );
-		}
-
-		// The critical-option "preview" is often a serialized blob (esp. the cron array).
-		if ( 'preview' === $key && is_string( $value ) ) {
-			$decoded = self::maybe_decode_blob( $value );
-			if ( null !== $decoded ) {
-				return $decoded;
-			}
-		}
-
-		if ( is_bool( $value ) ) {
-			return $value ? __( 'yes', 'loyal-security' ) : __( 'no', 'loyal-security' );
-		}
-		if ( is_scalar( $value ) || null === $value ) {
-			$str = (string) $value;
-			// A scalar might itself be serialized data captured elsewhere.
-			$decoded = self::maybe_decode_blob( $str );
-			if ( null !== $decoded ) {
-				return $decoded;
-			}
-			return self::truncate( $str );
-		}
-		if ( is_array( $value ) ) {
-			// A short list renders inline; a large/associative array is summarised.
-			$is_list = array_keys( $value ) === range( 0, count( $value ) - 1 );
-			if ( $is_list && count( $value ) <= 8 ) {
-				return self::truncate( implode( ', ', array_map( array( self::class, 'flatten_scalar' ), $value ) ) );
-			}
-			/* translators: %d: number of items. */
-			return sprintf( _n( '%d item', '%d items', count( $value ), 'loyal-security' ), count( $value ) );
-		}
-		return self::truncate( (string) wp_json_encode( $value ) );
-	}
-
-	/**
-	 * If a string is (or contains) serialized PHP data, decode it and return a short human
-	 * summary; otherwise return null so the caller keeps the original string.
-	 *
-	 * Handles the specific pain point from the field report: a truncated serialized cron
-	 * array (`a:24:{i:...}`) becomes "Scheduled-tasks list (24 entries): hook_a, hook_b, …".
-	 *
-	 * @param string $value Candidate value.
-	 * @return string|null Human summary, or null when the value is not serialized data.
-	 */
-	private static function maybe_decode_blob( string $value ): ?string {
-		$trimmed = trim( $value );
-		if ( '' === $trimmed || ! preg_match( '/^(a|O|s|i|b|d):/', $trimmed ) ) {
-			return null;
-		}
-
-		// The value is frequently truncated (preview caps at ~200 chars), which breaks
-		// unserialize(). Fall back to a structural summary in that case.
-		$data = @unserialize( $trimmed, array( 'allowed_classes' => false ) ); // phpcs:ignore WordPress.PHP.NoSilencedErrors, WordPress.PHP.DiscouragedPHPFunctions.serialize_unserialize -- display-only decode of a logged option preview; allowed_classes=false means no object can ever be instantiated.
-		if ( false !== $data || 'b:0;' === $trimmed ) {
-			return self::summarize_serialized( $data );
-		}
-
-		// Truncated blob: describe it structurally so it is not shown as gibberish.
-		$hooks = self::extract_string_keys( $trimmed );
-		if ( $hooks ) {
-			/* translators: %s: comma-separated list of names. */
-			return sprintf( __( 'Serialized data (truncated). Includes: %s …', 'loyal-security' ), self::truncate( implode( ', ', $hooks ), 160 ) );
-		}
-		return __( 'Serialized data (truncated) — open the Audit Log to view the full value.', 'loyal-security' );
-	}
-
-	/**
-	 * Summarise a successfully-unserialized value for humans.
-	 *
-	 * @param mixed $data Unserialized value.
-	 */
-	private static function summarize_serialized( $data ): string {
-		if ( is_array( $data ) ) {
-			// Cron-array shape: top-level keys are timestamps whose children are hook names.
-			$hooks = array();
-			foreach ( $data as $child ) {
-				if ( is_array( $child ) ) {
-					foreach ( array_keys( $child ) as $hook ) {
-						if ( is_string( $hook ) ) {
-							$hooks[ $hook ] = true;
-						}
-					}
-				}
-			}
-			if ( $hooks ) {
-				$names = array_slice( array_keys( $hooks ), 0, 8 );
-				return sprintf(
-					/* translators: 1: number of entries, 2: comma-separated task names. */
-					_n( 'Scheduled-tasks list (%1$d entry). Tasks: %2$s', 'Scheduled-tasks list (%1$d entries). Tasks: %2$s', count( $data ), 'loyal-security' ),
-					count( $data ),
-					self::truncate( implode( ', ', $names ), 200 ) . ( count( $hooks ) > count( $names ) ? ', …' : '' )
-				);
-			}
-			/* translators: %d: number of items. */
-			return sprintf( _n( 'List with %d item.', 'List with %d items.', count( $data ), 'loyal-security' ), count( $data ) );
-		}
-		if ( is_scalar( $data ) || null === $data ) {
-			return self::truncate( (string) $data );
-		}
-		return __( 'Structured value (see Audit Log for detail).', 'loyal-security' );
-	}
-
-	/**
-	 * Best-effort extraction of string keys from a raw (possibly truncated) serialized
-	 * string — used to name the scheduled hooks inside a truncated cron blob.
-	 *
-	 * @return string[]
-	 */
-	private static function extract_string_keys( string $serialized ): array {
-		if ( ! preg_match_all( '/s:\d+:"([^"]{2,64})"/', $serialized, $m ) ) {
-			return array();
-		}
-		$candidates = array();
-		foreach ( $m[1] as $s ) {
-			// Skip the internal cron hashes and obvious non-hook tokens.
-			if ( 'schedule' === $s || 'args' === $s || 'interval' === $s || preg_match( '/^[0-9a-f]{32}$/', $s ) ) {
-				continue;
-			}
-			$candidates[ $s ] = true;
-			if ( count( $candidates ) >= 8 ) {
-				break;
-			}
-		}
-		return array_keys( $candidates );
-	}
-
-	/**
-	 * Flatten a scalar (or short array) for inline listing.
-	 *
-	 * @param mixed $v Value.
-	 */
-	private static function flatten_scalar( $v ): string {
-		if ( is_scalar( $v ) || null === $v ) {
-			return (string) $v;
-		}
-		return '[…]';
-	}
-
-	/**
-	 * Truncate a string to a readable length with an ellipsis.
-	 */
-	private static function truncate( string $value, int $limit = 220 ): string {
-		$value = trim( preg_replace( '/\s+/', ' ', $value ) ?? $value );
-		if ( function_exists( 'mb_strlen' ) ? mb_strlen( $value ) > $limit : strlen( $value ) > $limit ) {
-			$value = ( function_exists( 'mb_substr' ) ? mb_substr( $value, 0, $limit ) : substr( $value, 0, $limit ) ) . '…';
-		}
-		return $value;
 	}
 }

@@ -40,8 +40,11 @@ final class ImpactSignals {
 	 */
 	public static function register_hooks(): void {
 		add_action( 'loyalsec_pass_issued', array( __CLASS__, 'on_pass' ), 10, 1 );
-		// The address is written on the order when it is placed, and counted when the order is paid.
-		add_action( 'woocommerce_checkout_order_processed', array( __CLASS__, 'on_order_placed' ), 10, 1 );
+		// The address is written on the order while the checkout builds it, before WooCommerce saves it (no save of its own),
+		// and checked once the order is placed (a save only when the first moment was missed); counted when the order is paid.
+		add_action( 'woocommerce_checkout_create_order', array( __CLASS__, 'on_order_building' ), 10, 1 );
+		add_action( 'woocommerce_store_api_checkout_update_order_from_request', array( __CLASS__, 'on_order_building' ), 10, 1 );
+		add_action( 'woocommerce_checkout_order_processed', array( __CLASS__, 'on_order_placed' ), 10, 3 );
 		add_action( 'woocommerce_store_api_checkout_order_processed', array( __CLASS__, 'on_order_placed' ), 10, 1 );
 		add_action( 'woocommerce_payment_complete', array( __CLASS__, 'on_order_paid' ), 10, 1 );
 		add_action( 'woocommerce_order_status_processing', array( __CLASS__, 'on_order_paid' ), 10, 1 );
@@ -64,24 +67,114 @@ final class ImpactSignals {
 	private const LEGACY_ORDER_META = '_loyalsec_checkout_ip';
 
 	/**
-	 * An order was placed (not yet paid): write the keyed hash of the address it came from on the order. Nothing is written
-	 * when the feature is switched off, or when the address is not an identity.
-	 *
-	 * @param mixed $order Order id (checkout) or order (Store API).
+	 * Order meta carrying the keyed hash of the /64 network of an IPv6 address, written next to ORDER_META while checkout
+	 * protection counts ({@see CheckoutGuard::group_key()}); taken off the order with ORDER_META.
 	 */
-	public static function on_order_placed( $order ): void {
+	public const ORDER_NET_META = '_loyalsec_checkout_net';
+
+	/**
+	 * Order meta saying the order came through a proxy or CDN edge the plugin was not told to trust, so its address hash is the
+	 * edge's, shared by every visitor behind it (or the client sent a forwarding header of its own): checkout protection counts it for
+	 * the shop only, never for an address ({@see CheckoutGuard}). Taken off the order with the address hash.
+	 */
+	public const ORDER_NOID_META = '_loyalsec_checkout_noid';
+
+	/**
+	 * Order meta saying the payment was wallet-shaped (see {@see CheckoutGuard::wallet_payment()}), so a decline can be counted
+	 * against the wallet exemption's budget. A flag, no personal data. Taken off the order when it is paid.
+	 */
+	public const ORDER_WALLET_META = '_loyalsec_checkout_wallet';
+
+	/**
+	 * An order was placed (not yet paid): make sure it carries the keyed hash of the address it came from. Normally written
+	 * while the order was built ({@see on_order_building()}), so nothing is saved here. Nothing is written when neither
+	 * feature that reads it is on ({@see order_hash_wanted()}), or when the address is not an identity.
+	 *
+	 * @param mixed $order  Order id (classic checkout) or order (Store API).
+	 * @param mixed $posted Posted data (classic checkout, unused).
+	 * @param mixed $object The order (classic checkout).
+	 */
+	public static function on_order_placed( $order, $posted = null, $object = null ): void {
+		unset( $posted );
 		try {
-			$order = self::order( $order );
-			$ip    = self::visitor_ip();
-			$key   = TrustCookie::key();
-			if ( null === $order || '' === $ip || '' === $key || ! self::enabled() ) {
-				return;
+			$order = self::order( is_object( $object ) ? $object : $order );
+			if ( null !== $order && self::stamp( $order ) ) {
+				$order->save(); // Only when the order was not stamped while it was built (an older WooCommerce, another flow).
 			}
-			$order->update_meta_data( self::ORDER_META, Impact::address_key( $ip, $key ) );
-			$order->save();
 		} catch ( \Throwable $e ) {
 			unset( $e );
 		}
+	}
+
+	/**
+	 * The checkout is building the order (`woocommerce_checkout_create_order`, Store API
+	 * `woocommerce_store_api_checkout_update_order_from_request`): stamp it now, so WooCommerce's own save writes the hash.
+	 *
+	 * @param mixed $order Order.
+	 */
+	public static function on_order_building( $order ): void {
+		try {
+			$order = self::order( $order );
+			if ( null !== $order ) {
+				self::stamp( $order );
+			}
+		} catch ( \Throwable $e ) {
+			unset( $e );
+		}
+	}
+
+	/**
+	 * Put the keyed hash of the current visitor's address on the order (and the /64 hash for IPv6; an older /64 hash is
+	 * taken off when the shopper now comes from IPv4), without saving. Returns whether anything changed.
+	 *
+	 * @param object $order Order.
+	 */
+	private static function stamp( $order ): bool {
+		$ip    = self::visitor_ip();
+		$key   = TrustCookie::key();
+		$guard = class_exists( CheckoutGuard::class ) && CheckoutGuard::counting();
+		if ( '' === $key || ! self::order_hash_wanted() ) {
+			return false;
+		}
+		if ( '' === $ip ) {
+			// No address of its own: behind an internal proxy nobody trusted, the order carries no hash, only the mark that the shop
+			// counts it (and no address). Unresolved: nothing.
+			if ( ! $guard || ! CheckoutGuard::behind_untrusted_proxy() || CheckoutGuard::exempt_visitor( '' ) ) {
+				return false;
+			}
+			$want = array( self::ORDER_NOID_META => '1' );
+		} else {
+			if ( $guard && CheckoutGuard::exempt_visitor( $ip ) ) {
+				return false; // An owner or shop manager (or an allowed address) testing the gateway: their orders are never counted.
+			}
+			$want = array( self::ORDER_META => Impact::address_key( $ip, $key ) ) + self::guard_meta( $ip, $key );
+			if ( $guard && CheckoutGuard::forwarded_by_untrusted_peer( $ip, $_SERVER ) ) { // phpcs:ignore WordPress.Security.ValidatedSanitizedInput -- read only as a whole by the proxy check.
+				$want[ self::ORDER_NOID_META ] = '1'; // The edge's address, not a visitor's: the burst shield still reads the hash, the checkout guard counts it for the shop only.
+			}
+		}
+		if ( $guard && method_exists( $order, 'get_payment_method' ) && CheckoutGuard::wallet_payment( (string) $order->get_payment_method() ) ) {
+			$want[ self::ORDER_WALLET_META ] = '1';
+		}
+		$changed = false;
+		foreach ( $want as $meta_key => $value ) {
+			if ( (string) $order->get_meta( $meta_key ) !== $value ) {
+				$order->update_meta_data( $meta_key, $value );
+				$changed = true;
+			}
+		}
+		if ( ! isset( $want[ self::ORDER_NET_META ] ) && '' !== (string) $order->get_meta( self::ORDER_NET_META ) ) {
+			$order->delete_meta_data( self::ORDER_NET_META ); // Dual stack: this attempt came over IPv4.
+			$changed = true;
+		}
+		if ( ! isset( $want[ self::ORDER_NOID_META ] ) && '' !== (string) $order->get_meta( self::ORDER_NOID_META ) ) {
+			$order->delete_meta_data( self::ORDER_NOID_META ); // A later attempt came through a resolved address.
+			$changed = true;
+		}
+		if ( ! isset( $want[ self::ORDER_WALLET_META ] ) && '' !== (string) $order->get_meta( self::ORDER_WALLET_META ) ) {
+			$order->delete_meta_data( self::ORDER_WALLET_META );
+			$changed = true;
+		}
+		return $changed;
 	}
 
 	/**
@@ -96,23 +189,63 @@ final class ImpactSignals {
 			if ( null === $order || ! $order->is_paid() ) {
 				return;
 			}
-			$id     = (string) $order->get_meta( self::ORDER_META );
+			$raw    = (string) $order->get_meta( self::ORDER_META );
+			$id     = $raw;
 			$legacy = (string) $order->get_meta( self::LEGACY_ORDER_META );
 			if ( '' === $id && '' !== $legacy && '' !== Ip::canonical( $legacy ) && '' !== TrustCookie::key() ) {
 				$id = Impact::address_key( $legacy, TrustCookie::key() );
 			}
 			if ( '' === $id && '' === $legacy ) {
+				if ( '' !== (string) $order->get_meta( self::ORDER_NOID_META ) && class_exists( CheckoutGuard::class ) ) {
+					// No address of its own (no hash on the order): counted for the shop only, then the marks come off.
+					CheckoutGuard::on_paid( $order );
+					$order->delete_meta_data( self::ORDER_NOID_META );
+					$order->delete_meta_data( self::ORDER_WALLET_META );
+					$order->delete_meta_data( CheckoutGuard::PAID_META );
+					$order->save();
+				}
 				return;
 			}
+			if ( '' !== $raw && class_exists( CheckoutGuard::class ) ) {
+				CheckoutGuard::on_paid( $order ); // Counted once: the hash leaves the order just below.
+			}
 			if ( '' !== $id ) {
-				self::note_hashed( 'cust', $id, 'impact_customer_days', DAY_IN_SECONDS );
+				// Remembered while either feature reads it: the burst shield (response scaling) or checkout protection, whose
+				// budgets double for an address real customers paid from.
+				self::note_hashed( 'cust', $id, 'impact_customer_days', DAY_IN_SECONDS, true );
 			}
 			$order->delete_meta_data( self::ORDER_META );
 			$order->delete_meta_data( self::LEGACY_ORDER_META );
+			$order->delete_meta_data( self::ORDER_NET_META );
+			$order->delete_meta_data( self::ORDER_NOID_META );
+			$order->delete_meta_data( self::ORDER_WALLET_META );
+			if ( class_exists( CheckoutGuard::class ) ) {
+				$order->delete_meta_data( CheckoutGuard::PAID_META ); // Counted; the order keeps nothing of it.
+			}
 			$order->save();
 		} catch ( \Throwable $e ) {
 			unset( $e );
 		}
+	}
+
+	/**
+	 * Whether the address hash is written on an order: while protecting real customers is on (this class), or while
+	 * checkout protection counts (KAN-289, {@see CheckoutGuard}). The `cust` fact itself is only remembered while this
+	 * class's own feature is on ({@see note_hashed()}).
+	 */
+	public static function order_hash_wanted(): bool {
+		return self::enabled() || ( class_exists( CheckoutGuard::class ) && CheckoutGuard::counting() );
+	}
+
+	/**
+	 * The order meta checkout protection adds to the address hash (the /64 hash of an IPv6 address), if any.
+	 *
+	 * @param string $ip  Client address.
+	 * @param string $key Site key.
+	 * @return array<string, string>
+	 */
+	private static function guard_meta( string $ip, string $key ): array {
+		return class_exists( CheckoutGuard::class ) ? CheckoutGuard::extra_order_meta( $ip, $key ) : array();
 	}
 
 	/**
@@ -130,10 +263,11 @@ final class ImpactSignals {
 	 * @param string $id    The keyed hash of the address.
 	 * @param string $limit The FirewallLimits key holding how long to remember it.
 	 * @param int    $unit  Seconds in one unit of that limit.
+	 * @param bool   $for_checkout Also when checkout protection counts (the paid-order fact).
 	 */
-	private static function note_hashed( string $kind, string $id, string $limit, int $unit ): void {
+	private static function note_hashed( string $kind, string $id, string $limit, int $unit, bool $for_checkout = false ): void {
 		try {
-			if ( ! self::enabled() ) {
+			if ( ! self::enabled() && ! ( $for_checkout && class_exists( CheckoutGuard::class ) && CheckoutGuard::counting() ) ) {
 				return;
 			}
 			$dir = BanStore::storage_dir();

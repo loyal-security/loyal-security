@@ -55,6 +55,12 @@ class Assets {
 
 		wp_enqueue_style( 'loyalsec-admin', $url . 'css/admin.css', array(), $ver . '.' . (int) filemtime( LOYALSEC_PATH . 'assets/css/admin.css' ) );
 
+		// The Notifications screen: one sheet for its tab bar and one for each tab.
+		foreach ( array( 'tabs', 'overview', 'send', 'delivery', 'history' ) as $part ) {
+			$css = 'css/notif-' . $part . '.css';
+			wp_enqueue_style( 'loyalsec-notif-' . $part, $url . $css, array( 'loyalsec-admin' ), $ver . '.' . (int) filemtime( LOYALSEC_PATH . 'assets/' . $css ) );
+		}
+
 		// Vendor: QR code generator (MIT, qrcode-generator by kazuhikoarase).
 		wp_enqueue_script( 'loyalsec-qrcode', $url . 'js/vendor/qrcode.js', array(), '1.4.4', true );
 
@@ -80,6 +86,8 @@ class Assets {
 			'version'     => $ver,
 			'assets'      => $url,
 			'multisite'   => is_multisite(),
+			// The Firewall screen shows its "Checkout protection" card only then (KAN-290).
+			'woocommerce' => class_exists( 'WooCommerce' ),
 			'telemetry'   => $this->telemetry_state(),
 			'tier'        => $tier,
 			'brand_name'  => \LoyalSecurity\Support\Brand::name(),

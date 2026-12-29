@@ -589,6 +589,29 @@ body.admin-color-midnight #loyalsec-app {
       grid-template-columns: repeat(2, 1fr);
     }
   }
+  /* Checkout protection (KAN-290): four counters, and a brake notice with its button. */
+  .ts-tiles--four {
+    grid-template-columns: repeat(4, 1fr);
+  }
+  @media (max-width: 900px) {
+    .ts-tiles--four {
+      grid-template-columns: repeat(2, 1fr);
+    }
+  }
+  .ts-checkout__heading {
+    margin: 16px 0 8px;
+  }
+  .ts-checkout__brake {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+  .ts-checkout__proxies code,
+  .ts-checkout__ratelimit {
+    overflow-wrap: anywhere;
+  }
   .ts-tile {
     background: var(--ts-surface);
     border: 1px solid var(--ts-line);
@@ -660,6 +683,9 @@ body.admin-color-midnight #loyalsec-app {
   .ts-card__actions {
     display: flex;
     gap: 8px;
+  }
+  .ts-card__actions > .ts-badge {
+    align-self: center;
   }
 
   /* Lists. */
@@ -2055,12 +2081,180 @@ body.admin-color-midnight #loyalsec-app {
     grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
     gap: 8px;
   }
+  .ts-notif-recipient {
+    border: 1px solid var(--ts-line);
+    border-radius: 8px;
+    padding: 12px;
+    margin-bottom: 12px;
+    min-width: 0;
+  }
+  .ts-notif-recipient__head,
+  .ts-notif-recipient__actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+  }
+  .ts-notif-recipient__head {
+    margin-bottom: 10px;
+  }
+  .ts-notif-recipient__head .ts-input {
+    flex: 1 1 220px;
+    min-width: 0;
+  }
+  .ts-notif-recipient__address {
+    color: var(--ts-muted);
+    overflow-wrap: anywhere;
+  }
+  .ts-notif-choices {
+    border: 0;
+    padding: 0;
+    margin: 0 0 10px;
+    min-width: 0;
+  }
+  .ts-notif-choices legend {
+    font-weight: 600;
+    font-size: 13px;
+    color: var(--ts-ink);
+    padding: 0;
+    margin-bottom: 6px;
+  }
+  .ts-notif-choices .ts-notif-cats {
+    grid-template-columns: repeat(auto-fill, minmax(min(200px, 100%), 1fr));
+  }
   .ts-notif-cat {
     display: flex;
     align-items: center;
     gap: 6px;
     font-size: 13px;
     cursor: pointer;
+  }
+  /* "My rules": the list, the builder and the trial. Everything wraps, so it works on a phone. */
+  .ts-rules {
+    list-style: none;
+    margin: 0 0 14px;
+    padding: 0;
+  }
+  .ts-rule {
+    border: 1px solid var(--ts-line);
+    border-radius: 8px;
+    padding: 12px;
+    margin: 0 0 10px;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .ts-rule--off .ts-rule__line,
+  .ts-rule--off .ts-rule__name {
+    color: var(--ts-muted);
+  }
+  .ts-rule__head {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .ts-rule__name {
+    font-weight: 700;
+    flex: 1 1 180px;
+    min-width: 0;
+  }
+  .ts-rule__line {
+    margin: 6px 0 0;
+    font-size: 13px;
+    line-height: 1.5;
+  }
+  .ts-rule__actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    margin-top: 10px;
+  }
+  .ts-rule-examples {
+    margin: 0 0 14px;
+  }
+  .ts-rule-editor {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .ts-rule-editor__step {
+    margin: 18px 0 8px;
+    font-size: 14px;
+  }
+  .ts-rule-editor .ts-notif-cat {
+    align-items: flex-start;
+  }
+  .ts-rule-editor .ts-notif-cat input {
+    flex: none;
+  }
+  .ts-rule-editor .ts-notif-cats {
+    grid-template-columns: repeat(auto-fill, minmax(min(200px, 100%), 1fr));
+  }
+  .ts-rule-editor .ts-select {
+    max-width: 100%;
+  }
+  .ts-rule-tree__cat {
+    border: 1px solid var(--ts-line);
+    border-radius: 8px;
+    padding: 8px 10px;
+    margin-bottom: 6px;
+  }
+  .ts-rule-tree__cat > summary {
+    cursor: pointer;
+    font-weight: 600;
+  }
+  .ts-rule-tree__cat > summary .ts-badge {
+    margin-left: 8px;
+  }
+  .ts-rule-tree__cat > .ts-notif-cat {
+    margin: 10px 0 0;
+  }
+  .ts-rule-tree__group {
+    border: 0;
+    border-top: 1px solid var(--ts-line);
+    margin: 10px 0 0;
+    padding: 8px 0 0;
+    min-width: 0;
+  }
+  .ts-rule-tree__group legend {
+    padding: 0 0 6px;
+  }
+  .ts-rule-tree__safety {
+    margin-left: 6px;
+    font-size: 11px;
+    color: var(--ts-warn-text);
+    white-space: nowrap;
+  }
+  .ts-rule-cond {
+    margin-bottom: 10px;
+  }
+  .ts-rule-cond__fields {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    font-size: 13px;
+  }
+  .ts-rule-cond > .ts-rule-cond__fields {
+    margin-top: 6px;
+  }
+  .ts-rule-cond__wide {
+    flex: 1 1 100%;
+    min-width: 0;
+  }
+  .ts-rule-cond__days {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+  .ts-rule-preview {
+    margin-top: 10px;
+    font-size: 13px;
+  }
+  .ts-rule-preview ul {
+    margin: 6px 0 10px;
+    padding-left: 18px;
+    list-style: disc;
   }
   .ts-input {
     padding: 8px 10px;
@@ -3591,6 +3785,9 @@ body.admin-color-midnight #loyalsec-app {
   .ts-tab:hover {
     color: var(--ts-text);
   }
+  .ts-tab.is-active:hover {
+    color: #fff;
+  }
   .ts-tab--active {
     color: var(--ts-link);
     border-bottom-color: var(--ts-brand);
@@ -3645,133 +3842,99 @@ body.admin-color-midnight #loyalsec-app {
   /* ===================================================================== *
  * Onboarding wizard (full-panel).
  * ===================================================================== */
-  .ts-plan-grid {
-    display: grid;
-    grid-template-columns: repeat(3, 1fr);
-    gap: 16px;
-    margin-top: 8px;
+  .ts-setup {
+    max-width: 640px;
   }
-  @media (max-width: 900px) {
-    .ts-plan-grid {
-      grid-template-columns: 1fr;
-    }
+  .ts-setup__title {
+    margin: 0 0 12px;
+    font-size: 20px;
+    line-height: 1.3;
   }
-  .ts-plan-card {
-    display: flex;
-    flex-direction: column;
-    border: 1px solid var(--ts-border, #e2e8f0);
-    border-radius: 10px;
-    padding: 18px;
-    background: var(--ts-surface);
-    color: var(--ts-ink);
+  .ts-setup__title:focus {
+    outline: none;
+    box-shadow: none;
   }
-  .ts-plan-card--featured {
-    border-color: var(--ts-brand);
-    box-shadow: 0 6px 22px rgba(0, 0, 0, 0.08);
+  .ts-setup__subtitle {
+    margin: 28px 0 8px;
+    font-size: 14px;
   }
-  .ts-plan-card__head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    margin-bottom: 12px;
-  }
-  .ts-plan-card__name {
-    margin: 0;
-    font-size: 18px;
-  }
-  .ts-plan-card__list {
+  .ts-setup__on {
     list-style: none;
     margin: 0 0 16px;
     padding: 0;
-    flex: 1;
   }
-  .ts-plan-card__list li {
-    padding: 5px 0 5px 22px;
-    position: relative;
-    font-size: 13px;
-  }
-  .ts-plan-card__list li::before {
-    content: '✓';
-    position: absolute;
-    left: 0;
-    color: var(--ts-good);
-    font-weight: 700;
-  }
-  .ts-plan-card__cta {
-    width: 100%;
-    background: var(--ts-brand);
-    color: #fff;
-    border: 0;
-    padding: 10px 14px;
-    border-radius: 6px;
-    font-weight: 600;
-    cursor: pointer;
-    font-size: 14px;
-  }
-  .ts-plan-card__cta:hover {
-    background: #005a99;
-  }
-  .ts-onboard-checklist {
+  .ts-setup__on li {
     display: flex;
-    flex-direction: column;
     gap: 10px;
-    margin-top: 8px;
-  }
-  .ts-onboard-check {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    padding: 10px 12px;
-    border: 1px solid #e2e8f0;
-    border-radius: 8px;
-    cursor: pointer;
-    font-size: 14px;
-  }
-  .ts-onboard-check input {
-    width: 16px;
-    height: 16px;
-  }
-  .ts-onboard-success {
-    text-align: center;
-    padding: 24px 8px;
-  }
-  .ts-onboard-success__icon {
-    font-size: 56px;
-    line-height: 1;
-  }
-  .ts-onboard-success h2 {
-    margin: 12px 0 4px;
-  }
-  /* display: table, not inline-block: centred and sized to content, but each on its own
-   * line. Two inline-blocks sat side by side whenever the card was wide enough. */
-  .ts-onboard-proof {
-    display: table;
-    margin: 4px auto 0;
-    padding: 8px 16px;
-    background: var(--ts-bg);
-    border-radius: 100px;
-    font-size: 13.5px;
-  }
-  .ts-onboard-summary {
-    list-style: none;
-    display: table;
-    text-align: left;
-    margin: 12px auto 0;
-    padding: 0;
-  }
-  .ts-onboard-summary li {
+    margin: 0;
     padding: 4px 0;
     font-size: 14px;
   }
-  .ts-onboard-dismiss {
-    display: block;
-    margin: 22px auto 0;
-    background: none;
+  .ts-setup__on .is-on > span:first-child {
+    color: var(--ts-good);
+    font-weight: 700;
+  }
+  .ts-setup__list {
+    margin: 0 0 16px 18px;
+    list-style: disc;
+  }
+  .ts-setup__field {
+    margin: 24px 0 0;
+    padding: 0;
     border: 0;
-    color: var(--ts-muted);
-    text-decoration: underline;
+    min-width: 0;
+  }
+  .ts-setup__label {
+    display: block;
+    margin: 0 0 8px;
+    padding: 0;
+    font-size: 15px;
+    font-weight: 600;
+  }
+  .ts-setup__field input[type="text"] {
+    width: 100%;
+    max-width: 400px;
+    min-height: 40px;
+  }
+  /* Unticked only: a ticked box keeps WordPress's own colours. */
+  .ts-setup__option input:not(:checked),
+  .ts-setup__check input:not(:checked) {
+    background-color: var(--ts-surface);
+    border-color: var(--ts-muted);
+  }
+  .ts-setup__error {
+    margin: 6px 0 0;
+    color: var(--ts-bad-text);
+    font-weight: 600;
+  }
+  .ts-setup__option,
+  .ts-setup__check {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    padding: 12px;
+    border: 1px solid var(--ts-line);
+    border-radius: 8px;
     cursor: pointer;
-    font-size: 13px;
+  }
+  .ts-setup__option {
+    margin-bottom: 8px;
+  }
+  .ts-setup__option.is-selected {
+    border-color: var(--ts-brand);
+  }
+  .ts-setup__option input,
+  .ts-setup__check input {
+    flex: none;
+    margin-top: 2px;
+  }
+  .ts-setup__option .ts-hint,
+  .ts-setup__check .ts-hint {
+    display: block;
+    margin: 2px 0 0;
+  }
+  .ts-setup .ts-actions-row {
+    margin-top: 24px;
   }
 
   /* ===================================================================== *

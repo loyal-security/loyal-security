@@ -23,6 +23,7 @@ use LoyalSecurity\Modules\Audit\EventCatalog;
  * |                                         | / email in the details              |        |                                                 |
  * | login attempts                          | username (or email) typed           | yes    | deleted                                         |
  * | notification history                    | recipient email address             | yes    | anonymised (the address is replaced)            |
+ * | alerts waiting to be emailed (outbox)   | user id, user name / email in text  | yes    | account, IP address and details are removed     |
  * | passkeys, trusted devices, last         | user meta                           | yes    | deleted (single site, or the main site of a     |
  * | activity                                |                                     |        | network: user meta belongs to the whole network)|
  * | two-factor settings                     | user id                             | summary| kept: it protects the account (the secret is    |
@@ -799,6 +800,46 @@ final class PersonalData {
 			self::EXPORT_PAGE_SIZE
 		);
 		$items = array();
+		foreach ( 1 === max( 1, (int) $page ) ? self::waiting_alerts_of( $s ) : array() as $row ) {
+			$items[] = array(
+				'group_id'          => 'loyalsec-outbox',
+				'group_label'       => __( 'Loyal Security: alerts waiting to be sent', 'loyal-security' ),
+				'group_description' => __( 'Security alerts about you that are held back to be emailed together.', 'loyal-security' ),
+				'item_id'           => 'loyalsec-outbox-' . (int) $row['id'],
+				'data'              => array(
+					array( 'name' => __( 'Date (UTC)', 'loyal-security' ), 'value' => (string) $row['first_at'] ),
+					array( 'name' => __( 'Alert', 'loyal-security' ), 'value' => (string) $row['event_type'] ),
+					array( 'name' => __( 'Details', 'loyal-security' ), 'value' => empty( $row['about'] ) ? '' : (string) $row['detail'] ),
+					array( 'name' => __( 'IP address', 'loyal-security' ), 'value' => empty( $row['about'] ) ? '' : (string) $row['ip'] ),
+				),
+			);
+		}
+		foreach ( 1 === max( 1, (int) $page ) ? self::recipient_entries_of( $s['email'] ) : array() as $entry ) {
+			$items[] = array(
+				'group_id'          => 'loyalsec-recipient',
+				'group_label'       => __( 'Loyal Security: alert recipient', 'loyal-security' ),
+				'group_description' => __( 'This address is set to receive the site\'s security alerts.', 'loyal-security' ),
+				'item_id'           => 'loyalsec-recipient-' . $entry['id'],
+				'data'              => array(
+					array( 'name' => __( 'Receives', 'loyal-security' ), 'value' => implode( ', ', $entry['levels'] ) ),
+					array( 'name' => __( 'Categories', 'loyal-security' ), 'value' => $entry['categories'] ? implode( ', ', $entry['categories'] ) : __( 'All', 'loyal-security' ) ),
+				),
+			);
+		}
+		foreach ( 1 === max( 1, (int) $page ) ? self::rules_naming( $s ) : array() as $rule ) {
+			$items[] = array(
+				'group_id'          => 'loyalsec-notification-rules',
+				'group_label'       => __( 'Loyal Security: notification rules', 'loyal-security' ),
+				'group_description' => __( 'Rules an administrator wrote about which alerts are sent, that name you.', 'loyal-security' ),
+				'item_id'           => 'loyalsec-notification-rule-' . $rule['id'],
+				'data'              => array(
+					array( 'name' => __( 'Rule', 'loyal-security' ), 'value' => (string) $rule['name'] ),
+					array( 'name' => __( 'User names in its condition', 'loyal-security' ), 'value' => implode( ', ', (array) ( $rule['if']['account']['users'] ?? array() ) ) ),
+					array( 'name' => __( 'Subject', 'loyal-security' ), 'value' => (string) $rule['then']['subject'] ),
+					array( 'name' => __( 'Note', 'loyal-security' ), 'value' => (string) $rule['then']['note'] ),
+				),
+			);
+		}
 		foreach ( $res['rows'] as $row ) {
 			// The SQL only narrowed it down: joe@x.com also matches mrjoe@x.com. Only a whole address is the person's.
 			if ( ! self::recipient_matches( (string) $row['recipient'], $s['email'] ) ) {
@@ -953,6 +994,15 @@ final class PersonalData {
 			'notifications' => self::erase_notifications( $s, $batch, $state['notif_after'] ),
 		);
 		$state = self::add_totals( $ref, $state, $step );
+
+		self::erase_from_rules( $s );
+
+		// The note that mail to this address failed.
+		$failing = (array) get_option( 'loyalsec_mail_failing', array() );
+		if ( isset( $failing[ strtolower( $s['email'] ) ] ) ) {
+			unset( $failing[ strtolower( $s['email'] ) ] );
+			update_option( 'loyalsec_mail_failing', $failing, false );
+		}
 
 		$more = false;
 		foreach ( $step as $n ) {
@@ -1144,7 +1194,7 @@ final class PersonalData {
 				$ctx[ $key ] = 0;
 			} elseif ( 'ip' === $key && $own && is_string( $value ) ) {
 				$ctx[ $key ] = self::anonymise_ip( $value );
-			} elseif ( 'to' === $key && '' !== $s['email'] ) {
+			} elseif ( ( 'to' === $key || 'address' === $key ) && '' !== $s['email'] ) {
 				$ctx[ $key ] = self::scrub_recipients( $value, $s['email'] );
 			} elseif ( is_array( $value ) ) {
 				// Details nested one level down name the person the same way (an entry is found by the same test).
@@ -1295,6 +1345,19 @@ final class PersonalData {
 		if ( '' === $s['email'] ) {
 			return $out;
 		}
+		foreach ( self::waiting_alerts_of( $s ) as $row ) {
+			// A row only addressed to the person is about somebody else: the address goes, what it says stays.
+			$values = empty( $row['about'] ) ? array() : array( 'user_id' => 0, 'ip' => '', 'detail' => '' );
+			if ( ! empty( $row['addressed'] ) ) {
+				$values['recipient'] = '';
+			}
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- the plugin's own table.
+			if ( false !== $wpdb->update( $wpdb->prefix . 'loyalsec_outbox', $values, array( 'id' => (int) $row['id'] ) ) ) {
+				++$out['changed'];
+			} else {
+				++$out['failed'];
+			}
+		}
 		$table = $wpdb->prefix . 'loyalsec_notifications';
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- one-off privacy-tool read of the plugin's own table.
 		$rows = $wpdb->get_results( $wpdb->prepare( 'SELECT id, recipient FROM %i WHERE id > %d AND recipient LIKE %s ORDER BY id ASC LIMIT %d', $table, $after, '%' . $wpdb->esc_like( $s['email'] ) . '%', $batch ), ARRAY_A );
@@ -1318,6 +1381,133 @@ final class PersonalData {
 		}
 		return $out;
 	}
+	/**
+	 * Held alerts that are about this person. The table is small (bounded), so it is read in one go.
+	 *
+	 * @param array{email:string, user_id:int, login:string} $s Subject.
+	 * @return array<int, array<string, mixed>>
+	 */
+	private static function waiting_alerts_of( array $s ): array {
+		global $wpdb;
+
+		$quiet = $wpdb->suppress_errors( true ); // The table does not exist until the database upgrade has run.
+		$rows  = $wpdb->get_results( $wpdb->prepare( 'SELECT * FROM %i ORDER BY id ASC LIMIT %d', $wpdb->prefix . 'loyalsec_outbox', 2000 ), ARRAY_A ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- one-off privacy-tool read of the plugin's own table.
+		$wpdb->suppress_errors( $quiet );
+
+		$names = array_filter( array( (string) $s['email'], (string) ( $s['login'] ?? '' ) ) );
+		$out   = array();
+		foreach ( (array) $rows as $row ) {
+			$mine = $s['user_id'] > 0 && (int) $row['user_id'] === $s['user_id'];
+			foreach ( $names as $name ) {
+				// Whole names only: joe is not mrjoe or joe@example.org.
+				$mine = $mine || 1 === preg_match( '/(?<![\w.@+-])' . preg_quote( $name, '/' ) . '(?![\w@+-]|\.\w)/iu', (string) $row['detail'] );
+			}
+			// Alerts that are waiting to be sent to the person's address.
+			$addressed = '' !== (string) $s['email'] && 0 === strcasecmp( (string) ( $row['recipient'] ?? '' ), (string) $s['email'] );
+			if ( $mine || $addressed ) {
+				$row['about']     = $mine;
+				$row['addressed'] = $addressed;
+				$out[]            = $row;
+			}
+		}
+		return $out;
+	}
+
+	/** Whether a text holds one of the names as a whole: joe is not mrjoe or joe@example.org. */
+	private static function mentions( string $text, array $s ): bool {
+		foreach ( self::identifiers( $s ) as $name ) {
+			if ( 1 === preg_match( '/(?<![\w.@+-])' . preg_quote( $name, '/' ) . '(?![\w@+-]|\.\w)/iu', $text ) ) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/**
+	 * Notification rules that name the person, in a condition or in their wording.
+	 *
+	 * @param array{email:string, user_id:int, login:string} $s Subject.
+	 * @return array<int, array<string, mixed>>
+	 */
+	private static function rules_naming( array $s ): array {
+		if ( ! class_exists( \LoyalSecurity\Modules\Notifications\RuleStore::class ) ) {
+			return array();
+		}
+		$out   = array();
+		$names = array_map( 'strtolower', self::identifiers( $s ) );
+		foreach ( \LoyalSecurity\Modules\Notifications\RuleStore::read()['rules'] as $rule ) {
+			$users = array_map( 'strtolower', (array) ( $rule['if']['account']['users'] ?? array() ) );
+			if ( array_intersect( $users, $names ) || self::mentions( $rule['name'] . ' ' . $rule['then']['subject'] . ' ' . $rule['then']['note'], $s ) ) {
+				$out[] = $rule;
+			}
+		}
+		return $out;
+	}
+
+	/**
+	 * Take the person's names out of the notification rules. A rule whose user condition would be left empty is switched
+	 * off rather than left to apply to everybody.
+	 *
+	 * @param array{email:string, user_id:int, login:string} $s Subject.
+	 */
+	private static function erase_from_rules( array $s ): void {
+		$named = array_column( self::rules_naming( $s ), 'id' );
+		if ( ! $named ) {
+			return;
+		}
+		$stored = \LoyalSecurity\Modules\Notifications\RuleStore::read();
+		$names  = array_map( 'strtolower', self::identifiers( $s ) );
+		$rules  = $stored['rules'];
+		foreach ( $rules as $i => $rule ) {
+			if ( ! in_array( $rule['id'], $named, true ) ) {
+				continue;
+			}
+			if ( ! empty( $rule['if']['account'] ) ) {
+				$users = array_values(
+					array_filter(
+						$rule['if']['account']['users'],
+						static function ( $user ) use ( $names ) {
+							return ! in_array( strtolower( (string) $user ), $names, true );
+						}
+					)
+				);
+				if ( $users !== $rule['if']['account']['users'] ) {
+					$rules[ $i ]['if']['account']['users'] = $users;
+					if ( ! $users && ! $rule['if']['account']['roles'] ) {
+						$rules[ $i ]['if']['account'] = null;
+						$rules[ $i ]['on']            = false;
+					}
+				}
+			}
+			foreach ( self::identifiers( $s ) as $name ) {
+				$pattern             = '/(?<![\w.@+-])' . preg_quote( $name, '/' ) . '(?![\w@+-]|\.\w)/iu';
+				$rules[ $i ]['name'] = (string) preg_replace( $pattern, '[removed]', $rules[ $i ]['name'] );
+				foreach ( array( 'subject', 'note' ) as $key ) {
+					$rules[ $i ]['then'][ $key ] = (string) preg_replace( $pattern, '[removed]', $rules[ $i ]['then'][ $key ] );
+				}
+			}
+		}
+		\LoyalSecurity\Modules\Notifications\RuleStore::save( $rules, $stored['rev'], true );
+	}
+
+	/**
+	 * The notification recipient entries that have this address (settings an administrator chose).
+	 *
+	 * @return array<int, array<string, mixed>>
+	 */
+	private static function recipient_entries_of( string $email ): array {
+		if ( ! class_exists( \LoyalSecurity\Modules\Notifications\Recipients::class ) ) {
+			return array();
+		}
+		$out = array();
+		foreach ( \LoyalSecurity\Modules\Notifications\Recipients::current() as $entry ) {
+			if ( self::recipient_matches( (string) $entry['email'], $email ) ) {
+				$out[] = $entry;
+			}
+		}
+		return $out;
+	}
+
 	/**
 	 * Delete the person's passkeys, trusted devices and last-activity record (user meta).
 	 *

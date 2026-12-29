@@ -217,6 +217,27 @@ final class PrivacyText {
 			}
 
 			$items[] = esc_html__( 'Firewall working files: to count requests and slow down floods, the firewall keeps counters and short-lived marks for each IP address in a private folder on the server, for as long as the counting window or the slowing down lasts, and cleans them up by itself. A block that happens before WordPress has loaded is first written to a private file there and is moved into the security log shortly afterwards.', 'loyal-security' );
+
+			if ( method_exists( LoginStuffing::class, 'mode' ) && 'off' !== LoginStuffing::mode( $settings ) ) {
+				$items[] = esc_html__( 'Password guessing across many addresses: after a failed sign-in, the firewall counts for one hour the failures and the different internet addresses (as one-way codes made with a secret key of this site) for each username (also only as a one-way code) and for the whole site. These counters are kept in a private folder on the server and are never sent to anyone.', 'loyal-security' );
+				$items[] = sprintf(
+					/* translators: %s: how long the cookie is kept, for example "90 days". */
+					esc_html__( 'After you sign in, your browser gets a cookie (loyalsec_known_device, for %s) that marks it as one that has signed in to your account, so that it is not asked for extra verification while someone else is guessing passwords. It holds your user number, its end date and a signature.', 'loyal-security' ),
+					esc_html( self::days( LoginStuffing::DEVICE_DAYS ) )
+				);
+				if ( 'on' === LoginStuffing::mode( $settings ) ) {
+					$items[] = esc_html__( 'While sign-ins need verification, a visitor without that cookie may be asked to pass a short automatic browser check, which keeps a cookie tied to the IP address and the kind of browser for 30 minutes.', 'loyal-security' );
+				}
+			}
+
+			if ( self::checkout_counted( $settings ) ) {
+				$items[] = esc_html__( 'Checkout protection: to recognise someone testing stolen cards, the firewall counts, for each internet address, the card payment attempts and paid orders (for 30 minutes), the declined payments and the different billing email addresses among them (for one hour), and for the whole shop the payment attempts, the paid orders and the addresses with a declined payment (for 30 minutes). Payments by bank transfer, cheque or cash on delivery are not counted. These counters are kept in a private folder on the server. The internet address and the email address are kept only as one-way codes made with a secret key of this site, never as such, and are never sent to anyone. An order carries the coded internet address until it is paid; a declined order keeps it. When money is paid for an order (not a free order, and not cash on delivery or bank transfer), the coded address it came from is also remembered in the private folder for a limited time (30 days by default) so that customers from it get a larger allowance. The shop also keeps the number of card payment attempts and paid orders per hour, for 8 days, without any detail of an order or a customer.', 'loyal-security' );
+				$items[] = esc_html__( 'Adding a card under My Account is counted in the same way, with the email address of the account (also only as a one-way code) in place of the billing email. So that a saved card is not counted as an unpaid attempt, the site\'s database holds an entry that ties your account number to the coded internet address until the card is saved or refused, for 10 minutes at most.', 'loyal-security' );
+				if ( 'on' === CheckoutGuard::mode( $settings ) ) {
+					$items[] = esc_html__( 'When an internet address looks like it is testing stolen cards, card payments from it, including adding a card under My Account, are paused for a short time (15 minutes by default) and the shopper is told when to try again. The coded internet address is kept in the private folder until the pause ends and for an hour more, so that one later declined card does not pause it again, and removed within about two hours after the pause.', 'loyal-security' );
+					$items[] = esc_html__( 'When the whole shop looks like it is being used to test stolen cards, guests and customers who have not paid before are asked for a quick check before they pay by card or add a card under My Account, for a short time (60 minutes by default). The visitor\'s browser answers a short automatic check and keeps cookies for it: loyalsec_checkout_pass for up to 30 minutes (tied to the kind of browser and, loosely, to the network the visitor comes from, not to the exact internet address) and loyalsec_chalsol for up to 5 minutes. When the check is shown, or a payment is refused until it is done, the browser also gets loyalsec_checkout_check, which only makes the checkout or Add payment method page show the check and is removed once it is done or the extra checking ends. Only counts and times are kept about the brake itself, and how many payments each passed check was used for (for 30 minutes).', 'loyal-security' );
+				}
+			}
 		}
 
 		if ( self::on( $settings, 'notifications' ) && (bool) $settings->get( 'notifications', 'history_enabled', true ) ) {
@@ -227,7 +248,7 @@ final class PrivacyText {
 			);
 			if ( $r['notifications_max'] > 0 ) {
 				$alerts .= ' ' . sprintf(
-					/* translators: %s: the most history entries kept, formatted as a number. */
+					/* translators: %s: the most entries kept, formatted as a number. */
 					_n( 'At most the latest %s entry is kept.', 'At most the latest %s entries are kept.', $r['notifications_max'], 'loyal-security' ),
 					esc_html( number_format_i18n( $r['notifications_max'] ) )
 				);
@@ -258,6 +279,15 @@ final class PrivacyText {
 		$items[] = esc_html__( 'Two-factor sign-in: for a user who turns it on, an encrypted secret and one-way forms of the backup codes are kept in the database. Passkeys (a name, a credential ID, a public key and dates) and trusted devices (a one-way code, the browser\'s identification and dates) are kept in the user\'s profile data. A trusted device is forgotten when its time is up; the rest stays until the user or an administrator removes it.', 'loyal-security' );
 
 		return $items;
+	}
+
+	/**
+	 * Whether checkout protection counts on this site: WooCommerce is active and its mode is not off (KAN-289).
+	 *
+	 * @param \LoyalSecurity\Core\Settings $settings Settings.
+	 */
+	private static function checkout_counted( \LoyalSecurity\Core\Settings $settings ): bool {
+		return class_exists( 'WooCommerce' ) && method_exists( CheckoutGuard::class, 'mode' ) && 'off' !== CheckoutGuard::mode( $settings );
 	}
 
 	/**
@@ -321,12 +351,12 @@ final class PrivacyText {
 			$items[] = 'turnstile' === $captcha
 				? sprintf(
 					/* translators: %s: the forms that carry the check, for example "sign-in, registration, lost-password". */
-					esc_html__( 'Cloudflare Turnstile (Cloudflare\'s challenge service): the login screen loads a script from Cloudflare, and on the %s forms the visitor\'s check result and IP address are sent to Cloudflare to verify it.', 'loyal-security' ),
+					esc_html__( 'Cloudflare Turnstile (Cloudflare\'s challenge service): the sign-in screens (WordPress and, with WooCommerce, My Account) load a script from Cloudflare, and on the %s forms the visitor\'s check result and IP address are sent to Cloudflare to verify it.', 'loyal-security' ),
 					$list
 				)
 				: sprintf(
 					/* translators: %s: the forms that carry the check, for example "sign-in, registration, lost-password". */
-					esc_html__( 'Google reCAPTCHA (www.google.com): the login screen loads a script from Google, and on the %s forms the visitor\'s check result and IP address are sent to Google to verify it.', 'loyal-security' ),
+					esc_html__( 'Google reCAPTCHA (www.google.com): the sign-in screens (WordPress and, with WooCommerce, My Account) load a script from Google, and on the %s forms the visitor\'s check result and IP address are sent to Google to verify it.', 'loyal-security' ),
 					$list
 				);
 		}

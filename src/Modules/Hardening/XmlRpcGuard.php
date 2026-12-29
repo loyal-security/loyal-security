@@ -21,6 +21,7 @@ class XmlRpcGuard {
 	private bool $disable;
 	private bool $disable_pingback;
 	private ?Logger $logger;
+	private bool $applied = false;
 
 	public function __construct( bool $disable, bool $disable_pingback, ?Logger $logger = null ) {
 		$this->disable          = $disable;
@@ -29,10 +30,31 @@ class XmlRpcGuard {
 	}
 
 	public function register(): void {
+		// Whether another plugin needs XML-RPC is judged on `init`, when every plugin has loaded: this
+		// guard is created on `plugins_loaded` at priority 5, before most plugins have set up the
+		// Jetpack connection code (WooPayments, WooCommerce Shipping & Tax, ...) that needs it.
+		if ( did_action( 'init' ) ) {
+			$this->apply();
+			return;
+		}
+		add_action( 'init', array( $this, 'apply' ), 0 );
+	}
+
+	/**
+	 * Install the XML-RPC hooks.
+	 */
+	public function apply(): void {
+		if ( $this->applied ) {
+			return;
+		}
+		$this->applied = true;
+
+		$block_now = false;
 		if ( $this->disable && $this->needed_by_other_plugin() ) {
 			// Jetpack's connection to WordPress.com runs over xmlrpc.php; closing it breaks
-			// Jetpack outright. Keep the endpoint, still without pingbacks and system.multicall
-			// (the amplification method password-guessing relies on).
+			// Jetpack outright. Keep the endpoint, still without pingbacks. (Core's server adds
+			// system.multicall itself, after the `xmlrpc_methods` filter, so that stays available; core
+			// refuses further password attempts in a request after the first failed one.)
 			$this->disable          = false;
 			$this->disable_pingback = true;
 		}
@@ -40,8 +62,8 @@ class XmlRpcGuard {
 		if ( $this->disable ) {
 			add_filter( 'xmlrpc_enabled', '__return_false' );
 			add_filter( 'xmlrpc_methods', '__return_empty_array' );
-			// Hard block direct hits on xmlrpc.php.
-			add_action( 'init', array( $this, 'block_endpoint' ), 0 );
+			// Hard block direct hits on xmlrpc.php (this runs on `init` already, at priority 0).
+			$block_now = true;
 		}
 
 		if ( $this->disable || $this->disable_pingback ) {
@@ -53,29 +75,71 @@ class XmlRpcGuard {
 
 		// Always log XML-RPC method probes for audit.
 		add_action( 'xmlrpc_call', array( $this, 'log_xmlrpc_call' ), 10, 1 );
+
+		if ( $block_now ) {
+			$this->block_endpoint();
+		}
+	}
+
+	/**
+	 * Whether an active plugin depends on XML-RPC: Jetpack, WooPayments, or a site whose WordPress.com
+	 * connection (the Jetpack connection code that plugins bundle) is actually set up.
+	 */
+	private function needed_by_other_plugin(): bool {
+		$needed = defined( 'JETPACK__VERSION' ) || class_exists( 'Jetpack', false )
+			|| defined( 'WCPAY_VERSION_NUMBER' ) || class_exists( 'WC_Payments', false )
+			|| self::connection_is_set_up();
+		/**
+		 * Filters whether XML-RPC stays reachable even though "Disable XML-RPC" is on, because
+		 * another plugin needs it. Pingbacks stay disabled either way.
+		 *
+		 * @since 1.5.1
+		 *
+		 * @param bool $needed True when Jetpack or the Jetpack connection code is present.
+		 */
+		return (bool) apply_filters( 'loyalsec_xmlrpc_needed', $needed );
+	}
+
+	/**
+	 * Whether the Jetpack connection code is present without the Jetpack plugin: the connection
+	 * package other plugins bundle (WooPayments, WooCommerce Shipping & Tax, Jetpack Boost, ...) or
+	 * WooPayments itself. Presence alone says little: WooCommerce itself loads that package.
+	 */
+	public static function jetpack_connection_present(): bool {
+		return class_exists( 'Automattic\\Jetpack\\Connection\\Manager', false )
+			|| defined( 'WCPAY_VERSION_NUMBER' )
+			|| class_exists( 'WC_Payments', false );
+	}
+
+	/**
+	 * Whether this site is connected to WordPress.com through the Jetpack connection code (which
+	 * WooCommerce, WooPayments and others bundle). WordPress.com then reaches the site through
+	 * xmlrpc.php, so closing it would cut that connection. Only asked while xmlrpc.php itself is
+	 * running: on any other request the answer changes nothing, and the lookup is skipped.
+	 */
+	private static function connection_is_set_up(): bool {
+		if ( ! defined( 'XMLRPC_REQUEST' ) || ! XMLRPC_REQUEST || ! class_exists( 'Automattic\\Jetpack\\Connection\\Manager', false ) ) {
+			return false;
+		}
+		try {
+			$manager = new \Automattic\Jetpack\Connection\Manager();
+			if ( method_exists( $manager, 'is_connected' ) ) {
+				return (bool) $manager->is_connected();
+			}
+			if ( method_exists( $manager, 'is_active' ) ) {
+				return (bool) $manager->is_active();
+			}
+		} catch ( \Throwable $e ) {
+			return false;
+		}
+		return false;
 	}
 
 	/**
 	 * Log XML-RPC method calls for audit. Fired by WP core on xmlrpc.php.
 	 *
-	 * @param string $method The XML-RPC method name being called.
+	 * @param mixed $method The XML-RPC method name being called.
 	 */
-	/**
-	 * Whether an active plugin depends on XML-RPC (Jetpack).
-	 */
-	private function needed_by_other_plugin(): bool {
-		$needed = defined( 'JETPACK__VERSION' ) || class_exists( 'Jetpack', false );
-		/**
-		 * Filters whether XML-RPC stays reachable even though "Disable XML-RPC" is on, because
-		 * another plugin needs it. Pingbacks and system.multicall stay disabled either way.
-		 *
-		 * @since 1.5.1
-		 *
-		 * @param bool $needed True when Jetpack is active.
-		 */
-		return (bool) apply_filters( 'loyalsec_xmlrpc_needed', $needed );
-	}
-
 	public function log_xmlrpc_call( $method ): void {
 		if ( null === $this->logger ) {
 			return;
@@ -148,6 +212,7 @@ class XmlRpcGuard {
 	 * @return array<string, mixed>
 	 */
 	public function remove_pingback_methods( array $methods ): array {
+		// system.multicall is listed for completeness only: core's server registers it itself after this filter has run.
 		unset( $methods['pingback.ping'], $methods['pingback.extensions.getPingbacks'], $methods['system.multicall'] );
 		return $methods;
 	}

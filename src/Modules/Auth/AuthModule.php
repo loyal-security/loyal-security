@@ -96,7 +96,12 @@ class AuthModule extends AbstractModule {
 
 		// CAPTCHA on login.
 		if ( class_exists( Captcha::class ) ) {
-			( new Captcha( $this->settings() ) )->register();
+			$captcha = new Captcha( $this->settings() );
+			$captcha->register();
+			// The WooCommerce My Account forms: their CAPTCHA, and telling them from a sign-in at checkout.
+			if ( class_exists( 'WooCommerce' ) && class_exists( AccountForms::class ) ) {
+				( new AccountForms( $captcha, $this->settings() ) )->register();
+			}
 		}
 
 		// One-time removal of trusted-device records issued before trust epochs existed. Never
